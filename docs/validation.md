@@ -39,7 +39,9 @@ With the receiver absent, the following were checked on the same Mac:
 - Reinstall started the official daemon and adapter. The backend became ready
   and the adapter entered `STATE waiting-for-receiver`.
 - Stopping the owned daemon caused launchd to restart it; the adapter exited
-  its failed session and restarted with a ready backend.
+  its failed session and restarted with a ready backend. In one run, an early
+  reconnect failed while the daemon was starting; the next launchd retry became
+  ready about 11 seconds after the interruption.
 - The executable, receipt and service plists had root ownership and no
   group/world write permission. Both services were children of launchd,
   independent of the temporary administrative shell.
