@@ -4,6 +4,7 @@
 #import <IOUSBHost/IOUSBHost.h>
 #include <IOKit/IOCFPlugIn.h>
 #include <IOKit/usb/IOUSBLib.h>
+#include "../src/receiver_state.hpp"
 #include <chrono>
 #include <cerrno>
 #include <cstring>
@@ -117,25 +118,33 @@ static NSData *cached_configuration(IOUSBDeviceInterface650 **device) {
     unsigned length = CFSwapInt16LittleToHost(descriptor->wTotalLength);
     if (length < 9 || length > 4096) return nil;
     const uint8_t *bytes = (const uint8_t *)descriptor;
-    unsigned seen = 0, mouse_inputs = 0;
+    unsigned seen = 0, hid_seen = 0;
+    mc203se::ReceiverEndpoints endpoints[3] = {
+        mc203se::ReceiverEndpoints(0), mc203se::ReceiverEndpoints(1), mc203se::ReceiverEndpoints(2)};
     int current = -1;
     const unsigned protocols[3] = {2, 0, 1};
+    const unsigned report_lengths[3] = {67, 27, 187};
     for (unsigned offset = 9; offset < length;) {
         if (offset + 2 > length || bytes[offset] < 2 || offset + bytes[offset] > length) return nil;
         const uint8_t *item = bytes + offset;
         if (item[1] == 4) {
-            if (item[0] != 9 || item[2] > 2 || item[3] != 0 || item[5] != 3 ||
+            if (item[0] != 9 || item[2] > 2 || item[3] != 0 || item[4] != 2 || item[5] != 3 ||
                 item[6] != 1 || item[7] != protocols[item[2]] || (seen & (1u << item[2]))) return nil;
             current = item[2];
             seen |= 1u << current;
-        } else if (item[1] == 5 && current == 0) {
-            if (item[0] < 7 || item[2] != 0x81 || (item[3] & 3) != 3 ||
-                item[4] != 8 || item[5] != 0) return nil;
-            ++mouse_inputs;
+        } else if (item[1] == 0x21) {
+            if (current < 0 || item[0] != 9 || item[5] != 1 || item[6] != 0x22 ||
+                (item[7] | (unsigned(item[8]) << 8)) != report_lengths[current] ||
+                (hid_seen & (1u << current))) return nil;
+            hid_seen |= 1u << current;
+        } else if (item[1] == 5) {
+            if (current < 0 || item[0] != 7 || !endpoints[current].add(
+                item[2], item[3], item[4] | (unsigned(item[5]) << 8), item[6])) return nil;
         }
         offset += item[0];
     }
-    if (seen != 7 || mouse_inputs != 1) return nil;
+    if (seen != 7 || hid_seen != 7 || !endpoints[0].complete() ||
+        !endpoints[1].complete() || !endpoints[2].complete()) return nil;
     return [NSData dataWithBytes:bytes length:length];
 }
 
@@ -357,7 +366,8 @@ int main(int argc, char **argv) {
             (unsigned long long)parent, topology, hid,
             [number(service, CFSTR("kUSBCurrentConfiguration")) isEqual:@1]);
         if (inspect || !valid || !topology) { IOObjectRelease(service); return inspect ? 0 : 4; }
-        if (hid != 7 || ![number(service, CFSTR("kUSBCurrentConfiguration")) isEqual:@1]) {
+        if (hid != 7 || ![number(service, CFSTR("kUSBCurrentConfiguration")) isEqual:@1] ||
+            ![number(service, CFSTR("bcdDevice")) isEqual:@0x0100]) {
             puts("LATE_CAPTURE_REQUIRES_THREE_NATIVE_HID_BINDINGS_AND_CONFIGURATION_ONE");
             IOObjectRelease(service);
             return 4;

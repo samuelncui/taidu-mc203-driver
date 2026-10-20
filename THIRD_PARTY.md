@@ -1,0 +1,18 @@
+# Third-party software
+
+`deps/karabiner` is the unmodified Git submodule
+[Karabiner-DriverKit-VirtualHIDDevice](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice),
+pinned to `ac836ed8a974cd5182495251855cabdb762f50cb`.
+
+- The repository's top-level license is the Unlicense.
+- Included pqrs client headers carry the Boost Software License 1.0.
+- Vendored headers, including Asio, spdlog/fmt and supporting libraries, retain
+  their own copyright and license notices in the submodule.
+
+The project's MIT license does not replace these notices. Keep the submodule
+and its notices when distributing source, and review the included dependency
+licenses before distributing binaries.
+
+The separately installed official Karabiner package provides its signed daemon
+and DriverKit extension. This repository does not redistribute or modify that
+package and is not affiliated with its maintainers.
