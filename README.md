@@ -1,51 +1,129 @@
 # MC203SE on macOS
 
-Research and compatibility tooling for the TAIDU MC203SE USB receiver (`A8A5:2255`).
-**This repository does not yet contain an installable fix.** It is not affiliated
-with TAIDU or Karabiner.
+A macOS compatibility adapter for the TAIDU MC203SE 2.4 GHz USB receiver
+(`A8A5:2255`). It forwards the receiver's default mouse reports through the
+official signed Karabiner VirtualHIDDevice driver and daemon.
 
-The receiver can produce correct default mouse-button reports on macOS when its
-three USB interfaces are acquired before the system HID driver initializes them.
-In one controlled session, sending `SET_PROTOCOL(1)` to interface 0 was followed
-by missing primary-button bits while movement and scrolling continued. The
-firmware implementation and complete native startup traffic have not been
-observed; this result identifies a trigger, not the faulty firmware instruction.
+This is an experimental local implementation, not a published release. It is
+independent of TAIDU and Karabiner. See [validation](docs/validation.md) for what
+has actually been checked.
 
-The intended compatibility path keeps native HID event processing. Reusing the
-official signed Karabiner VirtualHIDDevice and its signed daemon requires no new
-driver-signing identity, but its current pointer report has 8-bit axes. The
-receiver has 16-bit axes. Splitting reports preserves counts, not necessarily
-timing or pointer acceleration; it is not yet an accepted implementation.
-A custom DriverKit or CoreHID path needs the appropriate Apple authorization.
+## Behavior
 
-## Current tool
+- Five mouse buttons, relative movement, vertical and horizontal scrolling.
+- Default button mappings; no firmware or persistent device configuration writes.
+- Only one matching 2.4 GHz receiver. Bluetooth, wired USB, and other mice are
+  outside the capture path.
+- Root-owned launchd service, automatic startup, bounded forwarding queue, and
+  best-effort button release on unplug, sleep, stop, or a transport fault.
+- No raw input capture or network telemetry. Diagnostics contain lifecycle
+  status and aggregate counters in macOS unified logging.
 
-`tools/capture_reset_probe.mm` evaluates whether a documented legacy USB reset
-can recover an already-initialized receiver while capture remains held. See the
-[experiment card](docs/capture-reset-experiment.md) before running it.
+**Reinsert the receiver after the service is ready.** The adapter must acquire
+all three USB interfaces before macOS initializes them. An already-connected
+receiver is left alone. Restarting the service, waking the Mac, or losing the
+capture can require another replug. This version does not promise automatic
+recovery of an already-initialized receiver.
+
+## Why this is needed
+
+The receiver can produce correct default button reports when its three USB
+interfaces are acquired early. In a controlled capture, issuing
+`SET_PROTOCOL(1)` to interface 0 was followed by missing primary-button bits,
+while motion and scrolling continued. This adapter keeps that initialization
+path from running and forwards the healthy reports into macOS HID.
+
+This identifies a specific observed trigger; the firmware's internal error has not
+been inspected. See [evidence and limits](docs/design.md).
+
+## Requirements
+
+- macOS with the IOUSBHost user-space API and Xcode Command Line Tools.
+- The known receiver descriptor layout: device revision `0100`, configuration
+  length 105, three interfaces and the expected six interrupt endpoints.
+  Other firmware layouts fail closed.
+- Official [Karabiner VirtualHIDDevice](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice)
+  **package 8.6.0 / driver 1.8.0**, installed and approved in System Settings.
+  The installer verifies its Apple signing identity and exact version.
+
+Local development and acceptance target Apple silicon on macOS 26.6.2.
+Other hardware and macOS versions have not yet been validated.
+
+The application code builds locally without a paid signing identity. The
+official signed daemon is required to access the official driver. This project
+does not change SIP or require reduced system security.
+
+## Build and install
+
+From this repository:
 
 ```sh
+git submodule update --init --recursive
 make check
-build/capture-reset-probe --inspect
+sh scripts/install.sh --check
+sudo sh scripts/install.sh --install
 ```
 
-`make check` compiles and performs Clang static analysis. It does not access USB,
-post input, install anything, or establish hardware correctness. The active probe
-requires explicit invocation, root, and a supervised physical input sequence.
-Neither inspection nor active mode has been run for this implementation.
+`make check` builds the adapter and diagnostic probe, runs offline tests and
+Clang static analysis, and validates the packaging. It does not open USB or
+inject mouse input. Run tests as an ordinary user, not through `sudo`.
 
-## Development boundaries
+Check startup:
 
-- Match the receiver explicitly; Bluetooth, wired mode, and other devices are
-  outside this probe's scope.
-- No firmware flashing, persistent key remapping, or changes to system security.
-- Do not treat a successful API call as evidence that buttons work.
-- No raw captures, device serials, personal paths, vendor packages, signing
-  credentials, or generated binaries belong in Git.
-- Temporary driver dependencies and diagnostic artifacts must be inventoried and
-  removed when no longer needed. Do not uninstall a shared component without
-  checking its other users.
+```sh
+sh scripts/status.sh
+```
 
-This repository has no installation service, scheduled task, or GitHub remote.
-Hardware acceptance, performance measurements, lifecycle recovery, and packaging
-remain work to be completed before a release.
+Once the service reports `STATE needs-replug` or `STATE waiting-for-receiver`,
+keep the mouse in **2.4 GHz mode** and reinsert its receiver. `STATE acquired`
+means USB capture succeeded. Move the mouse with all buttons released to open
+the forwarding gate; `STATE forwarding` means forwarding has started.
+
+Verify actual clicks, dragging, double-clicking, scrolling and both side buttons.
+The service being loaded does not itself prove that input works. If capture
+fails, inspect the status before retrying.
+
+For a bounded foreground session instead of installation:
+
+```sh
+sudo build/mc203se-receiver --run --run-for 600
+```
+
+The official daemon must already be running, and the installed adapter must be
+stopped first. Do not run two adapters simultaneously. The duration includes
+time spent waiting for insertion. `build/mc203se-receiver --check` only reads the
+USB registry and requires no root.
+
+## Movement and performance
+
+The receiver reports 16-bit X/Y displacement; Karabiner's pointing report has
+8-bit axes. Values within ±127 pass through as one report. Larger displacements
+are split into the smallest number of balanced reports, preserving displacement
+totals and button state. Nothing is clamped or silently discarded.
+
+Splitting can change pointer acceleration and event timing. It is not a claim
+of identical feel or zero latency. There is no intentional batching delay.
+The adapter stops when its outstanding daemon requests exceed the limit or
+time out. A daemon response confirms enqueueing, not delivery to an application;
+this budget does not bound buffers inside Karabiner or macOS.
+
+## Remove
+
+```sh
+sudo sh scripts/uninstall.sh
+```
+
+Reinsert the receiver to restore native USB bindings. Its original button fault
+may return. Uninstall removes this adapter's files and owned jobs; the official
+Karabiner driver and shared data remain installed because other software may
+use them. Their removal is a separate operation.
+
+## Development
+
+The client dependency is pinned as a Git submodule. Keep personal captures,
+registry dumps, device serials, vendor installers, signing credentials and build
+outputs out of Git. The historical reset probe is opt-in and is never used by
+the installed service; see its [experiment card](docs/capture-reset-experiment.md).
+
+Project code is MIT licensed. Dependencies retain their own
+[licenses](THIRD_PARTY.md).
