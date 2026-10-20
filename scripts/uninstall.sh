@@ -4,6 +4,9 @@ set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/service.sh"
+
 prefix='/Library/Application Support/MC203SE'
 binary="$prefix/mc203se-receiver"
 binary_new="$prefix/mc203se-receiver.new"
@@ -27,7 +30,6 @@ root_file() {
     mode_bits=$(stat -f %Lp "$1")
     [ "$((0$mode_bits & 022))" -eq 0 ] || fail "File is group/world writable: $1"
 }
-job_loaded() { launchctl print "system/$1" >/dev/null 2>&1; }
 loaded_job_program_matches() {
     launchctl print "system/$1" 2>/dev/null | awk -v expected="$2" '
       /^[[:space:]]*program[[:space:]]*=/ {
@@ -114,9 +116,9 @@ esac
 
 # Every path is validated before stopping or deleting anything. The official
 # Karabiner driver, daemon app, logs, socket data, and package receipt are shared.
-if job_loaded org.mc203se.adapter; then launchctl bootout system/org.mc203se.adapter; fi
-if [ "$state_daemon_owned" = daemon_job_owned=yes ] && job_loaded org.mc203se.karabiner-daemon; then
-    launchctl bootout system/org.mc203se.karabiner-daemon
+stop_job org.mc203se.adapter 20 || fail "Receiver stop failed; daemon and installed files were preserved."
+if [ "$state_daemon_owned" = daemon_job_owned=yes ]; then
+    stop_job org.mc203se.karabiner-daemon 20 || fail "Owned daemon stop failed; installed files were preserved."
 fi
 rm -f "$adapter_job" "$binary" "$binary_new" "$state_tmp" "$state_file"
 if [ "$state_daemon_owned" = daemon_job_owned=yes ]; then rm -f "$daemon_job"; fi

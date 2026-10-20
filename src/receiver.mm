@@ -336,10 +336,11 @@ static int run(double run_for) {
             mc203se::log("%s", existing ? "STATE needs-replug reason=receiver-already-connected" : "STATE waiting-for-receiver");
             while (!notifications.matched && !notifications.invalid && !notifications.sleeping && !stop_signal && !expired()) {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
-                if (!native_mouse_ready()) { reason = "backend-lost-while-waiting"; break; }
+                if (!native_mouse_ready()) break;
             }
             if (stop_signal || expired()) { reason = "stopped-while-waiting"; result = 0; break; }
             if (notifications.sleeping) { reason = "system-sleep"; break; }
+            if (!native_mouse_ready()) { reason = "backend-lost-while-waiting"; break; }
             if (!notifications.matched || notifications.invalid || receiver_count() != 1) {
                 reason = "receiver-not-unique-or-notification-failed"; break;
             }
