@@ -49,7 +49,7 @@ analyze: check-deps | build
 	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc tools/capture_reset_probe.mm -o build/probe-analysis.plist
 
 check: all test analyze
-	sh -n scripts/install.sh scripts/uninstall.sh scripts/status.sh
+	@for script in scripts/*.sh; do sh -n "$$script" || exit; done
 	plutil -lint scripts/launchd/org.mc203se.adapter.plist scripts/launchd/org.mc203se.karabiner-daemon.plist
 
 clean:

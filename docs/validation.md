@@ -18,13 +18,37 @@ USB or daemon API call is not counted as a working mouse.
 - Compilation with warnings as errors, Clang static analysis, shell syntax and
   plist validation.
 
-These checks do not construct USB clients, inject input or modify services.
-Selected backend tests have also passed AddressSanitizer and UndefinedBehaviorSanitizer.
-GitHub CI is configured but has not been run remotely.
+The complete `make check` passed on Apple silicon, macOS 26.6.2, on
+2026-10-20: 43,255,284 report assertions, 558 backend assertions, receiver state
+and descriptor checks, and 15 packaging tests. The packaging tests run the
+actual stop helper against fake launchd/process commands, including delayed
+exit, missing PIDs, timeouts, and adapter-before-daemon shutdown.
 
-The installed executable's SHA-256 was compared with the local build; they
-matched. The executable, receipt and service plists were checked for root
-ownership and non-writable group/world permissions.
+These checks do not construct USB clients, inject input or modify services.
+Selected backend and receiver tests also passed AddressSanitizer and
+UndefinedBehaviorSanitizer. GitHub CI is configured but has not run remotely.
+
+## Installed service checks
+
+With the receiver absent, the following were checked on the same Mac:
+
+- Update stopped the old adapter before replacing its executable.
+- Uninstall released and terminated the virtual mouse before stopping the
+  owned daemon, then removed the adapter's files and launchd jobs. The official
+  signed driver remained installed and enabled.
+- Reinstall started the official daemon and adapter. The backend became ready
+  and the adapter entered `STATE waiting-for-receiver`.
+- Stopping the owned daemon caused launchd to restart it; the adapter exited
+  its failed session and restarted with a ready backend.
+- The executable, receipt and service plists had root ownership and no
+  group/world write permission. Both services were children of launchd,
+  independent of the temporary administrative shell.
+
+The installed executable matched the checked build:
+
+```text
+SHA-256 3af2b50f8305015c00f4d3e289aba85af28c7d005f0a23d1d52165b0358fbdf6
+```
 
 ## Physical acceptance
 
@@ -38,7 +62,7 @@ Pending for the current implementation:
 - Fresh receiver capture and actual movement, all five buttons, double-click
   and drag, including left-button use after both side buttons.
 - Fast movement without a service exit, truncation or unacceptable feel.
-- Installed startup and a deliberate unplug/replug.
+- Capture after installed startup and a deliberate unplug/replug.
 - Sleep/wake recovery, including the documented possible need to replug.
 - Long-session resource use. End-to-end latency has not been measured.
 

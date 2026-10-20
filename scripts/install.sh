@@ -5,6 +5,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$project_dir/scripts/service.sh"
 prefix='/Library/Application Support/MC203SE'
 binary="$prefix/mc203se-receiver"
 binary_new="$prefix/mc203se-receiver.new"
@@ -40,15 +41,6 @@ root_file() {
     [ "$(stat -f %u "$1")" = 0 ] || fail "File is not root-owned: $1"
     mode_bits=$(stat -f %Lp "$1")
     [ "$((0$mode_bits & 022))" -eq 0 ] || fail "File is group/world writable: $1"
-}
-job_loaded() { launchctl print "system/$1" >/dev/null 2>&1; }
-job_pid() {
-    launchctl print "system/$1" 2>/dev/null | awk '
-      /^[[:space:]]*pid[[:space:]]*=/ {
-        sub(/^[[:space:]]*pid[[:space:]]*=[[:space:]]*/, "")
-        print
-        exit
-      }'
 }
 loaded_job_program_matches() {
     launchctl print "system/$1" 2>/dev/null | awk -v expected="$2" '
@@ -106,30 +98,6 @@ write_state() {
 }
 daemon_ready() {
     daemon_running && [ ! -L "$daemon_socket" ] && [ -S "$daemon_socket" ]
-}
-process_stopped() {
-    process_snapshot=$(ps -axo pid=,state= 2>/dev/null) || return 1
-    [ -n "$process_snapshot" ] || return 1
-    printf '%s\n' "$process_snapshot" | awk -v expected="$1" '
-      NF >= 2 { rows++ }
-      $1 == expected { found=1; if ($2 ~ /^Z/) stopped=1 }
-      END {
-        if (rows == 0) exit 1
-        if (!found || stopped) exit 0
-        exit 1
-      }'
-}
-wait_for_job_stop() {
-    label=$1 pid=$2 timeout=$3
-    tries=0
-    while [ "$tries" -lt "$timeout" ]; do
-        if ! launchctl print "system/$label" >/dev/null 2>&1; then
-            if [ -z "$pid" ] || process_stopped "$pid"; then return 0; fi
-        fi
-        sleep 1
-        tries=$((tries + 1))
-    done
-    return 1
 }
 wait_for_daemon_ready() {
     tries=0
@@ -238,18 +206,10 @@ echo "Preflight passed. No USB device has been opened."
 [ "$(id -u)" = 0 ] || fail "Installation requires sudo; --check does not install anything."
 
 if [ ! -d "$prefix" ]; then install -d -o root -g wheel -m 0755 "$prefix"; fi
-# Persist ownership before launchd changes, so a later failed install can be safely removed.
-write_state "$daemon_owned"
-
 # Stop only our verified receiver job before replacing its executable.
-if job_loaded org.mc203se.adapter; then
-    previous_adapter_pid=$(job_pid org.mc203se.adapter)
-    case "$previous_adapter_pid" in ''|*[!0-9]*) fail "Could not read a valid PID for the loaded receiver job; update stopped before replacement.";; esac
-    launchctl bootout system/org.mc203se.adapter
-    if ! wait_for_job_stop org.mc203se.adapter "$previous_adapter_pid" 20; then
-        fail "Previous receiver process did not exit within 20 seconds; its executable was left untouched. Retry after it stops."
-    fi
-fi
+stop_job org.mc203se.adapter 20 || fail "Receiver stop failed; its executable and install receipt were left untouched."
+# Persist ownership before starting launchd jobs, so a later failed install can be removed.
+write_state "$daemon_owned"
 install -o root -g wheel -m 0755 "$project_dir/build/mc203se-receiver" "$binary_new"
 mv -f "$binary_new" "$binary"
 install -o root -g wheel -m 0644 "$adapter_source" "$adapter_job"
