@@ -262,6 +262,13 @@ behavior unnecessarily. Automated event-construction tests already verify that
 `original_click` selects each triggering button and that its middle output
 matches `middle_click`; do not request another physical test for that equivalence.
 
+With revision
+`b32d1fb95c1ca2ae968a6969104396058b600e705ddb5533132ce15a0a573eb4`
+active without runtime errors, the user confirmed that the physical rear side
+button lowered the MacBook built-in display brightness and the front side button
+raised it. Both brightness actions are accepted; external-display brightness
+control was not tested.
+
 ## Earlier installed-build acceptance
 
 The earlier checked artifacts installed on 2026-10-21 had SHA-256:
@@ -328,7 +335,7 @@ its own input transformations; it does not claim native MMF device integration.
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |
 | Keyboard shortcut output | Command-A selected real browser text through the production output probe; reuse this output evidence while unchanged, keeping trigger recognition a separate check |
-| Function-key outputs | Brightness down/up, previous/play-pause/next, mute/volume down/up still need observed application/system acceptance |
+| Function-key outputs | Brightness down/up accepted on the built-in display; previous/play-pause/next and mute/volume down/up still need observed application/system acceptance |
 | Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
 | Performance | Process-cost benchmark only; no end-to-end latency measurement |
 
@@ -340,7 +347,7 @@ product:
   while its implementation is unchanged; mere successful dispatch is not a pass.
   Equivalent middle-click outputs use automated target-selection coverage, and
   Command-A already has observed browser evidence. The remaining output checks
-  are eight function-key actions and continuous dragging, nine distinct effects.
+  are six function-key actions and continuous dragging, seven distinct effects.
   Opposite directions or paired actions may share one round.
 - Trigger recognition: keep one middle-button configuration with distinct,
   already accepted actions bound concurrently to single/double/triple click,
