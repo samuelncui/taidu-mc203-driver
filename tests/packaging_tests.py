@@ -120,7 +120,7 @@ class PackagingContracts(unittest.TestCase):
             plain_dir = base / "safe-dir"
             plain_dir.mkdir()
             receipt = base / "install-state"
-            receipt.write_text("format=1\ndaemon_job_owned=no\n")
+            receipt.write_text("format=2\ndaemon_job_owned=no\nagent_bundle_owned=yes\n")
             receipt.chmod(0o644)
 
             self.assertEqual(self.run_shell(f"{helpers}\nroot_directory \"$TARGET\"", plain_dir).returncode, 0)
@@ -144,38 +144,35 @@ class PackagingContracts(unittest.TestCase):
                     0,
                 )
 
-    def test_actual_receipt_reader_accepts_nonsecret_daemon_ownership_values(self):
-        functions = extract_functions(INSTALL_PATH, ["fail", "path_exists", "root_file", "read_state"])
+    def test_install_and_uninstall_accept_only_current_receipts(self):
+        install_reader = extract_functions(INSTALL_PATH, ["read_state"]) + '\nread_state'
+        uninstall_reader = UNINSTALL[UNINSTALL.index("state_lines="):UNINSTALL.index('for bundle in "$agent_app"')]
+        helpers = extract_functions(INSTALL_PATH, ["fail", "path_exists", "root_file"])
         with tempfile.TemporaryDirectory() as temporary:
             receipt = Path(temporary) / "install-state"
-            receipt.write_text("format=1\ndaemon_job_owned=yes\n")
-            receipt.chmod(0o644)
-            result = self.run_shell(
-                f"{functions}\nstate_file=\"$TARGET\"; read_state; printf '%s' \"$state_daemon_owned\"",
-                receipt,
-                mock_mode="644",
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, "daemon_job_owned=yes")
-
-            receipt.write_text("format=1\ndaemon_job_owned=maybe\n")
-            result = self.run_shell(
-                f"{functions}\nstate_file=\"$TARGET\"; read_state",
-                receipt,
-                mock_mode="644",
-            )
-            self.assertNotEqual(result.returncode, 0)
-
-            receipt.write_text("format=2\ndaemon_job_owned=no\nagent_bundle_owned=yes\n")
-            result = self.run_shell(
-                f'{functions}\nstate_file="$TARGET"; read_state; printf "%s" "$state_agent_owned"',
-                receipt, mock_mode="644",
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout, "yes")
-            receipt.write_text("format=2\ndaemon_job_owned=no\nagent_bundle_owned=no\n")
-            result = self.run_shell(f'{functions}\nstate_file="$TARGET"; read_state', receipt, mock_mode="644")
-            self.assertNotEqual(result.returncode, 0)
+            for reader in (install_reader, uninstall_reader):
+                for ownership in ("yes", "no"):
+                    with self.subTest(reader=reader, ownership=ownership):
+                        receipt.write_text(f"format=2\ndaemon_job_owned={ownership}\nagent_bundle_owned=yes\n")
+                        result = self.run_shell(
+                            f'{helpers}\nstate_file="$TARGET"\n{reader}\nprintf "%s" "$state_daemon_owned"',
+                            receipt, mock_mode="644",
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout, f"daemon_job_owned={ownership}")
+                for invalid in (
+                    "format=1\ndaemon_job_owned=yes\n",
+                    "format=2\ndaemon_job_owned=maybe\nagent_bundle_owned=yes\n",
+                    "format=2\ndaemon_job_owned=no\nagent_bundle_owned=no\n",
+                    "format=2\ndaemon_job_owned=no\n",
+                    "format=2\ndaemon_job_owned=no\nagent_bundle_owned=yes\nextra=value\n",
+                ):
+                    with self.subTest(reader=reader, invalid=invalid):
+                        receipt.write_text(invalid)
+                        result = self.run_shell(
+                            f'{helpers}\nstate_file="$TARGET"\n{reader}', receipt, mock_mode="644",
+                        )
+                        self.assertNotEqual(result.returncode, 0)
 
     def test_bundle_preflight_and_removal_enforce_exact_manifest_and_signature(self):
         functions = extract_functions(INSTALL_PATH, ["fail", "path_exists", "root_directory", "root_file", "agent_bundle_paths", "agent_bundle_check", "agent_bundle_remove"])
