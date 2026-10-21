@@ -103,6 +103,59 @@ unchanged rather than matching an arbitrary mouse.
 This identifies the virtual service, not individual physical mice behind another
 utility sharing that same service; avoid transforming the same output elsewhere.
 
+### Input provenance review — not yet implemented
+
+Physical drag acceptance exposed an incomplete contract: a recognized press can
+enter the recognizer while anonymous motion passes unchanged. On release, the
+recognizer interprets the missing motion as no motion and emits a click. The
+single `observed_sender` readiness flag also lets one identified event stand in
+for every input family. Action tests with a supplied sender bypass this failure.
+
+The replacement contract must cover an interaction, not just isolated events:
+
+- One attribution module owns buttons, ordinary movement, all three dragged
+  event types, vertical/horizontal wheel and lifecycle resets. Its result
+  distinguishes target, other and unresolved input, with an evidence/reason
+  field; a numeric zero must not erase those distinctions. A supplied nonzero
+  sender remains authoritative. Unresolved or other-device input passes through
+  and cannot advance TAIDU recognition.
+- A positively established failure in the target input path cancels affected
+  recognition before a timer or release can select another action. Cancellation
+  discards pending clicks/holds and cancels continuous output; it does not invent
+  a release, finish a gesture or release another source's native hold. An unknown
+  global event alone is not evidence of target-path failure and cannot cancel
+  the target interaction.
+- Configuration activation, transport readiness and evidence for each input
+  family are different facts. Status must not imply that buttons, motion and
+  wheel all work because one event was identified. Lack of observation is
+  unverified, not success or failure. This must not become a manual calibration
+  requirement at every startup.
+
+Exact HID/CG timestamp correlation is a candidate implementation, not a general
+proof of identity or completeness. The current draft motion cache handles
+duplicates, observed conflicts and replay, but cannot establish callback order,
+late cross-device collisions, coalescing or one-to-one correspondence. Relative
+X/Y evidence must never authorize a wheel event. Nor does each raw HID axis value
+necessarily require a distinct CG event; absence cannot be diagnosed using an
+arbitrary timeout or a global unknown-event count.
+
+Retain macOS-processed pointer units for MMF behavior. Moving recognition directly
+to raw USB would establish source identity but change gesture distance and DPI
+behavior. A device-scoped, system-accelerated HID stream is a research candidate,
+not an available implementation. Before choosing it, a bounded read-only probe
+must establish service identity, available units, ordering and permissions on
+the supported macOS. Wheel replacement additionally needs a way to suppress
+only the corresponding original wheel event. Do not add another driver or
+deploy the draft matcher merely to avoid resolving this evidence gap.
+
+Acceptance must exercise the actual input callback for each family, including
+direct, missing, foreign, ambiguous, replayed and synthetic identities; pending
+click/hold, active drag and lifecycle cancellation; and unrelated-mouse activity
+during a target hold. Pure tests can guarantee classification and cancellation
+given evidence. They cannot establish the OS's delivery contract. An unsupported
+path must remain explicitly unavailable or unverified rather than being reported
+as working. This review does not claim that the draft has closed that gap.
+
 Both control channels use bounded local Unix sockets with peer-UID checks. Only the
 current console user may configure the root receiver. A configuration is parsed
 and validated before it becomes pending. At button idle the receiver prepares a
