@@ -73,8 +73,8 @@ sh scripts/session.sh enable
 ```
 
 `make check` builds `build/mc203se`, `build/MC203SE.app`, the root receiver and
-probes; runs offline tests and static analysis; and checks packaging. Run it as
-an ordinary user. It does not capture USB or inject input. The installer places
+button observer; runs offline tests and static analysis; and checks packaging.
+Run it as an ordinary user. It does not capture USB or inject input. The installer places
 the root receiver and session app in `/Library/Application Support/MC203SE`.
 `session.sh enable` runs as your logged-in user and enables the session helper at
 login. Follow the permissions prompt and enable **MC203SE** in **System Settings
