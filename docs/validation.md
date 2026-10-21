@@ -194,6 +194,28 @@ With the same installed binary, the click-only middle binding was changed to
 was active without pending changes or errors. The user confirmed that it opened
 Mission Control. This accepts the discrete action, not continuous drag tracking.
 
+The next click-only `application_windows` revision
+`e45296cca63d6517ea01228ed7ed5f05a589ffa42dd11f9903b6876868148109`
+was active with permission and no runtime error, but the user reported no visible
+effect. Symbolic ID 33 matches the pinned MMF constants and the local live CGS
+binding (Control–Down, keycode 125). ID 34 is the slow Mission Control variant,
+so changing the ID is not justified. Without a binary or configuration change,
+the user then confirmed that both keyboard Control–Down and TAIDU middle click
+worked in the same application. The read-only trace recorded two virtual HID
+middle marker pairs and two balanced helper-generated keycode 433 pairs at the
+session tap. This accepts the observed retest; the initial no-effect report
+remains unexplained and is not represented as a code fix.
+
+The click-only `show_desktop` revision
+`1d0663ba7288d83720d895fb9996a0fa49defd57b29c17b5afa92a813450e608`
+was active without runtime errors. The user confirmed the first middle click
+showed the desktop and the second restored the original windows.
+
+The click-only `look_up` revision
+`fc5de1ac862b8d3799ac8c0ecfeeea9854e682689541df3e01471a0c64d32ba6`
+was active without runtime errors. The user confirmed that middle click opened
+the system lookup window for the word under the pointer.
+
 ## Earlier installed-build acceptance
 
 The earlier checked artifacts installed on 2026-10-21 had SHA-256:
@@ -257,7 +279,7 @@ its own input transformations; it does not claim native MMF device integration.
 | Remapped short middle click | Repaired click-only configuration accepted by the user; simultaneous HID/CG trace confirms balanced generated middle output from the installed helper |
 | Continuous middle drag | New pointer-space path needs user confirmation of tracking/feel |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
-| Other desktop/shortcut/media actions | Mission Control accepted from physical middle input; Back, Forward and Command-A reached the browser through the output probe; remaining actions need manual acceptance |
+| Other desktop/shortcut/media actions | Mission Control, Application Windows, Show Desktop and Look Up accepted from physical middle input; Application Windows had an unexplained initial no-effect result; Back, Forward and Command-A reached the browser through the output probe; remaining actions need manual acceptance |
 | Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
 | Performance | Process-cost benchmark only; no end-to-end latency measurement |
 
