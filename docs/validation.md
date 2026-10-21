@@ -269,6 +269,13 @@ button lowered the MacBook built-in display brightness and the front side button
 raised it. Both brightness actions are accepted; external-display brightness
 control was not tested.
 
+With revision
+`79d18b5dbabd63a86a80310ae35911fba7de8483fc28407dfbc36791ca699686`
+active without runtime errors, the user confirmed previous track from the rear
+side button, play/pause from middle and next track from the front side button
+all worked in a YouTube playlist. This accepts the three media actions in that
+application context, not every player's media-key support.
+
 ## Earlier installed-build acceptance
 
 The earlier checked artifacts installed on 2026-10-21 had SHA-256:
@@ -335,7 +342,7 @@ its own input transformations; it does not claim native MMF device integration.
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |
 | Keyboard shortcut output | Command-A selected real browser text through the production output probe; reuse this output evidence while unchanged, keeping trigger recognition a separate check |
-| Function-key outputs | Brightness down/up accepted on the built-in display; previous/play-pause/next and mute/volume down/up still need observed application/system acceptance |
+| Function-key outputs | Brightness down/up accepted on the built-in display; previous/play-pause/next accepted in a YouTube playlist; mute/volume down/up still need observed system acceptance |
 | Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
 | Performance | Process-cost benchmark only; no end-to-end latency measurement |
 
@@ -347,7 +354,7 @@ product:
   while its implementation is unchanged; mere successful dispatch is not a pass.
   Equivalent middle-click outputs use automated target-selection coverage, and
   Command-A already has observed browser evidence. The remaining output checks
-  are six function-key actions and continuous dragging, seven distinct effects.
+  are three function-key actions and continuous dragging, four distinct effects.
   Opposite directions or paired actions may share one round.
 - Trigger recognition: keep one middle-button configuration with distinct,
   already accepted actions bound concurrently to single/double/triple click,
