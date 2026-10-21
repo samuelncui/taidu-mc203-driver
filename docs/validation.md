@@ -254,6 +254,14 @@ active without runtime errors, the user confirmed that the physical front side
 button switched to the right-hand desktop and the rear side button returned to
 the left-hand desktop. Both discrete Space actions are accepted.
 
+The click-only `original_click` revision
+`c57871a448025ccac7b49ab0003437cde3c36eac32a32b56d204e233d58cffb5`
+was active without runtime errors. The user confirmed middle click opened one
+background browser tab. This repeated the already accepted visible middle-click
+behavior unnecessarily. Automated event-construction tests already verify that
+`original_click` selects each triggering button and that its middle output
+matches `middle_click`; do not request another physical test for that equivalence.
+
 ## Earlier installed-build acceptance
 
 The earlier checked artifacts installed on 2026-10-21 had SHA-256:
@@ -314,18 +322,25 @@ its own input transformations; it does not claim native MMF device integration.
 | Area | Current boundary |
 | --- | --- |
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
-| Remapped short middle click | Repaired click-only configuration accepted by the user; simultaneous HID/CG trace confirms balanced generated middle output from the installed helper |
+| Remapped short middle click | Both middle_click and original_click on middle accepted; their equivalent output and all original-button selections are automated-tested; no further duplicate physical click test |
 | Continuous middle drag | New pointer-space path needs user confirmation of tracking/feel |
 | Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; new source is not installed or physically accepted |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
-| Other desktop/shortcut/media actions | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from physical side buttons; Application Windows had an unexplained initial no-effect result; Command-A reached the browser through the output probe; remaining actions need manual acceptance |
+| Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |
+| Keyboard shortcut output | Command-A selected real browser text through the production output probe; reuse this output evidence while unchanged, keeping trigger recognition a separate check |
+| Function-key outputs | Brightness down/up, previous/play-pause/next, mute/volume down/up still need observed application/system acceptance |
 | Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
 | Performance | Process-cost benchmark only; no end-to-end latency measurement |
 
 Live acceptance separates three dimensions instead of testing their Cartesian
 product:
 
-- Action output: accept each of the 22 action types once through physical input.
+- Action output: track all 22 action types, but manually test distinct observable
+  effects rather than configuration names. Reuse verified production output
+  while its implementation is unchanged; mere successful dispatch is not a pass.
+  Equivalent middle-click outputs use automated target-selection coverage, and
+  Command-A already has observed browser evidence. The remaining output checks
+  are eight function-key actions and continuous dragging, nine distinct effects.
   Opposite directions or paired actions may share one round.
 - Trigger recognition: keep one middle-button configuration with distinct,
   already accepted actions bound concurrently to single/double/triple click,
