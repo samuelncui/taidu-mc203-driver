@@ -1,0 +1,214 @@
+# Physical controls and configurable input
+
+Status: design and static investigation, 2026-10-21. The installed adapter still
+forwards five buttons and raw scrolling. YAML loading, action execution and
+enhanced scrolling are not implemented. The acceptance target is complete
+input-feature parity with the selected Mac Mouse Fix release, not a subset of
+navigation actions. Configuration uses a file and CLI, with no settings UI.
+
+The installed reference is Mac Mouse Fix 2.2.5, build 7631, source
+`c4340078240f19e3ad457de8289179c5a7c096ed`. The 3.1.0 differences below use
+`603646cdb5200eb9d0db0afdb5967c7ec41c5de0`. These are distinct targets; the
+3.x rows must not silently be counted as implemented or as 2.x behavior.
+
+## MC203SE physical names
+
+The receiver profile owns physical-name-to-report translation. Users and agents
+configure names, not USB bit numbers. This table describes the official default
+mapping; a deliberately changed hardware mapping is not the same profile.
+
+| Name | Physical control | Default hardware mapping | Evidence |
+| --- | --- | --- | --- |
+| `left` | Main left button | Button 1, mask `0x01` | Vendor profile; raw press/release observed |
+| `right` | Main right button | Button 2, mask `0x02` | Vendor profile; raw press/release observed |
+| `middle` | Press the wheel | Button 3, mask `0x04` | Vendor profile; raw press/release observed |
+| `rear_side` | Side button nearer the palm | Button 4, mask `0x08` | Vendor profile and physical diagram |
+| `front_side` | Side button nearer the mouse front/wheel | Button 5, mask `0x10` | Vendor profile and physical diagram |
+| `dpi` | Speed/DPI switch | Sixth vendor action slot: `21 55 00 00` | Default action is DPI Loop +; remapping the physical key is unverified |
+
+The two side usages have balanced real HID press/release observations, but that
+capture did not label physical order. The diagram supplies their physical
+identity; verify it once during acceptance instead of making each user guess.
+The requested defaults are `front_side` → forward and `rear_side` → back.
+Both reference MMF versions exclude the main left/right buttons from remapping;
+preserving their ordinary behavior is consistent with parity.
+
+The stored receiver report descriptor declares **16 button bits** followed by
+signed 16-bit X/Y and signed 8-bit wheel/pan. This does not prove 16 physical
+buttons exist. Current `ReceiverState` and `InputGate` accept only bits 0–4;
+`receiver.mm` owns all three interfaces but reads only endpoint `0x81`.
+Consequently the existing five-button observer cannot establish that the DPI
+switch sends no input.
+
+## DPI investigation and experiment gate
+
+Static evidence from the user-supplied MC203SE 1.3.1 package:
+
+- Product selection maps MC203SE to `mouse_info_m9`, webpack module 5222/chunk
+  222. That profile has five `keysLayout` entries and five default key mappings.
+  Side-button dots are `(72,119)` for forward and `(72,179)` for backward.
+- `getMouseKeys` parses five slots; `setMouseKeys` replaces five slots. The full
+  write template fixes bytes 28–31 to `21 55 00 00`. The shared action table
+  labels this action DPI Loop +. The official UI therefore does not offer a
+  remapping control for the physical DPI switch.
+- The callback handles payload `data[0] == 0xfa` as a state notification:
+  DPI index is `data[8] - 1`, report-rate index is `data[9] - 1`. The FF01/10
+  collection has report ID `0xf0`. A raw `f0 fa ...` frame is inferred from
+  that framing, not yet observed in a dedicated DPI-button capture. A changed
+  DPI index is not a physical press/release and cannot implement hold or drag.
+- The sixth-slot candidate `10 00 68 00` follows the vendor keyboard-action
+  layout and its `KC_F13 = 0x68` constant. No direct F13 profile entry was found;
+  this is a derived candidate, not proof that firmware applies it to this key.
+
+Conclusion: **official UI support is absent; firmware remappability is unknown**.
+There is a specific experiment worth preparing. Do not infer success from a
+successful write or matching readback alone.
+
+| Experiment field | Requirement |
+| --- | --- |
+| Prerequisites | Dedicated bounded diagnostic path owns the existing receiver safely, reads `0x81/0x82/0x83`, and distinguishes full raw reports from virtual output. It tolerates unassigned button bits in observation without forwarding them as arbitrary clicks or stopping the ordinary mouse path. Current production observer does not meet this gate. |
+| Baseline | Read and save the **current** full mapping and DPI settings, validate response framing, and establish that normal control reports are received. Do not use the old backup as a substitute for a fresh read. Mark one physical DPI press/release, checking full button mask, auxiliary reports and state notifications. |
+| Single changed variable | Only the sixth action slot, bytes 28–31 of the current 64-byte mapping write, changes from the observed original to candidate `10 00 68 00`. All other mapping/configuration bytes are preserved. No firmware write, protocol switch or reset. |
+| Required observation | After readback, one physical DPI press produces keyboard report ID 1 with usage `0x68` in its key array; release produces a corresponding report without that usage. Check whether DPI still changes independently. The report is observed, not forwarded as a shortcut to applications. |
+| Success | Repeated complete down/up cycles track this physical key; the other keys work; the default DPI action is displaced if that is the requested behavior. Only then may `dpi` be exposed as remappable. |
+| Negative or inconclusive | Rejected write, readback mismatch, only a state notification, or an unresponsive control path are different outcomes. No event with a healthy control path only rejects this candidate under this state; it does not prove all firmware solutions impossible. |
+| Restore/stop | Restore the freshly saved full mapping and any changed DPI selection; read back and verify. Stop on disconnect, descriptor change, failed control read or timeout. An interrupted restoration is explicitly unresolved and takes priority next time. |
+
+Reading the auxiliary endpoints is a transport change and must be prepared and
+reviewed before requesting another physical test. Do not repeatedly ask for
+five-button tests that cannot see the sixth-slot outcome. A hardware-remap mode,
+if verified, is an explicit installation/configuration transition; ordinary
+YAML action edits should not rewrite device memory.
+
+Package provenance (no installer, extracted code, device serials or personal
+captures are included in this repository):
+
+| Artifact | SHA-256 |
+| --- | --- |
+| MC203SE 1.3.1 installer | `27e04afe8b9e88fda4e5e7e7c70c82f11e90af5ca3d97b57e583de047ef084c0` |
+| Embedded `MC203SE.exe` | `c0880d03d2893d6bfd666edce09e068694e1864f39cf5d28e2c800459b7daa97` |
+| `222.d3915e61e8a4c719.js` (physical profile) | `bbc01a097367985a85d09a92065470df1edd4368251bc63031abb52df460cdfc` |
+| `515-8a4605e1a14e9f06.js` (product/protocol/action tables) | `48cdaed7f8ba7d206b2851be12e8914b242a57c50a894532618063b764871a5b` |
+
+The installer was extracted as data using 7-Zip. Tauri assets were decoded with
+Brotli from the embedded executable. No vendor executable was run. Temporary
+extracts and the downloaded extractor were deleted after inspection.
+
+## Complete 2.2.5 input parity
+
+Every row is required for the baseline and remains **unimplemented in this
+project**, except ordinary input forwarding. Menus, configuration and consumers
+were inspected together; commented-out entries are not treated as features.
+
+| Category | Required behavior | Acceptance detail |
+| --- | --- | --- |
+| Click triggers | Single, double and triple click | Resolve competing mappings using the actual click sequence; do not add the full multi-click wait when no higher-level mapping needs it. |
+| Hold triggers | Press-and-hold after one, two or three clicks | Correct cancellation/release; upstream timers are fixed at 0.25 s rather than user-facing settings. |
+| Keyboard preconditions | Modifier combinations | Match the normalized modifier set, filter Caps Lock as upstream does, and retain the no-modifier fallback. |
+| Mouse preconditions | One or more held buttons, each with a click level | Preserve press order; a button consumed as a modifier must not additionally run its standalone click. |
+| System/window actions | Mission Control, Application Windows, Show Desktop, Launchpad, Look Up | Actual system behavior on the target macOS; unavailable actions must report unavailable rather than silently substitute. |
+| Navigation/zoom | Back, Forward, Smart Zoom, Move Left/Right a Space | Navigation swipe and touch zoom semantics are distinct from a fixed keyboard shortcut. |
+| Mouse output | Middle Click; original triggering button click through the Option menu | Preserve complete output press/release. This is different from forwarding the original physical hold. |
+| Keyboard output | Custom key plus modifiers | Respect keyboard layout and live modifier state; balanced release on completion/cancellation. |
+| Apple function keys | Brightness down/up, previous track, play/pause, next track, mute, volume down/up | All eight actions, including the alternative menu choices. |
+| Continuous drag | Mission Control & Spaces | Up/down control Mission Control/Application Windows; left/right control Spaces, with continuous begin/change/end/cancel semantics. |
+| Global wheel | Smooth on/off, reverse direction, speed | Match the seven-step UI scale (`pxPerStep` 20–80), ordinary wheel behavior and motion continuity. |
+| Wheel modifiers | Shift → horizontal scroll; Command → pinch zoom | Work through both smooth and rough paths, including modifier changes and cancellation. |
+| Application overrides | Per-bundle-ID smooth, horizontal-modifier and zoom-modifier enablement | Select the application under the pointer, not automatically the foreground app; exact match and default fallback. |
+| Native paths | Unmapped buttons, main left/right, appropriate continuous/phase-bearing or horizontal scroll | Avoid double scrolling/injection and preserve other mice and the trackpad. |
+
+Source anchors at the fixed 2.2.5 revision:
+
+- [Action and drag menus](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/App/RemapTable/RemapTableTranslator.m#L80), including the Option alternatives and eight function keys.
+- [Button recognition](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/InputTransformation/Buttons/ButtonTriggerGenerator.m#L144) and [left/right input exclusions](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/InputTransformation/Buttons/ButtonInputReceiver.m#L25).
+- [Modifier composition](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/InputTransformation/Modifiers/ModifierManager.m#L226) and [mapping fallback/override](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/InputTransformation/Utility/Utility_Transformation.m#L132).
+- [Global scroll controls](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/App/AppDelegate.m#L322), [application override columns](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/App/Overrides/OverridePanel.m#L58) and [application-under-pointer selection](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/Config/ConfigFileInterface_Helper.m#L103).
+
+Hidden but consumed smoothing/friction/acceleration parameters should remain
+internal unless exposing one serves a real requirement. Dead settings and
+placeholder effects must not become accepted YAML that does nothing. In 2.2.5,
+arbitrary click-and-scroll bindings, Scroll & Navigate drag, fake middle drag,
+arbitrary macros and keyboard-only drag are not public supported features.
+
+## 3.1.0 differences to retain in scope decisions
+
+| Feature | Difference from 2.2.5 |
+| --- | --- |
+| Button plus scroll | Fully connected trigger, including multi-click and modifier preconditions. Actions: Desktop & Launchpad, Move Between Spaces, Zoom, Horizontal, Rotate, Swift and Precise scrolling. |
+| Scroll & Navigate drag | Continuous two-finger style scrolling and application navigation. |
+| Scroll options | Off/Regular/High smoothness; Trackpad Simulation; macOS/Low/Medium/High speed; precision option. Experimental Low smoothness is hidden in release builds. |
+| Wheel modifier configuration | Editable modifier sets for horizontal, zoom, swift and precise; defaults Shift/Command/Control/Option. |
+| Drag pointer lock | Exposed setting for locking the pointer during modified drag. |
+| Mouse click output | Additional left/right output actions; left/right input remapping remains excluded. |
+| Per-app profiles | 3.x does not expose the 2.x application override UI. Preserve the user's needed 2.x capability rather than describing it as a 3.x addition. |
+
+Evidence: [3.1.0 menus](https://github.com/noah-nuebling/mac-mouse-fix/blob/603646cdb5200eb9d0db0afdb5967c7ec41c5de0/App/UI/Main/Tabs/ButtonTab/RemapTable/RemapTableTranslator.m#L74),
+[scroll controls](https://github.com/noah-nuebling/mac-mouse-fix/blob/603646cdb5200eb9d0db0afdb5967c7ec41c5de0/App/UI/Main/Tabs/ScrollTabController.swift#L17),
+[pointer lock](https://github.com/noah-nuebling/mac-mouse-fix/blob/603646cdb5200eb9d0db0afdb5967c7ec41c5de0/App/UI/Main/Tabs/ButtonTab/Options/ButtonOptionsViewController.swift#L19),
+and [3.0 feature introduction](https://github.com/noah-nuebling/mac-mouse-fix/releases/tag/3.0.0).
+The hidden Pointer tab and commented-out App Switcher action are not public
+features. The 3.1.0 release repairs OS-specific three-finger gesture simulation;
+behavior must be tested against the target macOS, not inferred from compilation.
+
+## Configuration and execution contract
+
+Use one versioned YAML file in the current user's application-support directory.
+The device profile resolves `front_side`, `rear_side`, `middle` and `dpi`;
+unsupported `dpi` remapping returns a capability error until the experiment
+above establishes support. Preserving hardware DPI remains the default.
+
+Represent bindings as fixed records of trigger, keyboard/ordered-button
+preconditions and semantic action. A simple `button: action` dictionary alone
+cannot express the required multi-click, hold and modifier behavior. Keep scroll
+settings and per-application overrides as separate typed sections. Do not expose
+raw USB commands, CGEvent field numbers or executable scripts in YAML.
+
+`config validate`, `config apply` and `status --json` are proposed CLI interfaces,
+not existing commands. Validate duplicate/unknown fields, action availability,
+trigger/action compatibility and ambiguous rules before applying. YAML parsing
+occurs on configuration load only. Parse and resolve into an immutable bounded
+runtime structure; switch after current button/gesture/momentum activity ends.
+Status identifies both active and pending configuration, and an invalid update
+keeps the active configuration unchanged. Applying a configuration must not
+restart USB acquisition.
+
+The existing root capture path owns device validation and ordinary forwarding.
+A user-session action module owns desktop actions, modifiers, application
+selection and Accessibility permission. No synchronous file access, YAML parse,
+application query or cross-process wait belongs in the USB callback. Continuous
+gesture output may require asynchronous updates, but ordinary reports do not
+require a round trip. Keep root's control channel limited to validated policy
+and bounded messages from the authorized user session.
+
+Enhancement failure should stop new transformations and retain ordinary input
+where possible. A swallowed click cannot always be reconstructed, and a crash
+of code sharing the USB process can still interrupt capture. Test these limits;
+do not advertise unconditional lossless recovery. MMF must not also transform
+the same output stream when built-in enhancements are enabled.
+
+## Delivery and validation
+
+Implementation can be incremental; completion requires every selected parity
+row, not merely schema acceptance. Maintain one acceptance matrix with separate
+states for schema support, offline behavior, real macOS output and user-visible
+application behavior. No-op implementations must fail capability validation.
+
+- Test unconfigured input equivalence, multi-click/hold/drag arbitration,
+  ordered button modifiers, rule precedence and configuration changes during
+  held input. Verify all generated button/key/gesture lifecycles are balanced.
+- Test wheel direction, speed, momentum, axis conversion, pinch, modifier
+  changes, pointer-targeted application overrides and other-device isolation.
+- Test permission loss, action-module disconnect, queue exhaustion, unplug and
+  sleep, distinguishing an enhancement failure from a USB failure.
+- Benchmark the complete added path with representative report streams and
+  large movement splitting. Backend enqueue time alone is not end-to-end latency.
+- Verify the physical side names once, DPI capability separately, and each real
+  action/scroll family in representative applications. Reuse successful evidence
+  rather than repeating whole-device tests after every configuration edit.
+
+2.2.5 is MIT licensed; any reused files require their notices. 3.1.0 uses a
+[different license](https://github.com/noah-nuebling/mac-mouse-fix/blob/603646cdb5200eb9d0db0afdb5967c7ec41c5de0/License).
+Choosing functional parity does not authorize relabeling copied 3.x code as MIT.
+Gesture execution also uses nonpublic CGS/CGEvent details, so release-specific
+compatibility is part of acceptance. This investigation changed no device
+configuration, system setting, installed binary or running service.
