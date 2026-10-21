@@ -282,6 +282,16 @@ active without runtime errors, the user confirmed volume down from the rear
 side button, volume up from the front side button and mute/unmute from middle
 all worked. All eight function-key output actions now have observed acceptance.
 
+Continuous drag failed physical acceptance with revision
+`6c44c82b577c9d58ad8da870b37c48725acdab44a5c0b3f177be6397429e76e9`:
+the user observed no expected effect for either upward Mission Control dragging
+or horizontal Space dragging. This configuration has no hold action, isolating
+continuous motion from hold-trigger arbitration. The installed session hash was
+still `20e2e1707cd351a8a1f9911d33a8e373e49b87b3e734d8d358e9ce996567571d`;
+status remained active with Accessibility granted and no reported error.
+Cause is under investigation; passing inert gesture tests do not override this
+failed application result.
+
 ## Earlier installed-build acceptance
 
 The earlier checked artifacts installed on 2026-10-21 had SHA-256:
@@ -343,7 +353,7 @@ its own input transformations; it does not claim native MMF device integration.
 | --- | --- |
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
 | Remapped short middle click | Both middle_click and original_click on middle accepted; their equivalent output and all original-button selections are automated-tested; no further duplicate physical click test |
-| Continuous middle drag | New pointer-space path needs user confirmation of tracking/feel |
+| Continuous middle drag | Upward and horizontal physical acceptance failed with no visible effect despite active configuration and no runtime error; diagnosis pending |
 | Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; new source is not installed or physically accepted |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |
