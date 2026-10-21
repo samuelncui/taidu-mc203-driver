@@ -28,6 +28,11 @@ These checks do not construct USB clients, inject input or modify services.
 Selected backend and receiver tests also passed AddressSanitizer and
 UndefinedBehaviorSanitizer. GitHub CI is configured but has not run remotely.
 
+On 2026-10-21, `make check` passed again after adding `button-probe`, including
+its warnings-as-errors build and Clang analysis. The test counts were unchanged.
+The later physical-control and feature-parity investigation changed documents
+only; no additional production build or hardware acceptance is claimed for it.
+
 ## Installed service checks
 
 With the receiver absent, the following were checked on the same Mac:
@@ -59,10 +64,23 @@ scrolling. Middle and side button press/release events were observed through the
 virtual mouse at the macOS HID layer. This does not establish acceptance of the
 new installed service.
 
+On 2026-10-21, the installed service acquired all three receiver interfaces and
+entered forwarding. The user confirmed working left/right clicks. A nonexclusive
+observer of the existing virtual mouse received balanced press/release pairs for
+all five buttons: usage 1: 14, usage 2: 2, usage 3: 6, usage 4: 5, usage 5: 7.
+The observer then exited normally without stopping the adapter. This confirms
+the side buttons reach macOS HID; it does not establish application-specific
+navigation or gesture handling.
+
+The virtual device's `Transport` property was absent. Mac Mouse Fix 2.2.5's
+device manager requires USB, Bluetooth or Bluetooth Low Energy transport, so its
+matching rules omit this device. Its gesture integration remains unresolved;
+successful HID forwarding alone does not establish Mac Mouse Fix compatibility.
+
 Pending for the current implementation:
 
-- Fresh receiver capture and actual movement, all five buttons, double-click
-  and drag, including left-button use after both side buttons.
+- Application behavior for middle/side buttons, double-click and drag,
+  including left-button use after both side buttons.
 - Fast movement without a service exit, truncation or unacceptable feel.
 - Capture after installed startup and a deliberate unplug/replug.
 - Sleep/wake recovery, including the documented possible need to replug.
