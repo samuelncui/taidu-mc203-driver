@@ -289,8 +289,27 @@ or horizontal Space dragging. This configuration has no hold action, isolating
 continuous motion from hold-trigger arbitration. The installed session hash was
 still `20e2e1707cd351a8a1f9911d33a8e373e49b87b3e734d8d358e9ce996567571d`;
 status remained active with Accessibility granted and no reported error.
-Cause is under investigation; passing inert gesture tests do not override this
-failed application result.
+
+A subsequent read-only trace observed six target HID middle holds. Across their
+held intervals, all 2,495 observed CG dragged events had sender/process IDs zero
+and no embedded HID event; 1,278 had nonzero system deltas. Target HID axis input
+was also present. These interval counts do not prove the source of each anonymous
+CG event. They establish that the installed sender gate could not admit those
+events, while each recognized release produced a synthesized middle click. The
+recognizer therefore treated an incomplete input stream as a stationary click.
+
+A draft exact-timestamp motion matcher passes focused source and callback tests;
+it is not installed. Its required OS timestamp/order/coalescing assumptions have
+not been established. A later shadow-probe window contained no movement and is
+not acceptance evidence. Both probes stopped. The source contract is now under
+[design review](design.md#input-provenance-review--not-yet-implemented), covering
+all event families and interaction cancellation rather than another isolated
+event fix. Passing inert gesture tests does not override the failed application
+result.
+
+The known default configuration was restored and confirmed active at revision
+`6de582b3652368ab2e3868c542c19c1d231078bac3b4ab3d73046190bb21269a`,
+with no pending revision or service error. Installed executables are unchanged.
 
 ## Earlier installed-build acceptance
 
@@ -353,7 +372,7 @@ its own input transformations; it does not claim native MMF device integration.
 | --- | --- |
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
 | Remapped short middle click | Both middle_click and original_click on middle accepted; their equivalent output and all original-button selections are automated-tested; no further duplicate physical click test |
-| Continuous middle drag | Upward and horizontal physical acceptance failed with no visible effect despite active configuration and no runtime error; diagnosis pending |
+| Continuous middle drag | Failed physical acceptance; anonymous motion bypasses recognition and release falls back to a click. Attribution/continuity redesign pending; draft matcher not installed or physically accepted |
 | Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; new source is not installed or physically accepted |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |
