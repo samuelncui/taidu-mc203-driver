@@ -30,8 +30,51 @@ UndefinedBehaviorSanitizer. GitHub CI is configured but has not run remotely.
 
 On 2026-10-21, `make check` passed again after adding `button-probe`, including
 its warnings-as-errors build and Clang analysis. The test counts were unchanged.
-The later physical-control and feature-parity investigation changed documents
-only; no additional production build or hardware acceptance is claimed for it.
+The subsequent feature-parity implementation has its own checks below; none of
+those checks retroactively establish physical acceptance of its new features.
+
+## v0.2 input implementation
+
+The first complete `make check` for the YAML/session implementation passed on
+2026-10-21. In addition to the existing receiver/backend checks, it exercised:
+
+- Strict YAML parsing, bounds, invalid combinations and repository examples.
+- All 25 native source/target pairs, swaps and shared target holds; click/hold/
+  drag recognition, ordered modifiers, cancellation and idle configuration.
+- Pure scroll math, seven speeds, axis/reverse/zoom/application settings and
+  balanced smooth/momentum phases, including cancellation before output starts.
+- Real local socket framing/authentication/queue bounds with fake input sinks;
+  configuration prepare/commit, disconnect and permission fallback.
+- CLI file validation and failure handling, including FIFOs and symlinks.
+- Installer/update/uninstall ownership checks, signed bundle packaging and
+  shutdown ordering. These tests substitute service commands; they do not install.
+
+The configuration, button, scroll, local-channel and receiver-input service
+tests also passed AddressSanitizer/UndefinedBehaviorSanitizer checks. Clang
+analysis found no diagnostics. These results do not test desktop event delivery,
+TCC approval or real launchd deployment of the new helper.
+
+The final integrated check also passed after the independent review fixes:
+cross-console policy isolation, actor-side TCC queries, permission regrant,
+shortcut preflight and signing-failure retry. It includes 21 packaging tests,
+8 CLI tests and the read-only action-preflight test. All maintained executables
+report minimum macOS 13.0, matching the app metadata; this verifies the build
+target, not runtime acceptance on macOS 13. Strict app signature verification
+and the real installer `--check` passed without changing installed services.
+
+| Feature family | Offline coverage | Real macOS/application acceptance |
+| --- | --- | --- |
+| Existing USB/native forwarding | Decoder, backend, capture state | Earlier installed service: primary clicks and all five HID buttons observed |
+| YAML/configuration changes | Parser, CLI, real local IPC with fake sink | New helper deployment pending |
+| Native passthrough/interchange | Full five-button target matrix and lifecycle | New build pending |
+| Click/hold/drag/modifiers | Recognition and arbitration | New build pending |
+| Desktop/navigation/shortcut/media actions | Implemented executors, API preflight | Pending; API availability is insufficient |
+| Smooth/reverse/modified/app-specific scrolling | Pure scroll math and phase tests | Pending |
+
+The engine-only benchmark processes ordinary/native-mapped reports in roughly
+25–27 ns/report and the tested mixed-drag stream in roughly 48 ns/report on the
+development Mac (600,000 reports per case). This excludes IPC, scheduling,
+Karabiner, display and application processing; it is not mouse latency.
 
 ## Installed service checks
 

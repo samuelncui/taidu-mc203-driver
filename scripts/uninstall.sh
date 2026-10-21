@@ -12,6 +12,9 @@ binary="$prefix/mc203se-receiver"
 binary_new="$prefix/mc203se-receiver.new"
 state_file="$prefix/install-state"
 state_tmp="$prefix/install-state.new"
+agent_app="$prefix/MC203SE.app"
+agent_new="$prefix/MC203SE.new.app"
+agent_binary="$agent_app/Contents/MacOS/mc203se"
 adapter_job='/Library/LaunchDaemons/org.mc203se.adapter.plist'
 daemon_job='/Library/LaunchDaemons/org.mc203se.karabiner-daemon.plist'
 daemon='/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon'
@@ -57,6 +60,55 @@ check_job_plist() {
         fail "Unexpected launchd Program override in $plist"
 }
 
+agent_bundle_paths() {
+    bundle=$1 bundle_owner=$2
+    for directory in "$bundle" "$bundle/Contents" "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature"; do
+        path_exists "$directory" || continue
+        [ ! -L "$directory" ] && [ -d "$directory" ] || fail "Not a plain bundle directory: $directory"
+        if [ "$bundle_owner" = root ]; then root_directory "$directory"; fi
+    done
+    for file in "$bundle/Contents/Info.plist" "$bundle/Contents/MacOS/mc203se" "$bundle/Contents/_CodeSignature/CodeResources"; do
+        path_exists "$file" || continue
+        [ ! -L "$file" ] && [ -f "$file" ] || fail "Not a plain bundle file: $file"
+        if [ "$bundle_owner" = root ]; then root_file "$file"; fi
+    done
+    find "$bundle" -print | while IFS= read -r entry; do
+        case "$entry" in
+            "$bundle"|"$bundle/Contents"|"$bundle/Contents/MacOS"|"$bundle/Contents/_CodeSignature"|\
+            "$bundle/Contents/Info.plist"|"$bundle/Contents/MacOS/mc203se"|"$bundle/Contents/_CodeSignature/CodeResources") ;;
+            *) fail "Unexpected bundle entry; preserving it: $entry" ;;
+        esac
+    done || fail "Bundle structure validation failed: $bundle"
+}
+agent_bundle_remove() {
+    remove_bundle=$1
+    # The ownership receipt also covers an interrupted staging copy. Validate
+    # every existing entry, then remove only known files and empty directories.
+    agent_bundle_paths "$remove_bundle" root
+    rm -f "$remove_bundle/Contents/MacOS/mc203se" "$remove_bundle/Contents/Info.plist" "$remove_bundle/Contents/_CodeSignature/CodeResources"
+    for remove_directory in "$remove_bundle/Contents/MacOS" "$remove_bundle/Contents/_CodeSignature" "$remove_bundle/Contents" "$remove_bundle"; do
+        if path_exists "$remove_directory"; then rmdir "$remove_directory"; fi
+    done
+}
+agent_process_running() {
+    process_list=$(ps -axo command=) || fail "Cannot inspect running session processes"
+    printf '%s\n' "$process_list" | awk -v executable="$agent_binary" '
+      { sub(/^[[:space:]]*/, ""); if ($0 == executable || index($0, executable " ") == 1) found=1 }
+      END { exit !found }'
+}
+agent_must_be_stopped() {
+    agent_process_running && fail "MC203SE session agent is running; run sh scripts/session.sh disable as its user before updating or uninstalling."
+    console_user=$(stat -f %u /dev/console) || fail "Cannot identify the console user"
+    case "$console_user" in ''|*[!0-9]*) fail "Invalid console user";; esac
+    user_processes=$(ps -axo uid=) || fail "Cannot inspect active user sessions"
+    session_uids=$(printf '%s\n%s\n' "$console_user" "$user_processes" | awk '$1 ~ /^[0-9]+$/ && $1 > 0 && !seen[$1]++ { print $1 }')
+    for session_uid in $session_uids; do
+        if launchctl print "gui/$session_uid/org.mc203se.input" >/dev/null 2>&1; then
+            fail "MC203SE user job is loaded for UID $session_uid; run sh scripts/session.sh disable as that user first."
+        fi
+    done
+}
+
 [ "$#" -eq 0 ] || { echo "Usage: sudo $0" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "Uninstall requires sudo." >&2; exit 3; }
 root_directory /Library
@@ -65,7 +117,7 @@ root_directory /Library/LaunchDaemons
 if path_exists "$prefix"; then root_directory "$prefix"; fi
 
 if ! path_exists "$state_file"; then
-    for path in "$binary" "$binary_new" "$state_tmp" "$adapter_job" "$daemon_job"; do
+    for path in "$binary" "$binary_new" "$state_tmp" "$adapter_job" "$daemon_job" "$agent_app" "$agent_new"; do
         path_exists "$path" && fail "Install ownership is unknown; preserving $path"
     done
     job_loaded org.mc203se.adapter && fail "Receiver launchd ownership is unknown; refusing removal."
@@ -77,10 +129,25 @@ fi
 root_directory "$prefix"
 root_file "$state_file"
 state_lines=$(wc -l < "$state_file" | tr -d ' ')
-[ "$state_lines" = 2 ] || fail "Invalid install receipt: $state_file"
-[ "$(sed -n '1p' "$state_file")" = 'format=1' ] || fail "Unsupported install receipt: $state_file"
+state_format=$(sed -n '1p' "$state_file")
+state_agent_owned=no
+case "$state_format:$state_lines" in
+    format=1:2) ;;
+    format=2:3)
+        [ "$(sed -n '3p' "$state_file")" = agent_bundle_owned=yes ] || fail "Invalid agent ownership in $state_file"
+        state_agent_owned=yes
+        ;;
+    *) fail "Unsupported or invalid install receipt: $state_file" ;;
+esac
 state_daemon_owned=$(sed -n '2p' "$state_file")
 case "$state_daemon_owned" in daemon_job_owned=yes|daemon_job_owned=no) ;; *) fail "Invalid daemon ownership in $state_file";; esac
+for bundle in "$agent_app" "$agent_new"; do
+    if path_exists "$bundle"; then
+        [ "$state_agent_owned" = yes ] || fail "Session bundle ownership is unknown; preserving $bundle"
+        agent_bundle_paths "$bundle" root
+    fi
+done
+agent_must_be_stopped
 
 for path in "$binary" "$binary_new" "$state_tmp"; do
     if path_exists "$path"; then root_file "$path"; fi
@@ -120,8 +187,12 @@ stop_job org.mc203se.adapter 20 || fail "Receiver stop failed; daemon and instal
 if [ "$state_daemon_owned" = daemon_job_owned=yes ]; then
     stop_job org.mc203se.karabiner-daemon 20 || fail "Owned daemon stop failed; installed files were preserved."
 fi
+agent_must_be_stopped
+for bundle in "$agent_app" "$agent_new"; do
+    if path_exists "$bundle"; then agent_bundle_remove "$bundle"; fi
+done
 rm -f "$adapter_job" "$binary" "$binary_new" "$state_tmp" "$state_file"
 if [ "$state_daemon_owned" = daemon_job_owned=yes ]; then rm -f "$daemon_job"; fi
 rmdir "$prefix" 2>/dev/null || echo "Additional files remain in MC203SE; preserved for inspection." >&2
-echo "Adapter and owned launchd jobs removed. Official Karabiner driver, daemon app, and shared data retained."
+echo "Adapter, owned session bundle and owned launchd jobs removed. Official Karabiner driver, daemon app, and shared data retained."
 echo "Reinsert the TAIDU receiver to restore native USB bindings. Its original button fault may return."

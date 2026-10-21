@@ -22,3 +22,13 @@ package and is not affiliated with its maintainers.
 copyright and license notice. The patch is not built or installed by this
 project. Newer Mac Mouse Fix versions use a different license; this notice
 does not cover code from those versions.
+
+The runtime's MIT-derived action and scrolling strategies have their notice in
+[`effects-MIT.txt`](compat/mac-mouse-fix/effects-MIT.txt) and detailed
+[provenance](compat/mac-mouse-fix/effects-provenance.md). The separately marked
+GPL `TouchSimulator.m` implementation is not included.
+
+`deps/libyaml` contains an unmodified parser subset of libyaml 0.2.5, under MIT.
+Its [license](deps/libyaml/LICENSE) and [source archive checksum](deps/libyaml/README.md)
+are retained. It is compiled into the config loader; no system YAML installation
+is required.

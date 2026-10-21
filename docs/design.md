@@ -37,12 +37,17 @@ native-bound test.
 ```text
 MC203SE receiver → three interfaces held by adapter
                 → interrupt IN 0x81, eight-byte default mouse report
-                → decode / bounded splitting
+                → decode / button recognition / native remapping
+                → bounded movement splitting
                 → official Karabiner daemon
                 → official VirtualHIDDevice driver → macOS HID → applications
+
+Optional actions / enhanced wheel → authenticated local session helper
+                                → macOS desktop / gesture events
 ```
 
-The adapter performs no control transfers, firmware updates or key remapping.
+The adapter performs no control transfers, firmware updates or device-side key
+mapping writes. Configured remapping happens in software after report decoding.
 It matches `A8A5:2255`, revision `0100`, configuration 1 with exactly three
 interfaces. Cached descriptors must match the known endpoint shape and HID
 report lengths. This is a compatibility guard, not cryptographic device
@@ -65,6 +70,36 @@ Only endpoint `0x81` is read. Its eight-byte layout:
 
 Unknown button bits or report lengths stop capture. A new session ignores
 initial held-button reports until all buttons have been released.
+
+## Configuration and user-session actions
+
+The root receiver owns USB capture, physical-button recognition and native
+output. The logged-in user's helper owns Accessibility permission, keyboard
+modifiers, application lookup, desktop actions and enhanced scrolling. Ordinary
+pointer reports do not wait for a helper response. YAML parsing and application
+queries do not run inside the USB input callback.
+
+Both channels use bounded local Unix sockets with peer-UID checks. Only the
+current console user may configure the root receiver. A configuration is parsed
+and validated before it becomes pending. At button idle the receiver prepares a
+switch; the helper finishes its gesture/momentum, acknowledges readiness, and
+the receiver commits with all buttons released. Status exposes pending and
+active revisions. The helper saves only an activated configuration.
+
+Native button mappings resolve directly from physical sources; they do not
+recursively transform another mapping's output. Multiple sources holding one
+target keep that target pressed until every source releases. Helper loss
+preserves native mappings for the same user and cancels enhancements; inputs
+already consumed by a gesture remain suppressed until release. Changing console
+users clears the previous user's policy for new presses while preserving the
+release of already-held native targets.
+
+The CLI asks the helper to check/request its own Accessibility permission;
+permission granted to a terminal does not prove the helper can post events.
+Missing permission or an action failure stops enhancements while native input
+continues where possible. Regranting permission recovers a permission failure;
+other action failures require a configuration retry. Private macOS gesture APIs
+still require application acceptance, independent of successful IPC delivery.
 
 ## Output and lifecycle
 

@@ -11,6 +11,10 @@ binary="$prefix/mc203se-receiver"
 binary_new="$prefix/mc203se-receiver.new"
 state_file="$prefix/install-state"
 state_tmp="$prefix/install-state.new"
+agent_app="$prefix/MC203SE.app"
+agent_new="$prefix/MC203SE.new.app"
+agent_binary="$agent_app/Contents/MacOS/mc203se"
+agent_source="$project_dir/build/MC203SE.app"
 daemon_app='/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app'
 daemon="$daemon_app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon"
 daemon_socket='/Library/Application Support/org.pqrs/tmp/rootonly/karabiner_virtual_hid_device_service.sock'
@@ -76,13 +80,20 @@ check_job_plist() {
 }
 read_state() {
     state_daemon_owned=
+    state_agent_owned=no
     path_exists "$state_file" || return 1
     root_file "$state_file"
     state_lines=$(wc -l < "$state_file" | tr -d ' ')
-    [ "$state_lines" = 2 ] || fail "Invalid install receipt: $state_file"
     state_format=$(sed -n '1p' "$state_file")
+    case "$state_format:$state_lines" in
+        format=1:2) ;;
+        format=2:3)
+            [ "$(sed -n '3p' "$state_file")" = agent_bundle_owned=yes ] || fail "Invalid agent ownership in $state_file"
+            state_agent_owned=yes
+            ;;
+        *) fail "Unsupported or invalid install receipt: $state_file" ;;
+    esac
     state_daemon_owned=$(sed -n '2p' "$state_file")
-    [ "$state_format" = 'format=1' ] || fail "Unsupported install receipt: $state_file"
     case "$state_daemon_owned" in daemon_job_owned=yes|daemon_job_owned=no) ;; *) fail "Invalid daemon ownership in $state_file";; esac
     return 0
 }
@@ -91,11 +102,76 @@ write_state() {
     [ ! -L "$state_tmp" ] || fail "Refusing symlink receipt temp: $state_tmp"
     [ ! -e "$state_tmp" ] || fail "Receipt temp already exists: $state_tmp"
     umask 077
-    printf 'format=1\ndaemon_job_owned=%s\n' "$daemon_owned" > "$state_tmp"
+    printf 'format=2\ndaemon_job_owned=%s\nagent_bundle_owned=yes\n' "$daemon_owned" > "$state_tmp"
     chown root:wheel "$state_tmp"
     chmod 0644 "$state_tmp"
     mv -f "$state_tmp" "$state_file"
 }
+agent_bundle_paths() {
+    bundle=$1 bundle_owner=$2
+    for directory in "$bundle" "$bundle/Contents" "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature"; do
+        path_exists "$directory" || continue
+        [ ! -L "$directory" ] && [ -d "$directory" ] || fail "Not a plain bundle directory: $directory"
+        if [ "$bundle_owner" = root ]; then root_directory "$directory"; fi
+    done
+    for file in "$bundle/Contents/Info.plist" "$bundle/Contents/MacOS/mc203se" "$bundle/Contents/_CodeSignature/CodeResources"; do
+        path_exists "$file" || continue
+        [ ! -L "$file" ] && [ -f "$file" ] || fail "Not a plain bundle file: $file"
+        if [ "$bundle_owner" = root ]; then root_file "$file"; fi
+    done
+    find "$bundle" -print | while IFS= read -r entry; do
+        case "$entry" in
+            "$bundle"|"$bundle/Contents"|"$bundle/Contents/MacOS"|"$bundle/Contents/_CodeSignature"|\
+            "$bundle/Contents/Info.plist"|"$bundle/Contents/MacOS/mc203se"|"$bundle/Contents/_CodeSignature/CodeResources") ;;
+            *) fail "Unexpected bundle entry; preserving it: $entry" ;;
+        esac
+    done || fail "Bundle structure validation failed: $bundle"
+}
+agent_bundle_check() {
+    bundle=$1 bundle_owner=$2
+    agent_bundle_paths "$bundle" "$bundle_owner"
+    for directory in "$bundle" "$bundle/Contents" "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature"; do
+        [ -d "$directory" ] || fail "Missing bundle directory: $directory"
+    done
+    for file in "$bundle/Contents/Info.plist" "$bundle/Contents/MacOS/mc203se" "$bundle/Contents/_CodeSignature/CodeResources"; do
+        [ -f "$file" ] || fail "Missing bundle file: $file"
+    done
+    [ -x "$bundle/Contents/MacOS/mc203se" ] || fail "Agent executable is not executable: $bundle"
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = org.mc203se.input ] ||
+        fail "Unexpected session bundle identifier: $bundle"
+    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")" = mc203se ] ||
+        fail "Unexpected session bundle executable: $bundle"
+    codesign --verify --deep --strict -R='identifier "org.mc203se.input"' "$bundle" || fail "Session bundle signature verification failed: $bundle"
+}
+agent_bundle_remove() {
+    remove_bundle=$1
+    # The ownership receipt also covers an interrupted staging copy. Validate
+    # every existing entry, then remove only known files and empty directories.
+    agent_bundle_paths "$remove_bundle" root
+    rm -f "$remove_bundle/Contents/MacOS/mc203se" "$remove_bundle/Contents/Info.plist" "$remove_bundle/Contents/_CodeSignature/CodeResources"
+    for remove_directory in "$remove_bundle/Contents/MacOS" "$remove_bundle/Contents/_CodeSignature" "$remove_bundle/Contents" "$remove_bundle"; do
+        if path_exists "$remove_directory"; then rmdir "$remove_directory"; fi
+    done
+}
+agent_process_running() {
+    process_list=$(ps -axo command=) || fail "Cannot inspect running session processes"
+    printf '%s\n' "$process_list" | awk -v executable="$agent_binary" '
+      { sub(/^[[:space:]]*/, ""); if ($0 == executable || index($0, executable " ") == 1) found=1 }
+      END { exit !found }'
+}
+agent_must_be_stopped() {
+    agent_process_running && fail "MC203SE session agent is running; run sh scripts/session.sh disable as its user before updating or uninstalling."
+    console_user=$(stat -f %u /dev/console) || fail "Cannot identify the console user"
+    case "$console_user" in ''|*[!0-9]*) fail "Invalid console user";; esac
+    user_processes=$(ps -axo uid=) || fail "Cannot inspect active user sessions"
+    session_uids=$(printf '%s\n%s\n' "$console_user" "$user_processes" | awk '$1 ~ /^[0-9]+$/ && $1 > 0 && !seen[$1]++ { print $1 }')
+    for session_uid in $session_uids; do
+        if launchctl print "gui/$session_uid/org.mc203se.input" >/dev/null 2>&1; then
+            fail "MC203SE user job is loaded for UID $session_uid; run sh scripts/session.sh disable as that user first."
+        fi
+    done
+}
+
 daemon_ready() {
     daemon_running && [ ! -L "$daemon_socket" ] && [ -S "$daemon_socket" ]
 }
@@ -112,6 +188,7 @@ wait_for_daemon_ready() {
 # Validate every destination before install changes any machine state.
 [ -f "$project_dir/build/mc203se-receiver" ] && [ ! -L "$project_dir/build/mc203se-receiver" ] ||
     fail "Build the receiver with make check first."
+agent_bundle_check "$agent_source" source
 [ -x "$daemon" ] || fail "Install the official Karabiner VirtualHIDDevice 8.6.0 package first."
 codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[subject.OU] = "G43BCU2T37" and identifier "org.pqrs.Karabiner-VirtualHIDDevice-Daemon"' "$daemon_app"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$daemon_app/Contents/Info.plist")" = 8.6.0 ] ||
@@ -133,12 +210,17 @@ check_job_plist "$adapter_source" org.mc203se.adapter "$binary" yes
 check_job_plist "$daemon_source" org.mc203se.karabiner-daemon "$daemon" no
 
 state_present=no
+state_agent_owned=no
 if path_exists "$state_file"; then
     read_state
     state_present=yes
 fi
 if [ "$state_present" = yes ]; then
     [ "$(stat -f %u "$state_file")" = 0 ] || fail "Install receipt is not root-owned."
+    if path_exists "$agent_app"; then
+        [ "$state_agent_owned" = yes ] || fail "Unowned session bundle already exists: $agent_app"
+        agent_bundle_check "$agent_app" root
+    fi
     if path_exists "$binary"; then root_file "$binary"; fi
     if path_exists "$adapter_job"; then
         root_file "$adapter_job"
@@ -150,11 +232,13 @@ if [ "$state_present" = yes ]; then
         loaded_job_program_matches org.mc203se.adapter "$binary" || fail "Loaded receiver job has an unexpected executable."
     fi
 else
-    for path in "$binary" "$binary_new" "$adapter_job" "$state_file" "$state_tmp"; do
+    for path in "$binary" "$binary_new" "$adapter_job" "$state_file" "$state_tmp" "$agent_app" "$agent_new"; do
         path_exists "$path" && fail "Unowned destination already exists: $path"
     done
     job_loaded org.mc203se.adapter && fail "Unowned receiver launchd job already exists."
 fi
+[ ! -e "$agent_new" ] && [ ! -L "$agent_new" ] || fail "Session bundle update temp already exists: $agent_new"
+agent_must_be_stopped
 [ ! -e "$binary_new" ] && [ ! -L "$binary_new" ] || fail "Receiver update temp already exists: $binary_new"
 [ ! -e "$state_tmp" ] && [ ! -L "$state_tmp" ] || fail "Receipt temp already exists: $state_tmp"
 
@@ -208,8 +292,17 @@ echo "Preflight passed. No USB device has been opened."
 if [ ! -d "$prefix" ]; then install -d -o root -g wheel -m 0755 "$prefix"; fi
 # Stop only our verified receiver job before replacing its executable.
 stop_job org.mc203se.adapter 20 || fail "Receiver stop failed; its executable and install receipt were left untouched."
+# Recheck the user-session stop barrier immediately before replacing its bundle.
+agent_must_be_stopped
 # Persist ownership before starting launchd jobs, so a later failed install can be removed.
 write_state "$daemon_owned"
+install -d -o root -g wheel -m 0755 "$agent_new" "$agent_new/Contents" "$agent_new/Contents/MacOS" "$agent_new/Contents/_CodeSignature"
+install -o root -g wheel -m 0755 "$agent_source/Contents/MacOS/mc203se" "$agent_new/Contents/MacOS/mc203se"
+install -o root -g wheel -m 0644 "$agent_source/Contents/Info.plist" "$agent_new/Contents/Info.plist"
+install -o root -g wheel -m 0644 "$agent_source/Contents/_CodeSignature/CodeResources" "$agent_new/Contents/_CodeSignature/CodeResources"
+agent_bundle_check "$agent_new" root
+if path_exists "$agent_app"; then agent_bundle_remove "$agent_app"; fi
+mv "$agent_new" "$agent_app"
 install -o root -g wheel -m 0755 "$project_dir/build/mc203se-receiver" "$binary_new"
 mv -f "$binary_new" "$binary"
 install -o root -g wheel -m 0644 "$adapter_source" "$adapter_job"
@@ -226,3 +319,6 @@ wait_for_daemon_ready || fail "Karabiner daemon process and service socket did n
 launchctl bootstrap system "$adapter_job"
 echo "Installed. Wait for 'STATE needs-replug' or 'STATE waiting-for-receiver' in unified log subsystem org.mc203se.adapter, then reinsert the receiver in 2.4 GHz mode."
 echo "After sleep, login with an already-connected receiver, or stopping the adapter, a replug may be required."
+
+echo "Session bundle installed. As your logged-in user, run: sh scripts/session.sh enable"
+echo "Request Accessibility only when ready: \"$agent_binary\" permissions"

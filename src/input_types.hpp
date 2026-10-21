@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace mc203se::input {
+
+enum class Button : uint8_t { left = 1, right, middle, rear_side, front_side, dpi };
+constexpr uint8_t button_mask(Button button) { return uint8_t(1u << (unsigned(button) - 1)); }
+enum Modifier : uint32_t { shift = 1, control = 2, option = 4, command = 8, fn = 16 };
+enum class ButtonMode { passthrough, button, remap, hardware };
+enum class Trigger { click, hold, drag };
+enum class ActionType {
+    mission_control, application_windows, show_desktop, launchpad, look_up,
+    smart_zoom, back, forward, space_left, space_right, middle_click, original_click,
+    keyboard_shortcut, brightness_down, brightness_up, previous_track, play_pause,
+    next_track, mute, volume_down, volume_up, mission_control_spaces
+};
+inline const char *action_name(ActionType type) {
+    constexpr const char *names[] = {"mission_control", "application_windows", "show_desktop", "launchpad", "look_up",
+        "smart_zoom", "back", "forward", "space_left", "space_right", "middle_click", "original_click",
+        "keyboard_shortcut", "brightness_down", "brightness_up", "previous_track", "play_pause",
+        "next_track", "mute", "volume_down", "volume_up", "mission_control_spaces"};
+    const auto index = unsigned(type);
+    return index < std::size(names) ? names[index] : "unknown";
+}
+struct Action {
+    ActionType type = ActionType::middle_click;
+    std::string key;
+    uint32_t modifiers = 0;
+    bool operator==(const Action &) const = default;
+};
+struct HeldButton {
+    Button button = Button::middle;
+    unsigned clicks = 1;
+    bool operator==(const HeldButton &) const = default;
+};
+struct Binding {
+    Button button = Button::middle;
+    Trigger trigger = Trigger::click;
+    unsigned clicks = 1;
+    uint32_t modifiers = 0;
+    std::vector<HeldButton> held;
+    Action action;
+};
+struct ScrollConfig {
+    bool smooth = false;
+    bool reverse = false;
+    unsigned speed = 4; // Seven positions, 1..7 => 20..80 pixels per wheel step.
+    bool horizontal_modifier = true;
+    bool zoom_modifier = true;
+};
+struct AppOverride {
+    std::string bundle_id;
+    std::optional<bool> smooth;
+    std::optional<bool> horizontal_modifier;
+    std::optional<bool> zoom_modifier;
+};
+struct Config {
+    unsigned version = 1;
+    std::array<ButtonMode, 6> buttons = {
+        ButtonMode::passthrough, ButtonMode::passthrough, ButtonMode::passthrough,
+        ButtonMode::remap, ButtonMode::remap, ButtonMode::hardware};
+    // Direct physical-to-native output. Never recursively resolve a target;
+    // swaps and multiple physical sources for one output are intentional.
+    std::array<Button, 5> targets = {Button::left, Button::right, Button::middle,
+                                   Button::rear_side, Button::front_side};
+    std::vector<Binding> bindings;
+    ScrollConfig scroll;
+    std::vector<AppOverride> applications;
+};
+
+// Decoded once, before the existing signed16-to-signed8 virtual-HID splitting.
+struct Frame { uint8_t buttons = 0; int x = 0, y = 0, wheel = 0, pan = 0; };
+enum class Phase { once, begin, change, end, cancel };
+struct Effect {
+    Action action;
+    Phase phase = Phase::once;
+    Button button = Button::middle;
+    double x = 0, y = 0;
+};
+struct EngineResult {
+    Frame pointer;
+    bool emit_pointer = false;
+    std::vector<Effect> effects;
+};
+
+} // namespace mc203se::input
