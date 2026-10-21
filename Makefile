@@ -13,7 +13,7 @@ INPUT_OBJECTS := build/button_engine.o build/input_config.o build/local_channel.
 DEPENDENCY_REVISION := ac836ed8a974cd5182495251855cabdb762f50cb
 
 .PHONY: all check check-deps test benchmark analyze clean
-all: build/mc203se-receiver build/MC203SE.app/Contents/MacOS/mc203se build/capture-reset-probe build/button-probe
+all: build/mc203se-receiver build/MC203SE.app/Contents/MacOS/mc203se build/button-probe
 
 build:
 	mkdir -p build
@@ -50,9 +50,6 @@ build/MC203SE.app/Contents/MacOS/mc203se: build/mc203se scripts/app/Info.plist
 	cp build/mc203se $@
 	cp scripts/app/Info.plist build/MC203SE.app/Contents/Info.plist
 	codesign --force --sign - --identifier org.mc203se.input build/MC203SE.app
-
-build/capture-reset-probe: tools/capture_reset_probe.mm src/receiver_state.hpp Makefile | build
-	$(CXX) $(CXXFLAGS) -fobjc-arc $< $(FRAMEWORKS) -o $@
 
 build/button-probe: tools/button_probe.cpp Makefile | build
 	$(CXX) $(CXXFLAGS) $< -framework CoreFoundation -framework IOKit -o $@
@@ -114,7 +111,6 @@ test: build/report-tests build/backend-tests build/receiver-tests build/input-co
 analyze: check-deps | build
 	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc src/receiver.mm -o build/receiver-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) $(CLIENT_FLAGS) src/virtual_mouse_backend.cpp -o build/backend-analysis.plist
-	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc tools/capture_reset_probe.mm -o build/probe-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) tools/button_probe.cpp -o build/button-probe-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc src/input_service.mm -o build/input-service-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc src/session_main.mm -o build/session-analysis.plist
