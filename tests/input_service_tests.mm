@@ -275,6 +275,22 @@ void invalid_update_keeps_active_and_busy_pending() {
     h.report(4); h.buttons(4); h.control_only(); h.report(0);
 }
 
+void directional_conflict_keeps_active() {
+    Harness h; h.connect(); h.activate(native_config);
+    const auto revision = h.propose(
+        "version: 1\nbindings:\n"
+        "- {button: middle, trigger: drag, action: mission_control_spaces}\n"
+        "- {button: middle, trigger: drag, direction: up, action: mission_control}\n");
+    const auto rejected = h.take(MessageType::rejected).payload;
+    assert(rejected.starts_with(revision + "\n"));
+    assert(rejected.find("$.bindings[0]") != std::string::npos);
+    assert(rejected.find("$.bindings[1]") != std::string::npos);
+    assert(!h.has(MessageType::prepare) && !h.has(MessageType::activated));
+    // Native middle remains native, rather than becoming a remap marker.
+    h.report(4); h.buttons(4); h.control_only();
+    h.report(0); h.buttons(0);
+}
+
 void disconnect_during_gesture() {
     Harness h; h.connect(); h.activate(drag_config);
     h.report(5); h.buttons(33); // Native left plus marker for consuming middle.
@@ -419,7 +435,7 @@ int main() {
         native_without_helper(); configuration_waits_for_physical_release();
         ordered_markers_motion_and_wheel(); marker_sources_and_native_collisions();
         context_version_and_ready_gate_markers(); disabled_scroll_enhancements_keep_native_wheel();
-        invalid_update_keeps_active_and_busy_pending();
+        invalid_update_keeps_active_and_busy_pending(); directional_conflict_keeps_active();
         disconnect_during_gesture(); native_swap_and_collisions_survive_disconnect();
         stop_immediately_clears_markers(); permission_loss_and_regrant();
         marker_cleanup_output_failure_is_terminal();

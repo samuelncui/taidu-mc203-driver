@@ -14,6 +14,7 @@ constexpr uint8_t button_mask(Button button) { return uint8_t(1u << (unsigned(bu
 enum Modifier : uint32_t { shift = 1, control = 2, option = 4, command = 8, fn = 16 };
 enum class ButtonMode { passthrough, button, remap, hardware };
 enum class Trigger { click, hold, drag };
+enum class Direction { none, up, down, left, right };
 enum class ActionType {
     mission_control, application_windows, show_desktop, launchpad, look_up,
     smart_zoom, back, forward, space_left, space_right, middle_click, original_click,
@@ -46,6 +47,7 @@ struct Binding {
     uint32_t modifiers = 0;
     std::vector<HeldButton> held;
     Action action;
+    Direction direction = Direction::none; // Drag only; none selects continuous tracking.
 };
 struct ScrollConfig {
     bool smooth = true;

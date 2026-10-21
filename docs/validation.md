@@ -37,8 +37,26 @@ On Apple silicon, macOS 26.6.2, `make -j4 check` passed on 2026-10-21:
   hotkey restoration. Display callbacks are stubbed; session polls do not advance
   animation, and two display callbacks produce two frames without a main-loop
   wakeup. Tests never post desktop input or alter real hotkeys.
-- 8 CLI and 21 packaging tests, warnings-as-errors builds, Clang analysis,
+- 10 CLI and 21 packaging tests, warnings-as-errors builds, Clang analysis,
   shell syntax and plist validation. Packaging uses fake service commands.
+
+The directional-action extension passed a new integrated `make -j4 check` on
+2026-10-21. Focused cases cover all four directions, threshold/tie decisions,
+one action on release, group-level modifier overrides, missing directions and
+cancellation. Regressions first reproduced pending actions leaking after
+another action consumed their button (immediate click, delayed release and
+timer-fired hold); the fixes cancel once without a later action/end. CG/HID
+fixtures verify unrelated input cannot select or release a direction. CLI and
+real local IPC tests reject conflicting configurations while retaining native
+input. These changes are built but not installed; directional physical
+acceptance remains pending, and the installed hashes below are unchanged.
+
+Checked directional build SHA-256 (strict app signature verification passed):
+
+```text
+receiver  7c35aa41a32dda8e209d57a9bf9d7c00d9cc030b1802bc573bcf05f184c7047d
+session   93bfcc63055d539ccd8b483e67020a5a0625962e47d17c019c1eeebb674a2730
+```
 
 Selected arithmetic and macOS-event suites additionally passed
 UndefinedBehaviorSanitizer and float-cast-overflow checks. Ordered modifier
@@ -298,6 +316,7 @@ its own input transformations; it does not claim native MMF device integration.
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
 | Remapped short middle click | Repaired click-only configuration accepted by the user; simultaneous HID/CG trace confirms balanced generated middle output from the installed helper |
 | Continuous middle drag | New pointer-space path needs user confirmation of tracking/feel |
+| Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; new source is not installed or physically accepted |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Other desktop/shortcut/media actions | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from physical side buttons; Application Windows had an unexplained initial no-effect result; Command-A reached the browser through the output probe; remaining actions need manual acceptance |
 | Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
@@ -315,6 +334,8 @@ product:
   and one ordered held-button chord, checking release restores ordinary input.
   Automated tests cover timing boundaries and arbitration; do not repeat every
   trigger with every output action manually.
+  For the directional extension, test four directions once and one cancellation
+  using already accepted outputs, without repeating every action in each direction.
 - Button identity and forwarding: use one representative native button swap to
   check down/up, sustained hold and drag, plus an unrelated-mouse isolation
   check. Do not repeat all output actions on every physical button.

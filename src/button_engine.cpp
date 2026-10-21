@@ -65,9 +65,20 @@ size_t ButtonEngine::binding(size_t button, Trigger trigger, unsigned clicks) co
         const auto &rule = config_.bindings[i];
         if (rule.button != button_at(button) || rule.trigger != trigger || rule.clicks != clicks) continue;
         if (exact_context(rule, button)) return i;
-        if (!rule.modifiers && rule.held.empty()) fallback = i;
+        if (fallback == missing && !rule.modifiers && rule.held.empty()) fallback = i;
     }
     return fallback;
+}
+
+size_t ButtonEngine::directional_binding(size_t group, Direction direction) const {
+    const auto &context = config_.bindings[group];
+    for (size_t i = 0; i < config_.bindings.size(); ++i) {
+        const auto &rule = config_.bindings[i];
+        if (rule.button == context.button && rule.trigger == Trigger::drag &&
+            rule.clicks == context.clicks && rule.modifiers == context.modifiers &&
+            rule.held == context.held && rule.direction == direction) return i;
+    }
+    return missing;
 }
 
 // A button can wait for its use as a modifier only when the already-held
@@ -185,7 +196,16 @@ void ButtonEngine::press(size_t button, EngineResult &result) {
 
 void ButtonEngine::release(size_t button, EngineResult &result) {
     auto &state = states_[button];
-    if (state.drag != missing) fire(button, state.drag, Phase::end, result);
+    if (state.drag != missing) {
+        if (state.consumed) {
+            cancel_drag(button, result);
+        } else if (state.direction == Direction::none) {
+            fire(button, state.drag, Phase::end, result);
+        } else {
+            size_t rule = directional_binding(state.drag, state.direction);
+            if (rule != missing) fire(button, rule, Phase::once, result);
+        }
+    }
     state.down = false;
     if (state.native || state.consumed || state.fired) { state = {}; return; }
     if (greater_mapping(button, state.clicks) && state.deadline > now_) return;
@@ -226,19 +246,28 @@ void ButtonEngine::move(int x, int y, EngineResult &result) {
     if (owner == missing) return;
     auto &state = states_[owner];
     if (state.drag != missing) {
-        fire(owner, state.drag, Phase::change, result, x, y);
+        if (state.direction == Direction::none)
+            fire(owner, state.drag, Phase::change, result, x, y);
     } else {
         state.x += x;
         state.y += y;
         if (std::max(std::abs(state.x), std::abs(state.y)) <= 7) return;
         for (size_t i = 0; i < states_.size(); ++i) {
             if (i == owner || states_[i].drag == missing) continue;
-            fire(i, states_[i].drag, Phase::cancel, result);
-            states_[i].drag = missing;
-            states_[i].consumed = true;
+            cancel_drag(i, result);
         }
         state.drag = binding(owner, Trigger::drag, state.clicks);
-        fire(owner, state.drag, Phase::begin, result, double(state.x), double(state.y));
+        const auto &rule = config_.bindings[state.drag];
+        if (rule.direction == Direction::none) {
+            fire(owner, state.drag, Phase::begin, result, double(state.x), double(state.y));
+        } else {
+            state.direction = std::abs(state.x) >= std::abs(state.y)
+                ? (state.x < 0 ? Direction::left : Direction::right)
+                : (state.y < 0 ? Direction::up : Direction::down);
+            state.fired = true;
+            state.deadline = 0;
+            if (exact_context(rule, owner)) consume_modifiers(rule);
+        }
     }
 }
 
@@ -253,14 +282,24 @@ void ButtonEngine::update_output() {
     }
 }
 
-void ButtonEngine::cancel_changed_drags(EngineResult &result) {
+void ButtonEngine::cancel_drag(size_t button, EngineResult &result) {
+    auto &state = states_[button];
+    if (state.direction == Direction::none) fire(button, state.drag, Phase::cancel, result);
+    state.drag = missing;
+    state.consumed = true;
+}
+
+void ButtonEngine::cancel_changed_drags(uint8_t buttons, EngineResult &result) {
     // An active gesture cannot silently move to another modifier context.
     for (size_t i = 0; i < states_.size(); ++i) {
         auto &state = states_[i];
-        if (state.drag == missing || binding(i, Trigger::drag, state.clicks) == state.drag) continue;
-        fire(i, state.drag, Phase::cancel, result);
-        state.drag = missing;
-        state.consumed = true;
+        if (state.drag == missing) continue;
+        const auto &rule = config_.bindings[state.drag];
+        bool released_modifier = std::any_of(rule.held.begin(), rule.held.end(), [&](const HeldButton &held) {
+            return !(buttons & button_mask(held.button));
+        });
+        if (state.consumed || released_modifier || binding(i, Trigger::drag, state.clicks) != state.drag)
+            cancel_drag(i, result);
     }
 }
 
@@ -271,7 +310,7 @@ EngineResult ButtonEngine::process(const Frame &frame, uint32_t modifiers, doubl
     advance(now, result);
     ignored_ &= frame.buttons;
     uint8_t buttons = frame.buttons & ~ignored_;
-    cancel_changed_drags(result);
+    cancel_changed_drags(buttons, result);
     for (size_t i = 0; i < states_.size(); ++i) {
         if ((physical_ & (1u << i)) && !(buttons & (1u << i))) release(i, result);
     }
@@ -279,7 +318,7 @@ EngineResult ButtonEngine::process(const Frame &frame, uint32_t modifiers, doubl
         if (!(physical_ & (1u << i)) && (buttons & (1u << i))) press(i, result);
     }
     physical_ = buttons;
-    cancel_changed_drags(result);
+    cancel_changed_drags(buttons, result);
     move(frame.x, frame.y, result);
     update_output();
     // MMF 2.2.5's ModifiedDrag event tap returns a mouse-moved event with its
@@ -293,6 +332,7 @@ EngineResult ButtonEngine::process(const Frame &frame, uint32_t modifiers, doubl
 EngineResult ButtonEngine::tick(double now) {
     EngineResult result;
     advance(now, result);
+    cancel_changed_drags(physical_, result);
     return result;
 }
 
@@ -301,7 +341,7 @@ EngineResult ButtonEngine::cancel(double now) {
     now_ = now;
     EngineResult result;
     for (size_t i = 0; i < states_.size(); ++i) {
-        if (states_[i].drag != missing) fire(i, states_[i].drag, Phase::cancel, result);
+        if (states_[i].drag != missing) cancel_drag(i, result);
     }
     result.emit_pointer = output_ != 0;
     result.pointer.buttons = 0;

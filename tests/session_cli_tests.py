@@ -107,6 +107,33 @@ class SessionCLI(unittest.TestCase):
         result = self.run_cli("config", "apply", invalid, "--json", expected=2)
         self.assertIn("pixels_per_step", json.loads(result.stdout)["error"])
 
+    def test_directional_drag_conflicts_remain_local(self) -> None:
+        continuous = "  - {button: middle, trigger: drag, action: mission_control_spaces}\n"
+        directional = "  - {button: middle, trigger: drag, direction: up, action: mission_control}\n"
+        for index, rules in enumerate((continuous + directional, directional + continuous)):
+            with self.subTest(order=index):
+                conflict = self.directory / f"drag-conflict-{index}.yaml"
+                conflict.write_text("version: 1\nbindings:\n" + rules, encoding="utf-8")
+                value = self.rejected(conflict, "continuous drag conflicts with directional drag")
+                self.assertIn("line 4 $.bindings[1]", value["error"])
+                self.assertIn("$.bindings[0] (line 3)", value["error"])
+                self.assertIn("choose continuous", value["error"])
+                # This exact parser error is returned before querying the service.
+                applied = json.loads(self.run_cli("config", "apply", conflict, "--json", expected=2).stdout)
+                self.assertFalse(applied["ok"])
+                self.assertEqual(applied["error"], value["error"])
+
+    def test_directional_drag_validates_without_runtime(self) -> None:
+        directional = self.directory / "directional.yaml"
+        directional.write_text("version: 1\nbindings:\n" + "".join(
+            f"  - {{button: middle, trigger: drag, direction: {direction}, action: {action}}}\n"
+            for direction, action in (("up", "mission_control"), ("down", "show_desktop"),
+                                      ("left", "space_left"), ("right", "space_right"))), encoding="utf-8")
+        value = json.loads(self.run_cli("config", "validate", directional, "--json", expected=0).stdout)
+        self.assertTrue(value["ok"])
+        self.assertEqual(value["bindings"], 4)
+        self.assertFalse(value["runtime_checked"])
+
     def test_status_is_read_only_and_always_json(self) -> None:
         result = self.run_cli("status", "--json")
         value = json.loads(result.stdout)

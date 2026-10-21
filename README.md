@@ -163,6 +163,12 @@ retains defaults except where an explicit native mode removes them. Examples:
 [click/hold/drag and modifiers](config/examples/gestures.yaml), and
 [all action families](config/examples/full-coverage.yaml).
 
+[Directional gestures](config/examples/directional-gestures.yaml) can assign
+different actions to up/down/left/right dragging. The selected action runs once
+on release. Configuration validation rejects mixing these with continuous
+dragging under the same trigger conditions, and rejects duplicate directions;
+invalid updates keep the active configuration.
+
 Some desktop actions use private macOS gesture/CGS APIs. Symbolic actions
 **temporarily change a system hotkey binding**, restoring its prior value after
 about 50 ms or on cancellation. Unavailable actions report an error instead of

@@ -36,7 +36,8 @@ private:
         uint64_t order = 0;
         double deadline = 0;
         int64_t x = 0, y = 0;
-        size_t drag = missing;
+        size_t drag = missing; // First binding in the resolved drag context group.
+        Direction direction = Direction::none; // Locked at recognition; none is continuous.
     };
     Config config_;
     std::array<State, 5> states_{};
@@ -47,6 +48,7 @@ private:
 
     void advance(double now, EngineResult &result);
     size_t binding(size_t button, Trigger trigger, unsigned clicks) const;
+    size_t directional_binding(size_t group, Direction direction) const;
     bool exact_context(const Binding &rule, size_t button) const;
     bool modifier_candidate(size_t button, unsigned clicks, bool greater) const;
     bool greater_mapping(size_t button, unsigned clicks) const;
@@ -59,7 +61,8 @@ private:
     void release(size_t button, EngineResult &result);
     void move(int x, int y, EngineResult &result);
     void update_output();
-    void cancel_changed_drags(EngineResult &result);
+    void cancel_drag(size_t button, EngineResult &result);
+    void cancel_changed_drags(uint8_t buttons, EngineResult &result);
 };
 
 } // namespace mc203se::input

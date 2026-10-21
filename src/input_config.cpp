@@ -249,7 +249,7 @@ Action action(const Node &node, const std::string &path) {
 }
 
 Binding binding(const Node &node, const std::string &path) {
-    mapping(node, path, {"button", "trigger", "clicks", "modifiers", "held", "action"});
+    mapping(node, path, {"button", "trigger", "clicks", "modifiers", "held", "action", "direction"});
     Binding result;
     result.button = button(required(node, "button", path), path + ".button");
     remappable(result.button, node, path);
@@ -259,6 +259,14 @@ Binding binding(const Node &node, const std::string &path) {
     else if (name == "hold") result.trigger = Trigger::hold;
     else if (name == "drag") result.trigger = Trigger::drag;
     else fail(trigger, path + ".trigger", "expected click, hold or drag");
+    if (const Node *direction = field(node, "direction")) {
+        const auto &value = scalar(*direction, path + ".direction");
+        const std::array<std::string_view, 4> names = {"up", "down", "left", "right"};
+        const auto found = std::find(names.begin(), names.end(), value);
+        if (found == names.end()) fail(*direction, path + ".direction", "expected up, down, left or right");
+        if (result.trigger != Trigger::drag) fail(*direction, path + ".direction", "direction is only valid for drag");
+        result.direction = Direction(1 + (found - names.begin()));
+    }
     if (const Node *clicks = field(node, "clicks")) result.clicks = number(*clicks, path + ".clicks", 1, 3);
     if (const Node *mods = field(node, "modifiers")) result.modifiers = modifiers(*mods, path + ".modifiers");
     if (const Node *held = field(node, "held")) {
@@ -278,7 +286,10 @@ Binding binding(const Node &node, const std::string &path) {
         }
     }
     result.action = action(required(node, "action", path), path + ".action");
-    if ((result.trigger == Trigger::drag) != (result.action.type == ActionType::mission_control_spaces))
+    if (result.direction != Direction::none && result.action.type == ActionType::mission_control_spaces)
+        fail(node, path + ".action", "directional drag requires a discrete action; remove direction for mission_control_spaces");
+    if (result.direction == Direction::none &&
+        ((result.trigger == Trigger::drag) != (result.action.type == ActionType::mission_control_spaces)))
         fail(node, path, "drag requires mission_control_spaces, which is only valid for drag");
     return result;
 }
@@ -364,10 +375,21 @@ Config parse_config(std::string_view yaml) {
             };
             consume(entry.button);
             for (const auto &held : entry.held) consume(held.button);
-            for (const Binding &other : result.bindings)
-                if (entry.button == other.button && entry.trigger == other.trigger && entry.clicks == other.clicks &&
-                    entry.modifiers == other.modifiers && entry.held == other.held)
-                    fail(bindings->children[i], path, "ambiguous duplicate binding preconditions");
+            for (size_t j = 0; j < result.bindings.size(); ++j) {
+                const Binding &other = result.bindings[j];
+                if (entry.button != other.button || entry.trigger != other.trigger || entry.clicks != other.clicks ||
+                    entry.modifiers != other.modifiers || entry.held != other.held) continue;
+                const auto previous = "$.bindings[" + std::to_string(j) + "] (line " +
+                    std::to_string(bindings->children[j].line) + ")";
+                if (entry.trigger == Trigger::drag && entry.direction != other.direction) {
+                    if (entry.direction == Direction::none || other.direction == Direction::none)
+                        fail(bindings->children[i], path, "continuous drag conflicts with directional drag in " + previous +
+                            "; choose continuous mission_control_spaces or directional actions for these preconditions");
+                    continue;
+                }
+                fail(bindings->children[i], path, "ambiguous duplicate binding preconditions with " + previous +
+                    "; remove the duplicate or use distinct preconditions or drag directions");
+            }
             result.bindings.push_back(std::move(entry));
         }
     } else {
