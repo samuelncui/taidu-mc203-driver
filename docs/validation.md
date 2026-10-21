@@ -79,11 +79,14 @@ receiver  5195a68a66871a3ac67ca2730284735ede3b1e00ac0148087bfabb999d8c15ce
 session   8a1db309dc7d493dd683c1403c0cfab2e6599814d6bd52170033b9c78a91c5cd
 ```
 
-The annotated current default YAML is saved with mode 0600. Both launchd jobs
-are running. The new helper currently reports Accessibility unavailable; its
-permission prompt has been requested. Receiver reinsert and actual source/tap
-readiness, gesture and scroll acceptance remain pending. No claim of physical
-success is made for these hashes.
+The annotated current default YAML is saved with mode 0600. After receiver
+reinsert, the receiver reports `forwarding` and `replug_required: false`; the user
+reported no obvious problems. The helper still reports Accessibility unavailable,
+no active configuration revision, and the default revision pending. This is
+limited evidence for basic forwarding, not acceptance of enhanced scrolling or
+gestures. The permission prompt has been requested; source/tap readiness and
+transformed-input acceptance remain pending. The saved default keeps middle
+native, so continuous middle drag must be enabled explicitly for its focused test.
 
 ## Earlier installed-build acceptance
 
@@ -151,7 +154,8 @@ its own input transformations; it does not claim native MMF device integration.
 | Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
 | Performance | Process-cost benchmark only; no end-to-end latency measurement |
 
-The focused next check is one receiver reinsert for the new paired build, then
-ordinary/smooth/modified wheel and the already configured middle gesture. A
+The focused next check is to enable the installed helper's Accessibility access,
+verify its active revision, then test smooth/modified wheel and explicitly apply
+the middle gesture example. The completed receiver reinsert need not repeat. A
 failure must be recorded against the exact installed build and active YAML;
 previous successful basic-button tests need not be repeated in full.
