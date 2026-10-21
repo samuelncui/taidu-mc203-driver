@@ -276,6 +276,12 @@ side button, play/pause from middle and next track from the front side button
 all worked in a YouTube playlist. This accepts the three media actions in that
 application context, not every player's media-key support.
 
+With revision
+`0ca84604c9ff73b201517a7c335a62f82c2ea1b5a65c2adb85ed4ed26652e7ef`
+active without runtime errors, the user confirmed volume down from the rear
+side button, volume up from the front side button and mute/unmute from middle
+all worked. All eight function-key output actions now have observed acceptance.
+
 ## Earlier installed-build acceptance
 
 The earlier checked artifacts installed on 2026-10-21 had SHA-256:
@@ -342,7 +348,7 @@ its own input transformations; it does not claim native MMF device integration.
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |
 | Keyboard shortcut output | Command-A selected real browser text through the production output probe; reuse this output evidence while unchanged, keeping trigger recognition a separate check |
-| Function-key outputs | Brightness down/up accepted on the built-in display; previous/play-pause/next accepted in a YouTube playlist; mute/volume down/up still need observed system acceptance |
+| Function-key outputs | All eight accepted: built-in display brightness down/up, YouTube playlist previous/play-pause/next, and system mute/volume down/up |
 | Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
 | Performance | Process-cost benchmark only; no end-to-end latency measurement |
 
@@ -353,8 +359,8 @@ product:
   effects rather than configuration names. Reuse verified production output
   while its implementation is unchanged; mere successful dispatch is not a pass.
   Equivalent middle-click outputs use automated target-selection coverage, and
-  Command-A already has observed browser evidence. The remaining output checks
-  are three function-key actions and continuous dragging, four distinct effects.
+  Command-A already has observed browser evidence. Continuous dragging is the
+  only remaining distinct output effect requiring physical acceptance.
   Opposite directions or paired actions may share one round.
 - Trigger recognition: keep one middle-button configuration with distinct,
   already accepted actions bound concurrently to single/double/triple click,
