@@ -9,6 +9,7 @@
 #include <array>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <utility>
 
 namespace {
@@ -23,17 +24,38 @@ mach_timebase_info_data_t timebase{};
 IOHIDDeviceRef device = nullptr;
 uint64_t device_id = 0;
 std::array<int, 8> last = {-1, -1, -1, -1, -1, -1, -1, -1};
+bool motion_mode = false, target_middle_held = false;
+struct MotionCounts { unsigned events = 0, anonymous = 0, nonzero = 0; };
+std::array<MotionCounts, 2> motion_counts{};
+unsigned target_axis_values = 0;
 void value_changed(void *, IOReturn status, void *, IOHIDValueRef value) {
     if (status || !value) return;
     const auto element = IOHIDValueGetElement(value);
     uint64_t id = 0;
     if (IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(IOHIDElementGetDevice(element)), &id) ||
-        id != device_id || IOHIDElementGetUsagePage(element) != 9) return;
+        id != device_id) return;
+    const unsigned page = IOHIDElementGetUsagePage(element);
     const unsigned usage = IOHIDElementGetUsage(element);
+    if (motion_mode && target_middle_held && page == 1 && (usage == 0x30 || usage == 0x31)) {
+        if (IOHIDValueGetIntegerValue(value)) ++target_axis_values;
+        return;
+    }
+    if (page != 9) return;
     if (usage < 1 || usage > last.size()) return;
     const int pressed = IOHIDValueGetIntegerValue(value) != 0;
     if (last[usage - 1] == pressed) return;
     last[usage - 1] = pressed;
+    if (motion_mode && usage == 6) {
+        target_middle_held = pressed;
+        if (pressed) { motion_counts = {}; target_axis_values = 0; }
+        else {
+            std::printf("HOLD_SUMMARY targetHIDNonzeroAxes=%u", target_axis_values);
+            for (unsigned i = 0; i < motion_counts.size(); ++i)
+                std::printf(" stage%u_events=%u anonymous=%u nonzeroDelta=%u", i,
+                    motion_counts[i].events, motion_counts[i].anonymous, motion_counts[i].nonzero);
+            std::putchar('\n');
+        }
+    }
     const auto stamp = uint64_t((static_cast<__uint128_t>(IOHIDValueGetTimeStamp(value)) * timebase.numer) / timebase.denom);
     std::printf("HID usage=%u state=%s timestamp=%llu\n", usage, pressed ? "down" : "up", (unsigned long long)stamp);
 }
@@ -43,10 +65,24 @@ CGEventRef event(CGEventTapProxy, CGEventType type, CGEventRef value, void *cont
         std::printf("TAP_DISABLED stage=%s\n", label); stopped = 1; return value;
     }
     const auto button = CGEventGetIntegerValueField(value, kCGMouseEventButtonNumber);
-    if (button < 2 || button > 7) return value;
+    const bool movement = type == kCGEventMouseMoved || type == kCGEventLeftMouseDragged ||
+        type == kCGEventRightMouseDragged || type == kCGEventOtherMouseDragged;
+    if (movement && (!motion_mode || !target_middle_held)) return value;
+    if (!movement && (button < 2 || button > 7)) return value;
     uint64_t sender = 0;
     CFTypeRef hid = copy_hid(value);
     if (hid) sender = sender_id(hid);
+    if (movement) {
+        auto &counts = motion_counts[std::strcmp(label, "hid-head") == 0 ? 0 : 1];
+        ++counts.events;
+        if (!sender) ++counts.anonymous;
+        if (CGEventGetIntegerValueField(value, kCGMouseEventDeltaX) ||
+            CGEventGetIntegerValueField(value, kCGMouseEventDeltaY)) ++counts.nonzero;
+        if (counts.events > 8) { if (hid) CFRelease(hid); return value; }
+        // A hold window is not proof of movement ownership. Report source
+        // metadata only; never use this window to attribute another mouse.
+        std::printf("WITHIN_TARGET_HOLD ");
+    }
     std::printf("CG stage=%s type=%u button=%lld sender=%llu pid=%lld timestamp=%llu hid=%d", label,
         unsigned(type), (long long)button, (unsigned long long)sender,
         (long long)CGEventGetIntegerValueField(value, kCGEventSourceUnixProcessID),
@@ -61,7 +97,9 @@ CGEventRef event(CGEventTapProxy, CGEventType type, CGEventRef value, void *cont
     return value;
 }
 }
-int main() {
+int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--motion") == 0) motion_mode = true;
+    else if (argc != 1) { std::puts("Usage: pointer-probe [--motion]"); return 2; }
     std::setbuf(stdout, nullptr);
     mach_timebase_info(&timebase);
     std::signal(SIGINT, stop); std::signal(SIGTERM, stop);
@@ -71,7 +109,9 @@ int main() {
     IOHIDManagerSetDeviceMatchingMultiple(manager, (__bridge CFArrayRef)@[
         @{@"DeviceUsagePage": @1, @"DeviceUsage": @1},
         @{@"DeviceUsagePage": @1, @"DeviceUsage": @2}]);
-    IOHIDManagerSetInputValueMatching(manager, (__bridge CFDictionaryRef)@{@"UsagePage": @9});
+    if (motion_mode) IOHIDManagerSetInputValueMatchingMultiple(manager, (__bridge CFArrayRef)@[
+        @{@"UsagePage": @9}, @{@"UsagePage": @1, @"Usage": @0x30}, @{@"UsagePage": @1, @"Usage": @0x31}]);
+    else IOHIDManagerSetInputValueMatching(manager, (__bridge CFDictionaryRef)@{@"UsagePage": @9});
     IOHIDManagerRegisterInputValueCallback(manager, value_changed, nullptr);
     IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
     const auto status = IOHIDManagerOpen(manager, kIOHIDOptionsTypeNone);
@@ -99,7 +139,9 @@ int main() {
     }
     std::array<CFMachPortRef, 2> taps{};
     std::array<CFRunLoopSourceRef, 2> sources{};
-    const CGEventMask mask = CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp);
+    CGEventMask mask = CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp);
+    if (motion_mode) mask |= CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged) |
+        CGEventMaskBit(kCGEventRightMouseDragged) | CGEventMaskBit(kCGEventOtherMouseDragged);
     const std::array<CGEventTapLocation, 2> locations = {kCGHIDEventTap, kCGSessionEventTap};
     const std::array<const char *, 2> labels = {"hid-head", "session-tail"};
     bool ready = device && count == 1;
@@ -113,9 +155,10 @@ int main() {
         CGEventTapEnable(taps[i], true);
         ready = CGEventTapIsEnabled(taps[i]);
     }
-    std::printf("%s matchingDevices=%ld openStatus=%08x readOnly=1 seconds=600\n",
-        ready ? "READY" : "NOT_READY", count, status);
-    const auto end = CFAbsoluteTimeGetCurrent() + 600;
+    const unsigned seconds = motion_mode ? 300 : 600;
+    std::printf("%s matchingDevices=%ld openStatus=%08x readOnly=1 seconds=%u motion=%u\n",
+        ready ? "READY" : "NOT_READY", count, status, seconds, unsigned(motion_mode));
+    const auto end = CFAbsoluteTimeGetCurrent() + seconds;
     while (ready && !stopped && CFAbsoluteTimeGetCurrent() < end)
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, .1, false);
     for (unsigned i = 0; i < taps.size(); ++i) {
