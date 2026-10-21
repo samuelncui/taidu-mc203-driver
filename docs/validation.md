@@ -45,12 +45,20 @@ The first complete `make check` for the YAML/session implementation passed on
   balanced smooth/momentum phases, including cancellation before output starts.
 - Real local socket framing/authentication/queue bounds with fake input sinks;
   configuration prepare/commit, disconnect and permission fallback.
+- Actual session poll/IPC logic with fake effects and time: permission loss and
+  regrant, persistent action failures, agent-side permission queries, idle-only
+  activation, saving after commit, rejected updates and reconnect recovery.
+- macOS event construction and serialization with intercepted posting: native
+  clicks, navigation, keyboard/media events, pinch, continuous Dock gestures and
+  two-axis scrolling. These tests never post to the desktop; symbolic-hotkey
+  setters abort if called and are not exercised by this suite.
 - CLI file validation and failure handling, including FIFOs and symlinks.
 - Installer/update/uninstall ownership checks, signed bundle packaging and
   shutdown ordering. These tests substitute service commands; they do not install.
 
-The configuration, button, scroll, local-channel and receiver-input service
-tests also passed AddressSanitizer/UndefinedBehaviorSanitizer checks. Clang
+The configuration, button, scroll, local-channel, receiver-input service,
+session-runtime and macOS event-construction tests also passed
+AddressSanitizer/UndefinedBehaviorSanitizer checks. Clang
 analysis found no diagnostics. These results do not test desktop event delivery,
 TCC approval or real launchd deployment of the new helper.
 
@@ -61,6 +69,8 @@ shortcut preflight and signing-failure retry. It includes 21 packaging tests,
 report minimum macOS 13.0, matching the app metadata; this verifies the build
 target, not runtime acceptance on macOS 13. Strict app signature verification
 and the real installer `--check` passed without changing installed services.
+The ordinary-user preflight does not check the root-only daemon socket;
+installation must still verify its readiness.
 
 | Feature family | Offline coverage | Real macOS/application acceptance |
 | --- | --- | --- |
@@ -68,13 +78,46 @@ and the real installer `--check` passed without changing installed services.
 | YAML/configuration changes | Parser, CLI, real local IPC with fake sink | New helper deployment pending |
 | Native passthrough/interchange | Full five-button target matrix and lifecycle | New build pending |
 | Click/hold/drag/modifiers | Recognition and arbitration | New build pending |
-| Desktop/navigation/shortcut/media actions | Implemented executors, API preflight | Pending; API availability is insufficient |
-| Smooth/reverse/modified/app-specific scrolling | Pure scroll math and phase tests | Pending |
+| Desktop/navigation/shortcut/media actions | API preflight and intercepted event construction; symbolic-hotkey writes untested | Pending; API availability is insufficient |
+| Smooth/reverse/modified/app-specific scrolling | Pure math, phases and intercepted wheel/pinch encoding | Pending |
+
+The encoding tests exposed a macOS behavior that a pure math test cannot catch:
+setting a scroll event's integer line delta also resets its pixel delta. The
+encoder now writes the intended pixel deltas last, preserving small smooth-scroll
+frames on both axes. A captured regression case failed before this fix and passed
+afterward. Event construction is still not evidence that an application accepts it.
 
 The engine-only benchmark processes ordinary/native-mapped reports in roughly
 25–27 ns/report and the tested mixed-drag stream in roughly 48 ns/report on the
 development Mac (600,000 reports per case). This excludes IPC, scheduling,
 Karabiner, display and application processing; it is not mouse latency.
+
+The broader `make benchmark` check passed on the same Mac on 2026-10-21,
+using `clang++ -std=c++23 -O2`, 32,768 reports per case, one warmup and the median
+of three measured rounds. It exercises the production input service and real
+local socket framing with a common decoder/splitting sink. It verifies report
+counts, button/displacement checksums and expected helper messages.
+
+| Path | Ordinary movement, ns/report | Signed 16-bit extremes, ns/report |
+| --- | ---: | ---: |
+| Direct decoder/split | 28.98 | 1,192.06 |
+| Service without helper | 15.96 | 1,198.63 |
+| Native identity mapping | 168.09 | 1,307.02 |
+| Native button swap | 137.90 | 1,266.60 |
+| Default click/scroll actions | 364.05 | 1,519.49 |
+
+These are noisy process wall-time samples; small ordering differences are not
+evidence that a longer path is faster. The extreme case produces 259 fragments
+per report. Context refreshes and a synthetic 125 Hz service/helper pump are
+included; setup, real clock/console queries, USB, Karabiner and desktop/application
+delivery are excluded. The measurements do not establish end-to-end latency.
+
+The checked, undeployed artifacts after the event-encoding fixes have SHA-256:
+
+```text
+receiver  b65f578aa337b350d40a035b42abc6fc40cfcbfac51aa06dc2917c44885883b7
+session   5cb22a2e46616f904099c629777190860866de86fe7f073f16083b6f8185b5ad
+```
 
 ## Installed service checks
 
@@ -128,10 +171,3 @@ Pending for the current implementation:
 - Capture after installed startup and a deliberate unplug/replug.
 - Sleep/wake recovery, including the documented possible need to replug.
 - Long-session resource use. End-to-end latency has not been measured.
-
-## Optional reset experiment
-
-A late-capture probe received movement but no wheel or button transitions before
-the read ended. Its reset gate rejected the phase, so no reset was issued.
-Native HID bindings were observed after release. This is inconclusive about
-reset-based recovery and is not used by the installed adapter.

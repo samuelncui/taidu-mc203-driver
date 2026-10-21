@@ -29,16 +29,24 @@ Recognition runs before 16-bit movement is split into virtual-HID reports.
 Keep USB callbacks free of synchronous IPC, parsing, file access and application
 queries. Queue limits and failure handling must stay bounded.
 
-The maintained engine-only benchmark is optional:
+The optional process-cost benchmark exercises the production input service,
+local IPC and native report splitting without hardware or event injection:
+
+```sh
+make benchmark
+```
+
+For the narrower recognition-engine measurement:
 
 ```sh
 make build/button-engine-tests
 build/button-engine-tests --benchmark
 ```
 
-Report the actual command, build flags and measurement boundary. Engine timing
-is not USB-to-application latency; large-motion splitting and output delivery
-need separate evidence.
+Report the actual command, build flags and measurement boundary. Neither
+benchmark measures USB-to-application latency. `make benchmark` covers both
+ordinary movement and signed 16-bit extremes, and checks report totals and
+button/displacement checksums; Karabiner and OS/application delivery are excluded.
 
 ## Reproductions and acceptance
 

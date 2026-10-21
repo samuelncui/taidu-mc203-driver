@@ -12,7 +12,7 @@ YAML_OBJECTS := build/yaml-api.o build/yaml-reader.o build/yaml-scanner.o build/
 INPUT_OBJECTS := build/button_engine.o build/input_config.o build/local_channel.o $(YAML_OBJECTS)
 DEPENDENCY_REVISION := ac836ed8a974cd5182495251855cabdb762f50cb
 
-.PHONY: all check check-deps test analyze clean
+.PHONY: all check check-deps test benchmark analyze clean
 all: build/mc203se-receiver build/MC203SE.app/Contents/MacOS/mc203se build/capture-reset-probe build/button-probe
 
 build:
@@ -84,7 +84,19 @@ build/input-service-tests: tests/input_service_tests.mm build/input_service.o $(
 build/mac-effects-readonly-tests: tests/mac_effects_readonly_tests.mm build/mac_effects.o build/scroll_engine.o
 	$(CXX) $(CXXFLAGS) -fobjc-arc $^ $(SESSION_FRAMEWORKS) -o $@
 
-test: build/report-tests build/backend-tests build/receiver-tests build/input-config-tests build/button-engine-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mc203se
+build/mac-effects-event-tests: tests/mac_effects_event_tests.mm build/mac_effects.o build/scroll_engine.o
+	$(CXX) $(CXXFLAGS) -fobjc-arc -Wl,-export_dynamic $^ $(SESSION_FRAMEWORKS) -o $@
+
+build/session-runtime-tests: tests/session_runtime_tests.mm src/session_main.mm src/mac_effects.hpp build/input_config.o build/local_channel.o $(YAML_OBJECTS)
+	$(CXX) $(CXXFLAGS) -fobjc-arc $< build/input_config.o build/local_channel.o $(YAML_OBJECTS) $(SESSION_FRAMEWORKS) -o $@
+
+build/input-path-benchmark: tests/input_path_benchmark.mm build/input_service.o $(INPUT_OBJECTS)
+	$(CXX) $(CXXFLAGS) -fobjc-arc $^ -framework Foundation -framework SystemConfiguration -o $@
+
+benchmark: build/input-path-benchmark
+	./build/input-path-benchmark
+
+test: build/report-tests build/backend-tests build/receiver-tests build/input-config-tests build/button-engine-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
 	./build/report-tests
 	./build/backend-tests
 	./build/receiver-tests
@@ -94,6 +106,8 @@ test: build/report-tests build/backend-tests build/receiver-tests build/input-co
 	./build/local-channel-tests
 	./build/input-service-tests
 	./build/mac-effects-readonly-tests
+	./build/mac-effects-event-tests
+	./build/session-runtime-tests
 	python3 -B tests/session_cli_tests.py
 	python3 -B tests/packaging_tests.py
 
