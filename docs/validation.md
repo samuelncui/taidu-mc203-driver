@@ -178,8 +178,21 @@ the earlier code requirement, so only this app's authorization was reset and
 requested again; the resulting permission matched the newly installed binary.
 Future development updates should check that requirement before asking for
 authorization, and batch binary changes before physical acceptance. YAML-only
-acceptance does not change the signature. Physical acceptance of this repair
-remains pending; the latest permission check passed.
+acceptance does not change the signature.
+
+After confirmed TAIDU movement, the click-only revision above became active with
+no pending revision or error. The user then confirmed that middle click worked.
+The simultaneous read-only trace saw virtual HID usage 6 down/up and anonymous
+CG button 5 at HID head; session tail received a balanced button 2 down/up pair
+from the installed helper, with no marker passed through. This establishes the
+repaired physical-middle-to-application path for this build. Other-device
+isolation remains covered by callback tests, not a separate physical acceptance.
+
+With the same installed binary, the click-only middle binding was changed to
+`mission_control`. Revision
+`3e5ed772b810c27c8d22269145c3799d97b47ad6fc65e0411e1db6df8241edd0`
+was active without pending changes or errors. The user confirmed that it opened
+Mission Control. This accepts the discrete action, not continuous drag tracking.
 
 ## Earlier installed-build acceptance
 
@@ -241,10 +254,10 @@ its own input transformations; it does not claim native MMF device integration.
 | Area | Current boundary |
 | --- | --- |
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
-| Remapped short middle click | Both gesture and click-only configurations failed physical acceptance; isolated production output reached the browser; installed-helper input remains to be isolated |
+| Remapped short middle click | Repaired click-only configuration accepted by the user; simultaneous HID/CG trace confirms balanced generated middle output from the installed helper |
 | Continuous middle drag | New pointer-space path needs user confirmation of tracking/feel |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
-| Other desktop/shortcut/media actions | Back, Forward and Command-A reached the browser through the output probe; remaining actions need manual acceptance |
+| Other desktop/shortcut/media actions | Mission Control accepted from physical middle input; Back, Forward and Command-A reached the browser through the output probe; remaining actions need manual acceptance |
 | Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
 | Performance | Process-cost benchmark only; no end-to-end latency measurement |
 
