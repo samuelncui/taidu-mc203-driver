@@ -248,7 +248,9 @@ struct MacEffects::Impl {
         const int p = phase_value(phase);
         set_i(event, 55, 30); set_i(event, 110, 23);
         set_i(event, 132, p); set_i(event, 134, p);
-        set_i(event, 41, 33231); set_i(companion, 55, 29); set_i(companion, 41, 33231);
+        // CGEventCreate supplies the real source PID. Field 41 is process
+        // metadata, not a Dock gesture parameter.
+        set_i(companion, 55, 29);
         set_d(event, 124, drag_origin);
         const float offset = drag_origin; uint32_t bits = 0;
         std::memcpy(&bits, &offset, sizeof(bits));
@@ -285,6 +287,10 @@ struct MacEffects::Impl {
                 CGEventSetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2, int64_t(value.horizontal / 8));
                 CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis1, value.vertical / 8);
                 CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis2, value.horizontal / 8);
+                // Setting a line delta also rewrites its point delta. Restore
+                // the actual pixel movement after updating the line fields.
+                CGEventSetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1, int64_t(std::round(value.vertical)));
+                CGEventSetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis2, int64_t(std::round(value.horizontal)));
                 CGEventSetIntegerValueField(event, kCGScrollWheelEventScrollPhase,
                     value.momentum ? 0 : phase_value(value.phase));
                 // Momentum phases are 1/2/3 (begin/change/end), not NSEventPhase bits.

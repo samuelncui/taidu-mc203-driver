@@ -67,8 +67,8 @@ std::string read_config(const std::string &path) {
     close(fd);
     return result;
 }
-void save_config(std::string_view source) {
-    std::string path = directory() + "/.config-XXXXXX";
+void save_config(std::string_view source, const std::string &state_directory) {
+    std::string path = state_directory + "/.config-XXXXXX";
     int fd = mkstemp(path.data());
     if (fd < 0) throw std::runtime_error("Cannot prepare saved configuration");
     size_t offset = 0;
@@ -80,7 +80,7 @@ void save_config(std::string_view source) {
     }
     bool durable = fsync(fd) == 0;
     close(fd);
-    if (!durable || rename(path.c_str(), (directory() + "/config.yaml").c_str())) {
+    if (!durable || rename(path.c_str(), (state_directory + "/config.yaml").c_str())) {
         unlink(path.c_str()); throw std::runtime_error("Cannot commit saved configuration");
     }
 }
@@ -107,7 +107,10 @@ struct Pending {
 struct Client { LocalChannel channel; double accepted; bool replied = false; };
 
 class Session {
-    LocalListener listener_{directory() + "/agent.sock", 0600};
+    const std::string state_directory_, receiver_path_;
+    const uid_t receiver_uid_;
+    double (*const clock_)();
+    LocalListener listener_;
     LocalChannel receiver_;
     MacEffects effects_{default_config()};
     Config active_ = default_config();
@@ -156,7 +159,7 @@ class Session {
             effects_.configure(pending_->config);
             active_ = pending_->config; active_source_ = pending_->source; active_revision_ = pending_->revision;
             pending_.reset(); error_.clear(); action_failed_ = permission_failed_ = false;
-            try { save_config(active_source_); }
+            try { save_config(active_source_, state_directory_); }
             catch (const std::exception &error) { error_ = error.what(); }
             break;
         case MessageType::rejected:
@@ -176,7 +179,7 @@ class Session {
                 value.horizontal < -128 || value.horizontal > 127 || (value.modifiers & ~31u)) {
                 disconnected(); break;
             }
-            if (!effects_.scroll(value.vertical, value.horizontal, value.modifiers, now())) effect_failure();
+            if (!effects_.scroll(value.vertical, value.horizontal, value.modifiers, clock_())) effect_failure();
             break;
         }
         default: disconnected(); break;
@@ -239,8 +242,11 @@ class Session {
         std::erase_if(clients_, [time](const Client &client) { return !client.channel.connected() || time - client.accepted > 3; });
     }
 public:
-    Session() {
-        const std::string path = directory() + "/config.yaml";
+    Session(std::string state_directory = directory(), std::string receiver_path = receiver_socket,
+            uid_t receiver_uid = 0, double (*clock)() = now)
+        : state_directory_(std::move(state_directory)), receiver_path_(std::move(receiver_path)),
+          receiver_uid_(receiver_uid), clock_(clock), listener_(state_directory_ + "/agent.sock", 0600) {
+        const std::string path = state_directory_ + "/config.yaml";
         struct stat state{};
         if (lstat(path.c_str(), &state) == 0) {
             try { pending_.emplace(read_config(path)); }
@@ -250,7 +256,7 @@ public:
     }
     ~Session() { effects_.cancel(); receiver_.close(); }
     void poll() {
-        const double time = now();
+        const double time = clock_();
         if (time >= permission_at_) {
             permission_at_ = time + .5;
             bool permission = accessibility_allowed();
@@ -263,7 +269,7 @@ public:
         }
         if (!receiver_.connected() && time >= reconnect_at_) {
             reconnect_at_ = time + 1.0;
-            receiver_ = LocalChannel::connect(receiver_socket, 0);
+            receiver_ = LocalChannel::connect(receiver_path_, receiver_uid_);
             last_ready_ = last_modifiers_ = UINT32_MAX;
         }
         if (receiver_.connected()) {
