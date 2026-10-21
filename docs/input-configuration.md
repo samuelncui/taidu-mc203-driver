@@ -4,8 +4,8 @@ Status: unreleased source implementation with partial physical acceptance.
 Prior installed-build checks cover YAML changes, default input and front-side/
 middle interchange. The new ordered pointer-tap and scroll paths still require
 physical acceptance; see the [acceptance matrix](validation.md). The target is
-Mac Mouse Fix **2.2.5** input features plus explicit native passthrough and button
-interchange. Configuration uses a file and CLI, with no settings UI.
+Mac Mouse Fix **2.2.5** input features plus explicit native passthrough, button
+interchange and directional actions. Configuration uses a file and CLI, with no settings UI.
 
 The upstream reference is Mac Mouse Fix 2.2.5, build 7631, source
 `c4340078240f19e3ad457de8289179c5a7c096ed`. The 3.1.0 differences below use
@@ -184,6 +184,42 @@ selects the dominant axis (horizontal on a tie); the following nonzero movement
 begins Dock motion without applying the threshold offset. Pointer movement
 continues during the gesture. 实际阈值是系统处理后的指针位移严格大于 7；跨阈值事件
 只选择方向，下一次非零移动才开始 Dock 手势，不把阈值前的位移补入动画。
+
+## Project extension: actions by drag direction
+
+The [directional gesture example](../config/examples/directional-gestures.yaml)
+binds four different actions to middle-button drags. Add `direction: up`, `down`,
+`left` or `right` to a `trigger: drag` binding. These bindings accept discrete
+actions, including a keyboard shortcut, but not `mission_control_spaces`.
+
+The first movement crossing the same >7 pointer-unit threshold locks the
+dominant direction (horizontal on a tie). The action runs once when the physical
+button is released; later movement does not change the selected direction or
+repeat the action. An unconfigured direction consumes the gesture without an
+action or fallback click. Below the threshold, ordinary click/hold arbitration
+still applies; an already recognized hold prevents a later drag. Pointer motion
+continues normally. Switching to different binding conditions, releasing a
+required modifier, consuming the button in another action, ownership handoff
+or cancellation discards a pending directional action.
+
+Without `direction`, `drag` retains continuous `mission_control_spaces` tracking.
+For the same button, click level, keyboard modifiers and ordered held-button
+conditions, configuration validation rejects:
+
+- Continuous dragging combined with any directional binding.
+- Two bindings for the same direction.
+
+The error identifies both YAML binding paths and line numbers. `config apply`
+rejects such updates before contacting the running service; receiver-side
+validation also retains the active configuration. Different buttons, click
+levels or modifier conditions can select different modes. An exact modifier
+context selects its entire drag group; missing directions do not borrow a
+binding from the unmodified fallback group. Click and hold bindings can coexist
+with either drag mode because the recognizer arbitrates those triggers.
+
+四方向自定义属于本项目扩展：识别方向后松开执行一次；原有连续拖动则实时控制系统动画。
+同一按键、点击次数与修饰条件下，两种模式不能混用，同一方向也不能重复绑定。
+配置冲突会报出两条规则的位置，并保留正在运行的配置。
 
 ## Project extension: explicit native passthrough
 

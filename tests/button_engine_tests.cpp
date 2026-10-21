@@ -9,8 +9,9 @@
 using namespace mc203se::input;
 
 static Binding rule(Button button, Trigger trigger, unsigned clicks, ActionType action,
-                    uint32_t mods = 0, std::vector<HeldButton> held = {}) {
-    return {button, trigger, clicks, mods, std::move(held), {action, {}, 0}};
+                    uint32_t mods = 0, std::vector<HeldButton> held = {},
+                    Direction direction = Direction::none) {
+    return {button, trigger, clicks, mods, std::move(held), {action, {}, 0}, direction};
 }
 static Config mapped(std::vector<Binding> bindings) {
     Config c;
@@ -232,6 +233,229 @@ static void drag_owner_handoff() {
     effect(e.process({4}, 0, .04), ActionType::mission_control_spaces, Phase::end);
     assert(e.process({0}, 0, .05).effects.empty() && e.idle());
 }
+static void directional_drags() {
+    auto c = mapped({rule(Button::middle, Trigger::drag, 1, ActionType::back, 0, {}, Direction::left),
+                     rule(Button::middle, Trigger::drag, 1, ActionType::forward, 0, {}, Direction::right),
+                     rule(Button::middle, Trigger::drag, 1, ActionType::look_up, 0, {}, Direction::up),
+                     rule(Button::middle, Trigger::drag, 1, ActionType::show_desktop, 0, {}, Direction::down)});
+    struct Sample { int x, y; ActionType action; };
+    constexpr std::array samples = {Sample{-8, 2, ActionType::back}, Sample{8, -2, ActionType::forward},
+        Sample{2, -8, ActionType::look_up}, Sample{-2, 8, ActionType::show_desktop},
+        Sample{-8, 8, ActionType::back}, Sample{8, -8, ActionType::forward}};
+    for (const auto &sample : samples) {
+        ButtonEngine e(c);
+        assert(e.process({4}, 0, 0).effects.empty());
+        auto r = e.process({4, sample.x, sample.y, 1, -2}, 0, .01);
+        assert(r.effects.empty() && r.pointer.x == sample.x && r.pointer.y == sample.y);
+        assert(r.pointer.buttons == 0 && r.pointer.wheel == 1 && r.pointer.pan == -2);
+        assert(e.tick(10).effects.empty());
+        // Once selected, a larger movement in another direction never retargets.
+        assert(e.process({4, -1000, 2000}, 0, 11).effects.empty());
+        r = e.process({0}, 0, 12);
+        effect(r, sample.action);
+        assert(r.effects[0].button == Button::middle);
+        assert(e.process({0}, 0, 13).effects.empty());
+        assert(e.tick(14).effects.empty() && e.idle());
+    }
+    ButtonEngine e(c);
+    e.process({4}, 0, 0);
+    assert(e.process({4, 4, -3}, 0, .01).effects.empty());
+    assert(e.process({4, 3, -4}, 0, .02).effects.empty()); // Exactly seven is still pending.
+    assert(e.process({4, 1, 0}, 0, .03).effects.empty());
+    effect(e.process({0}, 0, .04), ActionType::forward);
+
+    // An unconfigured direction still consumes recognition and suppresses click/hold.
+    c.bindings = {rule(Button::middle, Trigger::click, 1, ActionType::back),
+                  rule(Button::middle, Trigger::hold, 1, ActionType::show_desktop),
+                  rule(Button::middle, Trigger::drag, 1, ActionType::forward, 0, {}, Direction::right)};
+    e.configure(c);
+    e.process({4}, 0, 1);
+    assert(e.process({4, -8, 0}, 0, 1.01).effects.empty());
+    assert(e.tick(5).effects.empty());
+    assert(e.process({0}, 0, 6).effects.empty() && e.idle());
+    e.process({4}, 0, 7);
+    effect(e.process({0}, 0, 7.1), ActionType::back);
+    e.process({4}, 0, 8);
+    effect(e.tick(8.25), ActionType::show_desktop);
+    assert(e.process({4, 100, 0}, 0, 8.3).effects.empty());
+    assert(e.process({0}, 0, 8.4).effects.empty());
+    e.process({4}, 0, 9);
+    assert(e.process({4, 8, 0}, 0, 9.01).effects.empty());
+    assert(e.tick(20).effects.empty());
+    effect(e.process({0}, 0, 21), ActionType::forward);
+    assert(e.tick(22).effects.empty() && e.idle());
+
+    e.configure(mapped({rule(Button::middle, Trigger::click, 1, ActionType::back),
+                        rule(Button::middle, Trigger::drag, 2, ActionType::forward, 0, {}, Direction::right)}));
+    assert(e.process({4}, 0, 23).effects.empty());
+    assert(e.process({0}, 0, 23.01).effects.empty());
+    assert(e.process({4}, 0, 23.1).effects.empty());
+    assert(e.process({4, 8, 0}, 0, 23.11).effects.empty());
+    effect(e.process({0}, 0, 23.12), ActionType::forward);
+}
+static void directional_drag_groups() {
+    auto fallback_up = rule(Button::middle, Trigger::drag, 1, ActionType::look_up, 0, {}, Direction::up);
+    auto exact_right = rule(Button::middle, Trigger::drag, 1, ActionType::forward, command, {}, Direction::right);
+    ButtonEngine e(mapped({fallback_up, exact_right}));
+    e.process({4}, command, 0);
+    assert(e.process({4, 0, -8}, command, .01).effects.empty());
+    assert(e.process({0}, command, .02).effects.empty()); // No per-direction fallback.
+    e.process({4}, shift, 1);
+    assert(e.process({4, 0, -8}, shift, 1.01).effects.empty());
+    effect(e.process({0}, shift, 1.02), ActionType::look_up);
+    e.process({4}, command, 2);
+    assert(e.process({4, 8, 0}, command, 2.01).effects.empty());
+    effect(e.process({0}, command, 2.02), ActionType::forward);
+
+    auto continuous = rule(Button::middle, Trigger::drag, 1, ActionType::mission_control_spaces);
+    e.configure(mapped({continuous, exact_right}));
+    e.process({4}, command, 3);
+    assert(e.process({4, 8, 0}, command, 3.01).effects.empty());
+    effect(e.process({0}, command, 3.02), ActionType::forward);
+    e.process({4}, shift, 4);
+    effect(e.process({4, 8, 0}, shift, 4.01), ActionType::mission_control_spaces, Phase::begin);
+    effect(e.process({0}, shift, 4.02), ActionType::mission_control_spaces, Phase::end);
+    continuous.modifiers = command;
+    e.configure(mapped({fallback_up, continuous}));
+    e.process({4}, command, 5);
+    effect(e.process({4, 0, -8}, command, 5.01), ActionType::mission_control_spaces, Phase::begin);
+    effect(e.process({0}, command, 5.02), ActionType::mission_control_spaces, Phase::end);
+
+    // Ordered held context selects a whole group before direction lookup.
+    auto held_right = rule(Button::rear_side, Trigger::drag, 1, ActionType::forward, 0,
+                           {{Button::middle, 1}}, Direction::right);
+    auto rear_up = rule(Button::rear_side, Trigger::drag, 1, ActionType::look_up, 0, {}, Direction::up);
+    e.configure(mapped({rule(Button::middle, Trigger::click, 1, ActionType::back), rear_up, held_right}));
+    e.process({4}, 0, 6);
+    e.process({12}, 0, 6.01);
+    assert(e.process({12, 0, -8}, 0, 6.02).effects.empty());
+    assert(e.process({4}, 0, 6.03).effects.empty());
+    assert(e.process({0}, 0, 6.04).effects.empty() && e.idle());
+    e.process({4}, 0, 7);
+    e.process({12}, 0, 7.01);
+    assert(e.process({12, 8, 0}, 0, 7.02).effects.empty());
+    auto r = e.process({4}, 0, 7.03);
+    effect(r, ActionType::forward);
+    assert(r.effects[0].button == Button::rear_side);
+    assert(e.process({0}, 0, 7.04).effects.empty());
+}
+static void directional_drag_cancellation() {
+    auto right = rule(Button::middle, Trigger::drag, 1, ActionType::forward, 0, {}, Direction::right);
+    auto exact = rule(Button::middle, Trigger::drag, 1, ActionType::look_up, command, {}, Direction::right);
+    ButtonEngine e(mapped({right, exact}));
+    e.process({4}, 0, 0);
+    e.process({4, 8, 0}, 0, .01);
+    assert(e.process({4}, command, .02).effects.empty());
+    assert(e.process({0}, command, .03).effects.empty());
+    e.process({4}, command, 1);
+    e.process({4, 8, 0}, command, 1.01);
+    assert(e.process({0}, 0, 1.02).effects.empty()); // Context change on release cancels too.
+    e.process({4}, 0, 2);
+    e.process({4, 8, 0}, 0, 2.01);
+    assert(e.cancel(2.02).effects.empty() && e.idle());
+    assert(e.process({4, 8, 0}, 0, 2.03).effects.empty());
+    assert(e.process({0}, 0, 2.04).effects.empty());
+
+    auto held = rule(Button::rear_side, Trigger::drag, 1, ActionType::forward, 0,
+                     {{Button::middle, 1}}, Direction::right);
+    e.configure(mapped({rule(Button::middle, Trigger::click, 1, ActionType::back), held}));
+    for (bool simultaneous : {false, true}) {
+        double time = simultaneous ? 4 : 3;
+        e.process({4}, 0, time);
+        e.process({12}, 0, time + .01);
+        e.process({12, 8, 0}, 0, time + .02);
+        assert(e.process({uint8_t(simultaneous ? 0 : 8)}, 0, time + .03).effects.empty());
+        assert(e.process({0}, 0, time + .04).effects.empty() && e.idle());
+    }
+
+    // A new movement owner cancels the old pending action; only the new source fires.
+    auto rear = rule(Button::rear_side, Trigger::drag, 1, ActionType::look_up, 0, {}, Direction::up);
+    e.configure(mapped({right, rear}));
+    e.process({4}, 0, 5);
+    e.process({4, 8, 0}, 0, 5.01);
+    e.process({12}, 0, 5.02);
+    assert(e.process({12, 0, -8}, 0, 5.03).effects.empty());
+    auto r = e.process({4}, 0, 5.04);
+    effect(r, ActionType::look_up);
+    assert(r.effects[0].button == Button::rear_side);
+    assert(e.process({0}, 0, 5.05).effects.empty() && e.idle());
+
+    // Changing the held-button group also cancels a recognized fallback drag.
+    auto contextual = rule(Button::middle, Trigger::drag, 1, ActionType::look_up, 0,
+                            {{Button::rear_side, 1}}, Direction::right);
+    e.configure(mapped({right, contextual,
+                        rule(Button::rear_side, Trigger::hold, 1, ActionType::back)}));
+    e.process({4}, 0, 6);
+    e.process({4, 8, 0}, 0, 6.01);
+    assert(e.process({12}, 0, 6.02).effects.empty());
+    assert(e.process({0}, 0, 6.03).effects.empty() && e.idle());
+
+    // Using the active drag as another action's held modifier consumes it.
+    auto chord = rule(Button::rear_side, Trigger::click, 1, ActionType::back, 0,
+                      {{Button::middle, 1}});
+    e.configure(mapped({right, chord}));
+    e.process({4}, 0, 7);
+    assert(e.process({4, 8, 0}, 0, 7.01).effects.empty());
+    effect(e.process({12}, 0, 7.02), ActionType::back);
+    assert(e.process({0}, 0, 7.03).effects.empty() && e.idle());
+
+    // Continuous drags also close with cancel, never a later end.
+    auto continuous = rule(Button::middle, Trigger::drag, 1, ActionType::mission_control_spaces);
+    e.configure(mapped({continuous, chord}));
+    e.process({4}, 0, 8);
+    effect(e.process({4, 8, 0}, 0, 8.01), ActionType::mission_control_spaces, Phase::begin);
+    auto consumed = e.process({12}, 0, 8.02);
+    assert(consumed.effects.size() == 2);
+    assert(consumed.effects[0].action.type == ActionType::back && consumed.effects[0].phase == Phase::once);
+    assert(consumed.effects[1].action.type == ActionType::mission_control_spaces && consumed.effects[1].phase == Phase::cancel);
+    assert(e.process({0}, 0, 8.03).effects.empty() && e.idle());
+
+    // A delayed click can consume a higher-index drag within the release loop.
+    auto rear_right = rule(Button::rear_side, Trigger::drag, 1, ActionType::forward, 0, {}, Direction::right);
+    auto delayed = rule(Button::middle, Trigger::click, 1, ActionType::back, 0,
+                        {{Button::rear_side, 1}});
+    auto hold = rule(Button::middle, Trigger::hold, 1, ActionType::show_desktop, 0,
+                     {{Button::rear_side, 1}});
+    e.configure(mapped({rear_right, delayed, hold}));
+    e.process({8}, 0, 9);
+    e.process({8, 8, 0}, 0, 9.01);
+    assert(e.process({12}, 0, 9.02).effects.empty());
+    effect(e.process({0}, 0, 9.03), ActionType::back);
+    assert(e.idle());
+    rear_right.action.type = ActionType::mission_control_spaces;
+    rear_right.direction = Direction::none;
+    e.configure(mapped({rear_right, delayed, hold}));
+    e.process({8}, 0, 10);
+    effect(e.process({8, 8, 0}, 0, 10.01), ActionType::mission_control_spaces, Phase::begin);
+    assert(e.process({12}, 0, 10.02).effects.empty());
+    consumed = e.process({0}, 0, 10.03);
+    assert(consumed.effects.size() == 2);
+    assert(consumed.effects[0].action.type == ActionType::back && consumed.effects[0].phase == Phase::once);
+    assert(consumed.effects[1].action.type == ActionType::mission_control_spaces && consumed.effects[1].phase == Phase::cancel);
+    assert(e.idle());
+
+    // Timer-fired holds cancel consumed drags without another physical frame.
+    for (bool tracking : {false, true}) {
+        double time = tracking ? 12 : 11;
+        rear_right.action.type = tracking ? ActionType::mission_control_spaces : ActionType::forward;
+        rear_right.direction = tracking ? Direction::none : Direction::right;
+        e.configure(mapped({rear_right, hold}));
+        e.process({8}, 0, time);
+        auto start = e.process({8, 8, 0}, 0, time + .01);
+        if (tracking) effect(start, ActionType::mission_control_spaces, Phase::begin);
+        else assert(start.effects.empty());
+        assert(e.process({12}, 0, time + .02).effects.empty());
+        consumed = e.tick(time + .27);
+        assert(consumed.effects.size() == (tracking ? 2u : 1u));
+        assert(consumed.effects[0].action.type == ActionType::show_desktop && consumed.effects[0].phase == Phase::once);
+        if (tracking) {
+            assert(consumed.effects[1].action.type == ActionType::mission_control_spaces);
+            assert(consumed.effects[1].phase == Phase::cancel);
+        }
+        assert(e.tick(time + .28).effects.empty());
+        assert(e.process({0}, 0, time + .29).effects.empty() && e.idle());
+    }
+}
 static void native_button_targets() {
     for (unsigned source = 0; source < 5; ++source) {
         for (unsigned target = 0; target < 5; ++target) {
@@ -446,6 +670,7 @@ int main(int argc, char **argv) {
     native_paths(); immediate_and_fallback(); click_sequences(); holds_and_arbitration();
     drags(); ordered_modifiers(); simultaneous_and_context_transitions(); drag_owner_handoff(); config_and_validation();
     native_button_targets(); mmf_unbound_modifier_semantics();
+    directional_drags(); directional_drag_groups(); directional_drag_cancellation();
     supported_binding_matrix();
     std::cout << "button engine tests passed\n";
 }

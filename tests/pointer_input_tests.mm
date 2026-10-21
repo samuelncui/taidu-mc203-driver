@@ -447,6 +447,28 @@ void fallback_cleanup_preserves_native_holds() {
         assert(p.idle());
     }
 }
+void directional_drag_keeps_source_and_release_boundaries() {
+    auto p = input(); auto c = drag_config();
+    c.bindings = {
+        {Button::middle,Trigger::click,1,0,{}, {ActionType::middle_click,{},0}},
+        {Button::middle,Trigger::drag,1,0,{}, {ActionType::back,{},0},Direction::left},
+        {Button::middle,Trigger::drag,1,0,{}, {ActionType::forward,{},0},Direction::right}};
+    assert(ready(p,c)); p.configure(c);
+    observe(170000,5,true); assert(!tap(kCGEventOtherMouseDown,170000));
+    release(send(p,kCGEventMouseMoved,0,-100,0,999)); // Other mouse cannot select direction.
+    release(send(p,kCGEventMouseMoved,0,8,0));
+    assert(effects.empty() && !p.idle());
+    observe(170001,5,false,1); release(tap(kCGEventOtherMouseUp,170001));
+    assert(effects.empty() && !p.idle()); // Other mouse cannot release this gesture.
+    observe(170002,5,false); assert(!tap(kCGEventOtherMouseUp,170002));
+    assert(p.idle() && effects.size() == 1);
+    assert(effects[0].action.type == ActionType::forward && effects[0].phase == Phase::once);
+    effects.clear();
+    observe(170003,5,true); assert(!tap(kCGEventOtherMouseDown,170003));
+    release(send(p,kCGEventMouseMoved,0,-8,0));
+    assert(effects.empty());
+    p.stop(); assert(p.idle() && effects.empty()); // Stop must discard, not execute.
+}
 void modifiers_wheel_failure_and_restart() {
     auto p = input(); auto c = drag_config(); c.scroll.smooth = true;
     assert(ready(p,c)); p.configure(c);
@@ -477,7 +499,7 @@ int main() { @autoreleasepool {
     aliased_hid_objects_share_device_identity(); hid_device_selection_and_cleanup();
     readiness_and_configuration(); registry_changes_invalidate_readiness();
     ordered_gesture_and_source_units(); native_collision_and_fallback(); fallback_cleanup_preserves_native_holds();
-    modifiers_wheel_failure_and_restart();
+    directional_drag_keeps_source_and_release_boundaries(); modifiers_wheel_failure_and_restart();
     assert(manager_opens == manager_closes && !manager_scheduled);
     for (auto device : hid_devices) if (device) CFRelease(device);
     std::puts("pointer input tests passed (CG/HID callbacks, real recognizer, inert tap/devices, intercepted cleanup posting)");

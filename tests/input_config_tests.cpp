@@ -18,7 +18,7 @@ static std::string read(const char *path) {
     return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-static void rejects(const std::string &yaml, const char *part) {
+static std::string rejects(const std::string &yaml, const char *part) {
     try {
         (void)parse_config(yaml);
         std::fprintf(stderr, "unexpectedly accepted config: %.200s\n", yaml.c_str());
@@ -28,7 +28,62 @@ static void rejects(const std::string &yaml, const char *part) {
             std::fprintf(stderr, "expected error containing '%s', got '%s'\n", part, error.what());
             assert(false);
         }
+        return error.what();
     }
+    return {};
+}
+
+static void directional_bindings() {
+    const auto config = parse_config("version: 1\nbindings:\n"
+        "  - {button: middle, trigger: drag, direction: up, action: mission_control}\n"
+        "  - {button: middle, trigger: drag, direction: down, action: show_desktop}\n"
+        "  - {button: middle, trigger: drag, direction: left, action: {type: keyboard_shortcut, key: a, modifiers: [command]}}\n"
+        "  - {button: middle, trigger: drag, direction: right, action: original_click}\n");
+    assert(config.bindings.size() == 4 && config.buttons[2] == ButtonMode::remap);
+    assert(config.bindings[0].direction == Direction::up && config.bindings[0].action.type == ActionType::mission_control);
+    assert(config.bindings[1].direction == Direction::down && config.bindings[1].action.type == ActionType::show_desktop);
+    assert(config.bindings[2].direction == Direction::left && config.bindings[2].action.type == ActionType::keyboard_shortcut);
+    assert(config.bindings[2].action.key == "a" && config.bindings[2].action.modifiers == command);
+    assert(config.bindings[3].direction == Direction::right && config.bindings[3].action.type == ActionType::original_click);
+    for (unsigned type = 0; type < unsigned(ActionType::mission_control_spaces); ++type) {
+        const auto action = ActionType(type);
+        const std::string value = action == ActionType::keyboard_shortcut ?
+            "{type: keyboard_shortcut, key: tab}" : action_name(action);
+        const auto discrete = parse_config("version: 1\nbindings: [{button: rear_side, trigger: drag, direction: up, action: " + value + "}]\n");
+        assert(discrete.bindings[0].action.type == action && discrete.bindings[0].direction == Direction::up);
+    }
+    for (const char *value : {"none", "diagonal", "Up", "null", "''"})
+        rejects(std::string("version: 1\nbindings: [{button: middle, trigger: drag, direction: ") + value + ", action: back}]", "expected up, down, left or right");
+    for (const char *value : {"[up]", "{up: true}"})
+        rejects(std::string("version: 1\nbindings: [{button: middle, trigger: drag, direction: ") + value + ", action: back}]", "direction: expected a scalar");
+    for (const char *trigger : {"click", "hold"})
+        rejects(std::string("version: 1\nbindings: [{button: middle, trigger: ") + trigger + ", direction: up, action: back}]", "direction is only valid for drag");
+    rejects("version: 1\nbindings: [{button: middle, trigger: drag, direction: up, action: mission_control_spaces}]", "directional drag requires a discrete action");
+    rejects("version: 1\nbuttons: {middle: {mode: passthrough}}\nbindings: [{button: middle, trigger: drag, direction: up, action: back}]", "conflicts with explicit native mode");
+    rejects("version: 1\nbuttons: {rear_side: {mode: button, target: middle}}\nbindings: [{button: middle, trigger: drag, direction: up, held: [{button: rear_side}], action: back}]", "conflicts with explicit native mode");
+
+    const std::string continuous = "  - {button: middle, trigger: drag, action: mission_control_spaces}\n";
+    const std::string up = "  - {button: middle, trigger: drag, direction: up, action: back}\n";
+    for (const auto &rules : {continuous + up, up + continuous, up + up}) {
+        const auto message = rejects("version: 1\nbindings:\n" + rules,
+            rules == up + up ? "ambiguous duplicate" : "continuous drag conflicts with directional drag");
+        assert(message.find("line 4 $.bindings[1]") != std::string::npos);
+        assert(message.find("$.bindings[0] (line 3)") != std::string::npos);
+        assert(message.find(rules == up + up ? "remove the duplicate" : "choose continuous") != std::string::npos);
+    }
+    // Contexts and click levels are independent groups, including ordered held buttons.
+    const auto contexts = parse_config("version: 1\nbindings:\n" + continuous +
+        "  - {button: middle, trigger: drag, direction: up, clicks: 2, action: back}\n"
+        "  - {button: rear_side, trigger: drag, direction: up, action: back}\n"
+        "  - {button: middle, trigger: drag, direction: up, modifiers: [shift], action: back}\n"
+        "  - {button: middle, trigger: drag, direction: up, held: [{button: rear_side}], action: back}\n"
+        "  - {button: middle, trigger: drag, action: mission_control_spaces, held: [{button: rear_side, clicks: 2}]}\n"
+        "  - {button: middle, trigger: drag, direction: up, held: [{button: rear_side}, {button: front_side}], action: back}\n"
+        "  - {button: middle, trigger: drag, action: mission_control_spaces, held: [{button: front_side}, {button: rear_side}]}\n");
+    assert(contexts.bindings.size() == 8 && contexts.bindings[0].direction == Direction::none);
+    rejects("version: 1\nbindings:\n"
+        "  - {button: middle, trigger: drag, direction: up, modifiers: [shift, command], action: back}\n"
+        "  - {button: middle, trigger: drag, direction: up, modifiers: [command, shift], action: forward}\n", "ambiguous duplicate");
 }
 
 static void supported_binding_matrix() {
@@ -67,6 +122,7 @@ static void supported_binding_matrix() {
                     const auto &binding = config.bindings[0];
                     assert(binding.button == button && binding.trigger == trigger && binding.clicks == level);
                     assert(binding.action.type == type && binding.modifiers == 0 && binding.held.empty());
+                    assert(binding.direction == Direction::none);
                     assert(config.buttons[unsigned(button) - 1] == ButtonMode::remap);
                     if (type == ActionType::keyboard_shortcut)
                         assert(binding.action.key == "a" && binding.action.modifiers == (command | shift));
@@ -129,6 +185,7 @@ int main() {
     assert(combo.action.type == ActionType::keyboard_shortcut && combo.action.key == "a" && combo.action.modifiers == command);
     shipped_gesture_middle_click(gestures);
     supported_binding_matrix();
+    directional_bindings();
     const Config full = parse_config(read("config/examples/full-coverage.yaml"));
     std::set<ActionType> effects;
     std::set<unsigned> clicks, holds, drags;
