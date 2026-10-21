@@ -83,6 +83,21 @@ Verify actual clicks, dragging, double-clicking, scrolling and both side buttons
 The service being loaded does not itself prove that input works. If capture
 fails, inspect the status before retrying.
 
+To distinguish missing button reports from an application's response, run the
+bounded, nonexclusive observer while the adapter is forwarding:
+
+```sh
+make build/button-probe
+build/button-probe --seconds 120
+```
+
+Wait for `READY`, then press and release both side buttons and the left button
+as a control. HID usages 4 and 5 are the side buttons; usage 1 is the left
+button. This observes only button transitions from the existing Karabiner
+pointing device, without opening the receiver or injecting input. A reported
+press/release proves arrival at the HID layer, not that an application acted
+on it. If the left-button control produces no events, the check is inconclusive.
+
 For a bounded foreground session instead of installation:
 
 ```sh
@@ -127,3 +142,8 @@ the installed service; see its [experiment card](docs/capture-reset-experiment.m
 
 Project code is MIT licensed. Dependencies retain their own
 [licenses](THIRD_PARTY.md).
+
+The proposed YAML configuration, physical button names, DPI investigation and
+full Mac Mouse Fix feature-parity criteria are recorded in
+[input configuration](docs/input-configuration.md). These enhancements are not
+part of the installed adapter yet.
