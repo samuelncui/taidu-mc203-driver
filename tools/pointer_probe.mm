@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 #include <utility>
+#include "../src/pointer_source.hpp"
 
 namespace {
 volatile sig_atomic_t stopped = 0;
@@ -25,22 +26,24 @@ IOHIDDeviceRef device = nullptr;
 uint64_t device_id = 0;
 std::array<int, 8> last = {-1, -1, -1, -1, -1, -1, -1, -1};
 bool motion_mode = false, target_middle_held = false;
-struct MotionCounts { unsigned events = 0, anonymous = 0, nonzero = 0; };
+struct MotionCounts { unsigned events = 0, anonymous = 0, nonzero = 0, matched = 0, uncoalesced = 0; };
 std::array<MotionCounts, 2> motion_counts{};
 unsigned target_axis_values = 0;
+mc203se::input::PointerSource motion_sources;
+unsigned exact_moves = 0, exact_drags = 0, unmatched_moves = 0;
 void value_changed(void *, IOReturn status, void *, IOHIDValueRef value) {
     if (status || !value) return;
     const auto element = IOHIDValueGetElement(value);
     uint64_t id = 0;
-    if (IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(IOHIDElementGetDevice(element)), &id) ||
-        id != device_id) return;
+    if (IORegistryEntryGetRegistryEntryID(IOHIDDeviceGetService(IOHIDElementGetDevice(element)), &id)) return;
     const unsigned page = IOHIDElementGetUsagePage(element);
     const unsigned usage = IOHIDElementGetUsage(element);
-    if (motion_mode && target_middle_held && page == 1 && (usage == 0x30 || usage == 0x31)) {
-        if (IOHIDValueGetIntegerValue(value)) ++target_axis_values;
+    if (motion_mode && page == 1 && (usage == 0x30 || usage == 0x31) && IOHIDElementIsRelative(element)) {
+        motion_sources.observe(mc203se::input::PointerSource::Key::motion(IOHIDValueGetTimeStamp(value)),id,device_id);
+        if (id == device_id && target_middle_held && IOHIDValueGetIntegerValue(value)) ++target_axis_values;
         return;
     }
-    if (page != 9) return;
+    if (id != device_id || page != 9) return;
     if (usage < 1 || usage > last.size()) return;
     const int pressed = IOHIDValueGetIntegerValue(value) != 0;
     if (last[usage - 1] == pressed) return;
@@ -51,8 +54,9 @@ void value_changed(void *, IOReturn status, void *, IOHIDValueRef value) {
         else {
             std::printf("HOLD_SUMMARY targetHIDNonzeroAxes=%u", target_axis_values);
             for (unsigned i = 0; i < motion_counts.size(); ++i)
-                std::printf(" stage%u_events=%u anonymous=%u nonzeroDelta=%u", i,
-                    motion_counts[i].events, motion_counts[i].anonymous, motion_counts[i].nonzero);
+                std::printf(" stage%u_events=%u anonymous=%u nonzeroDelta=%u exactTarget=%u nonCoalesced=%u", i,
+                    motion_counts[i].events, motion_counts[i].anonymous, motion_counts[i].nonzero,
+                    motion_counts[i].matched, motion_counts[i].uncoalesced);
             std::putchar('\n');
         }
     }
@@ -67,8 +71,17 @@ CGEventRef event(CGEventTapProxy, CGEventType type, CGEventRef value, void *cont
     const auto button = CGEventGetIntegerValueField(value, kCGMouseEventButtonNumber);
     const bool movement = type == kCGEventMouseMoved || type == kCGEventLeftMouseDragged ||
         type == kCGEventRightMouseDragged || type == kCGEventOtherMouseDragged;
-    if (movement && (!motion_mode || !target_middle_held)) return value;
+    if (movement && !motion_mode) return value;
     if (!movement && (button < 2 || button > 7)) return value;
+    uint64_t observed = 0;
+    if (movement && std::strcmp(label,"hid-head") == 0) {
+        const auto match = motion_sources.take(mc203se::input::PointerSource::Key::motion(CGEventGetTimestamp(value)));
+        if (match.state == mc203se::input::PointerSource::State::unique) observed = match.source;
+        if (observed == device_id) {
+            if (type == kCGEventMouseMoved) ++exact_moves; else ++exact_drags;
+        } else if (!observed) ++unmatched_moves;
+    }
+    if (movement && !target_middle_held) return value;
     uint64_t sender = 0;
     CFTypeRef hid = copy_hid(value);
     if (hid) sender = sender_id(hid);
@@ -76,12 +89,14 @@ CGEventRef event(CGEventTapProxy, CGEventType type, CGEventRef value, void *cont
         auto &counts = motion_counts[std::strcmp(label, "hid-head") == 0 ? 0 : 1];
         ++counts.events;
         if (!sender) ++counts.anonymous;
+        if (observed == device_id) ++counts.matched;
+        if (CGEventGetFlags(value) & kCGEventFlagMaskNonCoalesced) ++counts.uncoalesced;
         if (CGEventGetIntegerValueField(value, kCGMouseEventDeltaX) ||
             CGEventGetIntegerValueField(value, kCGMouseEventDeltaY)) ++counts.nonzero;
         if (counts.events > 8) { if (hid) CFRelease(hid); return value; }
         // A hold window is not proof of movement ownership. Report source
         // metadata only; never use this window to attribute another mouse.
-        std::printf("WITHIN_TARGET_HOLD ");
+        std::printf("WITHIN_TARGET_HOLD observed=%llu ",(unsigned long long)observed);
     }
     std::printf("CG stage=%s type=%u button=%lld sender=%llu pid=%lld timestamp=%llu hid=%d", label,
         unsigned(type), (long long)button, (unsigned long long)sender,
@@ -172,6 +187,8 @@ int main(int argc, char **argv) {
     IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
     if (devices) CFRelease(devices);
     CFRelease(manager);
+    if (motion_mode) std::printf("MOTION_SUMMARY exactTargetMoves=%u exactTargetDrags=%u unmatched=%u\n",
+        exact_moves,exact_drags,unmatched_moves);
     std::puts("END");
     return ready ? 0 : 2;
 }

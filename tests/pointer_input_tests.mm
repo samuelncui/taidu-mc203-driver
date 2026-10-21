@@ -26,7 +26,7 @@ uint64_t callback_sender = 0;
 unsigned hid_candidates = 1, manager_opens = 0, manager_closes = 0;
 bool manager_scheduled = false, hid_aliases = false;
 CFMutableDictionaryRef hid_devices[3]{};
-struct HIDElement { IOHIDDeviceRef device; uint32_t usage, page; };
+struct HIDElement { IOHIDDeviceRef device; uint32_t usage, page; bool relative = true; };
 struct HIDValue { HIDElement element; uint64_t timestamp; CFIndex state; };
 IOHIDDeviceRef hid_device(unsigned index = 0) {
     if (!hid_devices[index]) {
@@ -64,7 +64,7 @@ Config native_config() {
     Config c; c.scroll.smooth = c.scroll.reverse = c.scroll.horizontal_modifier = c.scroll.zoom_modifier = false; return c;
 }
 PointerInput input() {
-    effects.clear(); modifier_changes.clear(); released_buttons.clear(); effect_ok = true;
+    effects.clear(); modifier_changes.clear(); released_buttons.clear(); effect_ok = true; wheel_calls = 0;
     return PointerInput([](const Effect &effect) { effects.push_back(effect); return effect_ok; },
         [](CGEventRef event, double time) { assert(CGEventGetType(event) == kCGEventScrollWheel && time == time_now); ++wheel_calls; return true; },
         [](uint32_t value) { modifier_changes.push_back(value); return true; },clock_now);
@@ -78,19 +78,23 @@ CGEventRef event(CGEventType type, int button = 5, int x = 0, int y = 0, CGEvent
     CGEventSetFlags(result,flags);
     return result;
 }
-CGEventRef send(PointerInput &input, CGEventType type, int button = 5, int x = 0, int y = 0,
+CGEventRef dispatch(CGEventRef value, uint64_t sender) {
+    assert(tap_callback && enabled);
+    callback_sender = sender;
+    auto result = tap_callback(reinterpret_cast<CGEventTapProxy>(uintptr_t(1)),CGEventGetType(value),value,tap_context);
+    callback_sender = 0;
+    return result;
+}
+CGEventRef send(PointerInput &, CGEventType type, int button = 5, int x = 0, int y = 0,
                 uint64_t sender = 12345, CGEventFlags flags = 0) {
     auto value = event(type,button,x,y,flags);
     time_now += .01;
-    auto result = input.process(value,sender,time_now);
+    auto result = dispatch(value,sender);
     // Retain the input when callers need to inspect rewritten event fields.
     if (!result) CFRelease(value);
     return result;
 }
 bool ready(PointerInput &input, const Config &config) {
-    if (input.ready(config)) return true;
-    auto value = event(kCGEventMouseMoved,0);
-    assert(input.process(value,target,time_now) == value); CFRelease(value);
     return input.ready(config);
 }
 void release(CGEventRef event) { assert(event); CFRelease(event); }
@@ -118,6 +122,21 @@ void IOHIDManagerSetDeviceMatchingMultiple(IOHIDManagerRef, CFArrayRef matches) 
 }
 void IOHIDManagerSetInputValueMatching(IOHIDManagerRef, CFDictionaryRef match) {
     assert(match && CFDictionaryGetCount(match) == 1 && number(match,CFSTR("UsagePage")) == 9);
+}
+void IOHIDManagerSetInputValueMatchingMultiple(IOHIDManagerRef, CFArrayRef matches) {
+    assert(matches && CFArrayGetCount(matches) == 3);
+    unsigned seen = 0;
+    for (CFIndex i = 0; i < CFArrayGetCount(matches); ++i) {
+        const auto match = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(matches,i));
+        const auto page = number(match,CFSTR("UsagePage"));
+        if (page == 9) { assert(CFDictionaryGetCount(match) == 1); seen |= 1; }
+        else {
+            assert(page == 1 && CFDictionaryGetCount(match) == 2);
+            const auto usage = number(match,CFSTR("Usage"));
+            assert(usage == 0x30 || usage == 0x31); seen |= usage == 0x30 ? 2 : 4;
+        }
+    }
+    assert(seen == 7);
 }
 void IOHIDManagerRegisterInputValueCallback(IOHIDManagerRef, IOHIDValueCallback callback, void *context) {
     value_callback = callback; value_context = context;
@@ -155,6 +174,7 @@ CFIndex IOHIDValueGetIntegerValue(IOHIDValueRef value) { return reinterpret_cast
 IOHIDDeviceRef IOHIDElementGetDevice(IOHIDElementRef element) { return reinterpret_cast<const HIDElement *>(element)->device; }
 uint32_t IOHIDElementGetUsagePage(IOHIDElementRef element) { return reinterpret_cast<const HIDElement *>(element)->page; }
 uint32_t IOHIDElementGetUsage(IOHIDElementRef element) { return reinterpret_cast<const HIDElement *>(element)->usage; }
+Boolean IOHIDElementIsRelative(IOHIDElementRef element) { return reinterpret_cast<const HIDElement *>(element)->relative; }
 kern_return_t IOServiceGetMatchingServices(mach_port_t, CFDictionaryRef dictionary, io_iterator_t *iterator) {
     CFRelease(dictionary); cursor = 0; *iterator = 99; return KERN_SUCCESS;
 }
@@ -197,14 +217,21 @@ void observe(uint64_t timestamp, unsigned button = 5, bool down = true, unsigned
     HIDValue value{{hid_device(device),button + 1,page},timestamp,down ? 1 : 0};
     value_callback(value_context,status,nullptr,reinterpret_cast<IOHIDValueRef>(&value));
 }
-CGEventRef tap(CGEventType type, uint64_t timestamp, int button = 5, int64_t pid = 0, uint64_t sender = 0) {
+void observe_motion(uint64_t timestamp, unsigned device = 0, unsigned usage = 0x30, bool relative = true) {
+    assert(value_callback && manager_scheduled);
+    // HID values identify the source only. Recognition must use the supplied
+    // CG pointer delta, not this deliberately different raw count.
+    HIDValue value{{hid_device(device),usage,1,relative},timestamp,127};
+    value_callback(value_context,kIOReturnSuccess,nullptr,reinterpret_cast<IOHIDValueRef>(&value));
+}
+CGEventRef tap(CGEventType type, uint64_t timestamp, int button = 5, int64_t pid = 0, uint64_t sender = 0,
+               int x = 0, int y = 0) {
     assert(tap_callback && enabled);
-    auto value = event(type,button);
+    auto value = event(type,button,x,y);
     CGEventSetTimestamp(value,timestamp);
     CGEventSetIntegerValueField(value,kCGEventSourceUnixProcessID,pid);
-    callback_sender = sender; time_now += .01;
-    auto result = tap_callback(reinterpret_cast<CGEventTapProxy>(uintptr_t(1)),type,value,tap_context);
-    callback_sender = 0;
+    time_now += .01;
+    auto result = dispatch(value,sender);
     if (!result) CFRelease(value);
     else assert(result == value);
     return result;
@@ -217,7 +244,7 @@ void pass(PointerInput &p, CGEventType type, uint64_t timestamp, int button = 5,
 }
 void anonymous_target_callback() {
     auto p = input(); auto c = drag_config();
-    assert(!p.ready(c));
+    assert(p.ready(c));
     // Exercise readiness through the production callbacks as well. The first
     // marker is observed before configuration and cannot trigger recognition.
     observe(100000); pass(p,kCGEventOtherMouseDown,100000);
@@ -349,8 +376,8 @@ void readiness_and_configuration() {
     target = 0; assert(!p.ready(drag_config())); target = 12345;
     candidates = 0; assert(!p.ready(drag_config()));
     candidates = 2; assert(!p.ready(drag_config()));
-    candidates = 1; assert(!p.ready(drag_config()));
-    release(send(p,kCGEventMouseMoved,0,0,0,0)); assert(!p.ready(drag_config()));
+    candidates = 1; assert(p.ready(drag_config()));
+    release(send(p,kCGEventMouseMoved,0,0,0,0)); assert(p.ready(drag_config()));
     assert(ready(p,drag_config()));
     // Installing the observer before a prepare ack must not arm recognition.
     release(send(p,kCGEventOtherMouseDown)); assert(effects.empty() && p.idle());
@@ -399,6 +426,225 @@ void ordered_gesture_and_source_units() {
     release(send(p,kCGEventOtherMouseDragged,5,-20,0,999)); assert(effects.size() == 2);
     assert(!send(p,kCGEventOtherMouseUp));
     assert(effects.size() == 3 && effects.back().phase == Phase::end && p.idle());
+}
+void anonymous_motion_requires_exact_source() {
+    auto p = input(); auto c = drag_config(); c.bindings.erase(c.bindings.begin() + 1);
+    assert(ready(p,c)); p.configure(c);
+    observe(180000); assert(!tap(kCGEventOtherMouseDown,180000));
+    for (auto [stamp, delta] : {std::pair{180001u,4},std::pair{180002u,3}}) {
+        observe_motion(stamp); observe_motion(stamp,0,0x31);
+        auto move = tap(kCGEventOtherMouseDragged,stamp,5,0,0,delta);
+        assert(move && CGEventGetType(move) == kCGEventMouseMoved); release(move);
+        assert(effects.empty()); // Raw HID 127 must not replace the CG delta.
+    }
+    // While this mouse is held, unknown and unrelated motion must remain
+    // unchanged and must not contribute to the recognizer's threshold.
+    const auto ignored = [&](uint64_t stamp, int64_t pid = 0, uint64_t sender = 0) {
+        auto move = tap(kCGEventOtherMouseDragged,stamp,5,pid,sender,100);
+        assert(move && CGEventGetType(move) == kCGEventOtherMouseDragged);
+        assert(CGEventGetIntegerValueField(move,kCGMouseEventDeltaX) == 100);
+        release(move); assert(effects.empty());
+    };
+    ignored(180003);
+    observe_motion(180004,1); ignored(180005); // No nearest timestamp match.
+    observe_motion(180006,1); ignored(180006);
+    observe_motion(180007,1); observe_motion(180007,2,0x31); ignored(180007); // Foreign-only ambiguity.
+    observe_motion(180008,0,0x30,false); ignored(180008); // Absolute X.
+    observe_motion(180009,0,0x38); ignored(180009); // Wheel is not motion.
+    observe_motion(180010,1); ignored(180010,42);
+    observe_motion(180010,1,0x31); ignored(180010); // Late alias cannot revive a consumed record.
+    observe_motion(180011,1); ignored(180011,0,999);
+    ignored(180011); // A known foreign sender also consumes the observation.
+    observe_motion(180012);
+    release(tap(kCGEventOtherMouseDragged,180012,5,0,0,1));
+    assert(effects.size() == 1 && effects[0].phase == Phase::begin && effects[0].x == 8);
+    observe_motion(180013);
+    release(tap(kCGEventOtherMouseDragged,180013,5,0,0,40));
+    assert(effects.size() == 2 && effects[1].phase == Phase::change && effects[1].x == 40);
+    observe(180014,5,false); assert(!tap(kCGEventOtherMouseUp,180014));
+    assert(p.idle() && effects.size() == 3 && effects.back().phase == Phase::end);
+}
+void input_family_observations_are_independent() {
+    auto p = input(); auto c = drag_config(); c.scroll.smooth = true;
+    assert(ready(p,c)); p.configure(c);
+    using Family = PointerInput::Family;
+    using Observation = PointerInput::Observation;
+    const auto state = [&](Family family) { return p.observations()[unsigned(family)]; };
+    for (auto value : p.observations()) assert(value == Observation::unobserved);
+    observe(200000,0); release(tap(kCGEventLeftMouseDown,200000,0));
+    observe(200001,0,false); release(tap(kCGEventLeftMouseUp,200001,0));
+    assert(state(Family::buttons) == Observation::observed);
+    for (auto family : {Family::movement,Family::dragged,Family::vertical_wheel,Family::horizontal_wheel})
+        assert(state(family) == Observation::unobserved);
+    observe_motion(200002); release(tap(kCGEventMouseMoved,200002,0,0,0,8));
+    assert(state(Family::movement) == Observation::observed && state(Family::dragged) == Observation::unobserved);
+    observe_motion(200003); release(tap(kCGEventOtherMouseDragged,200003,5,0,0,8));
+    assert(state(Family::dragged) == Observation::observed);
+    const unsigned before = wheel_calls;
+    for (unsigned axis : {1u,2u}) {
+        auto wheel = event(kCGEventScrollWheel);
+        CGEventSetTimestamp(wheel,200010 + axis);
+        CGEventSetIntegerValueField(wheel,axis == 1 ? kCGScrollWheelEventDeltaAxis1 : kCGScrollWheelEventDeltaAxis2,1);
+        // Neither exact target XY evidence nor a foreign sender authorizes a wheel.
+        observe_motion(200010 + axis);
+        assert(dispatch(wheel,0) == wheel && wheel_calls == before + axis - 1);
+        assert(dispatch(wheel,999) == wheel && wheel_calls == before + axis - 1);
+        assert(!dispatch(wheel,target) && wheel_calls == before + axis);
+        CFRelease(wheel);
+        assert(state(axis == 1 ? Family::vertical_wheel : Family::horizontal_wheel) == Observation::observed);
+        if (axis == 1) assert(state(Family::horizontal_wheel) == Observation::unobserved);
+    }
+    p.configure(c);
+    for (auto value : p.observations()) assert(value == Observation::unobserved);
+}
+void known_motion_gaps_cancel_without_click_or_hold() {
+    for (bool timer : {false,true}) {
+        auto p = input(); auto c = drag_config();
+        assert(ready(p,c)); p.configure(c);
+        observe(210000); assert(!tap(kCGEventOtherMouseDown,210000));
+        observe_motion(210001); // Positive target evidence, no attributable CG counterpart.
+        release(tap(kCGEventOtherMouseDragged,210002,5,0,0,100));
+        if (timer) { time_now += .3; assert(p.tick(time_now)); }
+        observe(210003,5,false); assert(!tap(kCGEventOtherMouseUp,210003));
+        assert(effects.empty() && p.idle() && !p.diagnostic().empty());
+        assert(p.observations()[unsigned(PointerInput::Family::dragged)] == PointerInput::Observation::fault);
+        time_now += 1; assert(p.tick(time_now) && effects.empty());
+        // The cancelled epoch cannot poison a later stationary press.
+        observe(210004); assert(!tap(kCGEventOtherMouseDown,210004));
+        observe(210005,5,false); assert(!tap(kCGEventOtherMouseUp,210005));
+        assert(effects.size() == 1 && effects[0].action.type == ActionType::back);
+    }
+}
+void active_drag_gap_cancels_once_instead_of_ending() {
+    for (bool change : {false,true}) {
+        auto p = input(); auto c = drag_config();
+        assert(ready(p,c)); p.configure(c);
+        observe(220000); assert(!tap(kCGEventOtherMouseDown,220000));
+        observe_motion(220001);
+        release(tap(kCGEventOtherMouseDragged,220001,5,0,0,8));
+        assert(effects.size() == 1 && effects[0].phase == Phase::begin);
+        observe_motion(220002);
+        if (change) {
+            observe_motion(220003);
+            release(tap(kCGEventOtherMouseDragged,220003,5,0,0,20));
+        }
+        observe(220004,5,false); assert(!tap(kCGEventOtherMouseUp,220004));
+        assert(effects.size() == 2 && effects[1].phase == Phase::cancel && p.idle());
+        p.stop(); assert(effects.size() == 2 && released_buttons.empty());
+    }
+}
+void target_conflict_cancels_but_foreign_unknown_does_not() {
+    for (bool conflicting_target : {false,true}) {
+        auto p = input(); auto c = drag_config();
+        assert(ready(p,c)); p.configure(c);
+        observe(230000); assert(!tap(kCGEventOtherMouseDown,230000));
+        observe_motion(230001,conflicting_target ? 0 : 1);
+        observe_motion(230001,2);
+        release(tap(kCGEventOtherMouseDragged,230001,5,0,0,100));
+        observe(230002,5,false); assert(!tap(kCGEventOtherMouseUp,230002));
+        assert(p.idle() && effects.size() == (conflicting_target ? 0u : 1u));
+        assert(p.diagnostic().empty() != conflicting_target);
+    }
+    // A confirmed system event can precede the read-only HID alias callback.
+    auto p = input(); auto c = drag_config(); assert(ready(p,c)); p.configure(c);
+    observe(230003); assert(!tap(kCGEventOtherMouseDown,230003));
+    release(tap(kCGEventOtherMouseDragged,230004,5,0,target,8));
+    observe_motion(230004); observe_motion(230004,0,0x31);
+    observe(230005,5,false); assert(!tap(kCGEventOtherMouseUp,230005));
+    assert(effects.size() == 2 && effects[0].phase == Phase::begin && effects[1].phase == Phase::end);
+}
+void delayed_click_gap_and_directional_release_are_cancelled() {
+    for (bool directional : {false,true}) {
+        auto p = input(); auto c = drag_config();
+        if (directional) c.bindings = {
+            {Button::middle,Trigger::click,1,0,{}, {ActionType::middle_click,{},0}},
+            {Button::middle,Trigger::drag,1,0,{}, {ActionType::forward,{},0},Direction::right}};
+        else c.bindings.push_back({Button::middle,Trigger::click,2,0,{}, {ActionType::show_desktop,{},0}});
+        assert(ready(p,c)); p.configure(c);
+        observe(240000); assert(!tap(kCGEventOtherMouseDown,240000));
+        if (directional) {
+            observe_motion(240001); release(tap(kCGEventOtherMouseDragged,240001,5,0,0,8));
+        }
+        observe_motion(240002);
+        observe(240003,5,false); assert(!tap(kCGEventOtherMouseUp,240003));
+        assert(effects.empty() && p.idle() && !p.diagnostic().empty());
+        time_now += 1; assert(p.tick(time_now) && effects.empty());
+    }
+}
+void ambiguous_owned_release_fails_without_stuck_output() {
+    for (bool fallback : {false,true}) {
+        auto p = input(); auto c = drag_config();
+        if (fallback) c.bindings = {{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
+        assert(ready(p,c)); p.configure(c);
+        observe(250000);
+        auto down = tap(kCGEventOtherMouseDown,250000);
+        if (fallback) { assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber) == 2); release(down); }
+        else assert(!down);
+        observe(250001,5,false); observe(250001,5,false,1);
+        auto up = tap(kCGEventOtherMouseUp,250001);
+        assert(up && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber) == 5); release(up);
+        assert(!p.tick(time_now) && !p.error().empty() && effects.empty());
+        // The actual Session invokes stop after tick failure, balancing only
+        // fallback output that this helper previously delivered.
+        p.stop(); assert(p.idle() && released_buttons.size() == (fallback ? 1u : 0u));
+        if (fallback) assert(released_buttons[0] == 2);
+        c = drag_config(); assert(ready(p,c)); p.configure(c); effects.clear();
+        observe(250002); assert(!tap(kCGEventOtherMouseDown,250002));
+        observe(250003,5,false); assert(!tap(kCGEventOtherMouseUp,250003));
+        assert(p.idle() && effects.size() == 1 && effects[0].action.type == ActionType::back);
+    }
+}
+void target_conflict_cancels_released_multiclick() {
+    auto p = input(); auto c = drag_config();
+    c.bindings.push_back({Button::middle,Trigger::click,2,0,{}, {ActionType::show_desktop,{},0}});
+    assert(ready(p,c)); p.configure(c);
+    observe(255000); assert(!tap(kCGEventOtherMouseDown,255000));
+    observe(255001,5,false); assert(!tap(kCGEventOtherMouseUp,255001));
+    assert(effects.empty() && !p.idle()); // Released, but single-click is still pending.
+    observe(255002); observe(255002,5,true,1);
+    auto ambiguous = tap(kCGEventOtherMouseDown,255002);
+    assert(ambiguous && CGEventGetIntegerValueField(ambiguous,kCGMouseEventButtonNumber) == 5);
+    release(ambiguous);
+    time_now += 1; assert(p.tick(time_now));
+    assert(p.idle() && effects.empty() && !p.diagnostic().empty() && released_buttons.empty());
+}
+void motion_cancellation_preserves_delivered_fallback_hold() {
+    auto p = input(); auto c = drag_config();
+    c.buttons[3] = ButtonMode::remap;
+    c.bindings.push_back({Button::rear_side,Trigger::click,1,command,{}, {ActionType::back,{},0}});
+    assert(ready(p,c)); p.configure(c);
+    observe(260000,6); auto down = tap(kCGEventOtherMouseDown,260000,6);
+    assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber) == 3); release(down);
+    observe(260001); assert(!tap(kCGEventOtherMouseDown,260001));
+    observe_motion(260002); time_now += .3; assert(p.tick(time_now));
+    assert(effects.empty() && released_buttons.empty());
+    observe(260003,5,false); assert(!tap(kCGEventOtherMouseUp,260003));
+    assert(!p.idle());
+    observe(260004,6,false); auto up = tap(kCGEventOtherMouseUp,260004,6);
+    assert(up && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber) == 3); release(up);
+    assert(p.idle() && effects.empty() && released_buttons.empty());
+}
+void motion_lifecycle_and_authoritative_sender() {
+    auto p = input(); auto c = drag_config(); c.bindings.erase(c.bindings.begin() + 1);
+    assert(ready(p,c)); p.configure(c);
+    observe_motion(190000); p.configure(c);
+    observe(190001); assert(!tap(kCGEventOtherMouseDown,190001));
+    release(tap(kCGEventMouseMoved,190000,0,0,0,100)); assert(effects.empty());
+    observe_motion(190002);
+    removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device(1));
+    release(tap(kCGEventMouseMoved,190002,0,0,0,100)); assert(effects.empty());
+    observe(190003,5,false); assert(!tap(kCGEventOtherMouseUp,190003));
+    assert(p.idle() && effects.empty() && !p.diagnostic().empty());
+    p.configure(c);
+    observe(190004); assert(!tap(kCGEventOtherMouseDown,190004));
+    observe_motion(190005,1);
+    release(tap(kCGEventMouseMoved,190005,0,0,target,0,-8));
+    assert(effects.size() == 1 && effects[0].phase == Phase::begin && effects[0].y == -8);
+    observe_motion(190006); p.stop(); assert(p.idle());
+    assert(ready(p,c)); p.configure(c); effects.clear();
+    observe(190007); assert(!tap(kCGEventOtherMouseDown,190007));
+    release(tap(kCGEventMouseMoved,190006,0,0,0,100)); assert(effects.empty());
+    p.stop();
 }
 void native_collision_and_fallback() {
     auto p = input(); auto c = drag_config(); assert(ready(p,c)); p.configure(c);
@@ -476,10 +722,10 @@ void modifiers_wheel_failure_and_restart() {
     release(send(p,kCGEventFlagsChanged,0,0,0,0,kCGEventFlagMaskCommand));
     assert(modifier_changes.back() == command);
     auto wheel = event(kCGEventScrollWheel);
-    assert(!p.process(wheel,target,time_now)); assert(wheel_calls == 1); CFRelease(wheel);
+    assert(!dispatch(wheel,target)); assert(wheel_calls == 1); CFRelease(wheel);
     wheel = event(kCGEventScrollWheel);
     CGEventSetIntegerValueField(wheel,kCGScrollWheelEventIsContinuous,1);
-    assert(p.process(wheel,target,time_now) == wheel); CFRelease(wheel); assert(wheel_calls == 1);
+    assert(dispatch(wheel,target) == wheel); CFRelease(wheel); assert(wheel_calls == 1);
     effect_ok = false;
     time_now += .3; assert(!p.tick(time_now));
     assert(!p.error().empty() && !p.ready(c));
@@ -498,7 +744,13 @@ int main() { @autoreleasepool {
     callback_lifecycle_clears_records(); callback_native_target_state();
     aliased_hid_objects_share_device_identity(); hid_device_selection_and_cleanup();
     readiness_and_configuration(); registry_changes_invalidate_readiness();
-    ordered_gesture_and_source_units(); native_collision_and_fallback(); fallback_cleanup_preserves_native_holds();
+    ordered_gesture_and_source_units(); anonymous_motion_requires_exact_source(); motion_lifecycle_and_authoritative_sender();
+    input_family_observations_are_independent(); known_motion_gaps_cancel_without_click_or_hold();
+    active_drag_gap_cancels_once_instead_of_ending(); target_conflict_cancels_but_foreign_unknown_does_not();
+    delayed_click_gap_and_directional_release_are_cancelled(); ambiguous_owned_release_fails_without_stuck_output();
+    target_conflict_cancels_released_multiclick();
+    motion_cancellation_preserves_delivered_fallback_hold();
+    native_collision_and_fallback(); fallback_cleanup_preserves_native_holds();
     directional_drag_keeps_source_and_release_boundaries(); modifiers_wheel_failure_and_restart();
     assert(manager_opens == manager_closes && !manager_scheduled);
     for (auto device : hid_devices) if (device) CFRelease(device);

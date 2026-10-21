@@ -351,4 +351,21 @@ EngineResult ButtonEngine::cancel(double now) {
     return result;
 }
 
+EngineResult ButtonEngine::cancel_recognition(double now) {
+    if (!std::isfinite(now) || now < now_) throw std::invalid_argument("button clock must be finite and monotonic");
+    now_ = now; // Do not advance timers while cancelling unverified input.
+    EngineResult result;
+    for (size_t i = 0; i < states_.size(); ++i) {
+        auto &state = states_[i];
+        if (state.native) continue;
+        if (state.drag != missing) cancel_drag(i, result);
+        const auto bit = uint8_t(1u << i);
+        ignored_ |= physical_ & bit;
+        physical_ &= uint8_t(~bit);
+        state = {};
+    }
+    result.pointer.buttons = output_;
+    return result;
+}
+
 } // namespace mc203se::input

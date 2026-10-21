@@ -19,13 +19,12 @@ On Apple silicon, macOS 26.6.2, `make -j4 check` passed on 2026-10-21:
   nine drag cancellations and 207 invalid combinations. The shipped gesture
   example emits exactly one `middle_click` on short release. These are automated
   recognition/configuration checks, not 387 desktop or hardware tests.
-- Ordered pointer recognition using actual CG event construction with inert
-  tap/registry substitutes: exact sender matching, readiness after observed
-  input, marker ownership, native/fallback collisions, drag types and release.
-  Captured CG/HID callbacks also cover anonymous kernel button attribution,
-  foreign sources, synthetic events, conflicting identities, exact timestamps,
-  same-device aliases, consumed records and lifecycle cleanup. The earlier
-  source fails these new tests because it never registers the HID observer.
+- Ordered pointer recognition through captured production CG/HID callbacks,
+  with real CG events and inert tap/device substitutes: exact source matching,
+  marker ownership, native/fallback collisions, drag types and release.
+  Anonymous kernel button and motion attribution cover foreign/synthetic input,
+  observed conflicts, exact timestamps, aliases, consumed records and lifecycle
+  cleanup. Tests cannot call a separate pretrusted-sender recognition entry.
 - MMF 2.2.5 source-reference scroll traces at 60/120 Hz: integer buffer,
   acceleration, 90 ms linear phase, Euler friction, Command/Shift transitions,
   cancellation and application settings. Values between the upstream slider
@@ -298,18 +297,51 @@ CG event. They establish that the installed sender gate could not admit those
 events, while each recognized release produced a synthesized middle click. The
 recognizer therefore treated an incomplete input stream as a stationary click.
 
-A draft exact-timestamp motion matcher passes focused source and callback tests;
-it is not installed. Its required OS timestamp/order/coalescing assumptions have
-not been established. A later shadow-probe window contained no movement and is
-not acceptance evidence. Both probes stopped. The source contract is now under
-[design review](design.md#input-provenance-review--not-yet-implemented), covering
-all event families and interaction cancellation rather than another isolated
-event fix. Passing inert gesture tests does not override the failed application
-result.
+The [input provenance and cancellation change](design.md#input-provenance-and-interaction-cancellation)
+replaces the separate source matcher with one exact-key cache and removes the
+public pretrusted-sender processing entry. Readiness now means permission, a live
+tap and one selected virtual service; it does not wait for manual movement or
+certify every event family. Status separately reports five family observations
+and a diagnostic. Actual session IPC tests verify that active configuration can
+coexist with unobserved movement/wheel or a dragged-input fault.
+
+Callback regressions cover anonymous motion, authoritative direct identity,
+wheel isolation from X/Y evidence, and a bounded ledger of already-observed
+target movement. An unconfirmed target movement cancels pending click/hold,
+delayed multi-click and directional release actions; a started continuous output
+receives one cancellation instead of an end. Target-involved button conflicts
+cancel recognition even between clicks, while unknown/foreign-only events do
+not. A new callback test first reproduced the released-but-pending multi-click
+leak before its fix. Ambiguous owned releases fail enhancements and orderly
+shutdown balances only the helper's fallback holds. Other callback tests confirm
+that cancellation preserves delivered native/fallback holds and their releases.
+
+This source is not installed. Its required OS timestamp/order/coalescing
+assumptions remain unverified: tests establish behavior for supplied evidence,
+not complete real-world delivery. Coalescing can cause conservative cancellation;
+late evidence cannot undo an action already sent. A shadow-probe window without
+movement is not acceptance evidence. The separate bounded, read-only
+`hid-stream-probe` observed service callbacks but no target relative movement
+positive control; a device-scoped accelerated stream is still unqualified.
+Both diagnostic tools compile; neither is installed or running. Passing inert
+gesture tests does not override the failed application result.
+
+After the final multi-click correction, `make -j4 check` passed, including callback
+and real session IPC regressions, all packaging/CLI tests and Clang analysis.
+Both diagnostic targets also built, and strict app signature verification passed.
+Checked provenance build SHA-256:
+
+```text
+receiver  7c35aa41a32dda8e209d57a9bf9d7c00d9cc030b1802bc573bcf05f184c7047d
+session   514560dc64ea6f0c1ea5c6ee18c02e17285d3183981c876c455e0720045ad0b0
+```
 
 The known default configuration was restored and confirmed active at revision
 `6de582b3652368ab2e3868c542c19c1d231078bac3b4ab3d73046190bb21269a`,
-with no pending revision or service error. Installed executables are unchanged.
+with no pending revision or service error. The mouse was subsequently removed;
+latest status was waiting for the receiver, and the user confirmed it is not
+available for testing. Installed executables are unchanged. No installation or
+additional physical acceptance was attempted for the provenance change.
 
 ## Earlier installed-build acceptance
 
@@ -372,7 +404,7 @@ its own input transformations; it does not claim native MMF device integration.
 | --- | --- |
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
 | Remapped short middle click | Both middle_click and original_click on middle accepted; their equivalent output and all original-button selections are automated-tested; no further duplicate physical click test |
-| Continuous middle drag | Failed physical acceptance; anonymous motion bypasses recognition and release falls back to a click. Attribution/continuity redesign pending; draft matcher not installed or physically accepted |
+| Continuous middle drag | Failed on the installed build. Attribution and known-gap cancellation are implemented and callback-tested; timestamp/order/coalescing assumptions and usable continuous gestures still need physical acceptance; new source is not installed |
 | Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; new source is not installed or physically accepted |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |

@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MIT
+#include "../src/pointer_source.hpp"
+
+#include <cassert>
+#include <cstdio>
+#include <limits>
+
+using mc203se::input::PointerSource;
+using Key = PointerSource::Key;
+using Axis = PointerSource::Axis;
+using State = PointerSource::State;
+
+namespace {
+constexpr uint64_t target = 101, foreign = 202, another = 303;
+void expect_match(PointerSource::Match match, State state, uint64_t source = 0,
+                  bool target_seen = false) {
+    assert(match.state == state && match.source == source && match.target_seen == target_seen);
+}
+void expect(PointerSource &sources, Key key, State state, uint64_t source = 0,
+            bool target_seen = false) {
+    expect_match(sources.take(key), state, source, target_seen);
+}
+
+void exact_keys_and_types() {
+    PointerSource sources;
+    expect(sources, Key::motion(1), State::missing);
+    // One timestamp does not conflate button, movement, direction or wheel axis.
+    const std::array keys = {Key::button(100, 5, true), Key::button(100, 5, false),
+        Key::button(100, 6, true), Key::motion(100), Key::wheel(100, Axis::vertical),
+        Key::wheel(100, Axis::horizontal)};
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        sources.observe(keys[i], i % 2 ? foreign : target, target);
+    expect(sources, Key::motion(99), State::missing);
+    expect(sources, Key::motion(101), State::missing);
+    expect(sources, Key::button(100, 4, true), State::missing);
+    expect(sources, Key::button(100, 6, false), State::missing);
+    for (std::size_t i = keys.size(); i-- > 0;)
+        expect(sources, keys[i], State::unique, i % 2 ? foreign : target, i % 2 == 0);
+    for (std::size_t i = 0; i < keys.size(); ++i)
+        expect(sources, keys[i], State::consumed, i % 2 ? foreign : target, i % 2 == 0);
+    constexpr uint64_t last = std::numeric_limits<uint64_t>::max();
+    sources.observe(Key::motion(last), foreign, target);
+    expect(sources, Key::motion(last - 1), State::missing);
+    expect(sources, Key::motion(last), State::unique, foreign);
+}
+
+void duplicates_conflicts_and_late_aliases() {
+    PointerSource sources;
+    const auto motion = Key::motion(200);
+    for (unsigned i = 0; i < 100; ++i)
+        expect_match(sources.observe(motion, target, target), State::unique, target, true);
+    expect(sources, motion, State::unique, target, true);
+    for (unsigned i = 0; i < 100; ++i)
+        expect_match(sources.observe(motion, target, target), State::consumed, target, true);
+    expect(sources, motion, State::consumed, target, true);
+    // A post-consumption conflict updates evidence but never reauthorizes input.
+    expect_match(sources.observe(motion, foreign, target), State::consumed, 0, true);
+    expect(sources, motion, State::consumed, 0, true);
+    sources.observe(motion, target, target);
+    expect(sources, motion, State::consumed, 0, true);
+
+    for (bool target_first : {false, true}) {
+        const auto key = Key::button(target_first ? 301 : 300, 5, true);
+        sources.observe(key, target_first ? target : foreign, target);
+        sources.observe(key, target_first ? foreign : target, target);
+        sources.observe(key, target, target);
+        sources.observe(key, foreign, target);
+        expect(sources, key, State::ambiguous, 0, true);
+        sources.observe(key, target, target);
+        expect(sources, key, State::consumed, 0, true);
+    }
+    // Unknown foreign-device conflicts carry no positive target evidence.
+    const auto wheel = Key::wheel(400, Axis::horizontal);
+    sources.observe(wheel, foreign, target);
+    expect_match(sources.observe(wheel, another, target), State::ambiguous);
+    expect(sources, wheel, State::ambiguous);
+    expect(sources, wheel, State::consumed);
+    expect_match(sources.observe(wheel, target, target), State::consumed, 0, true);
+    expect(sources, wheel, State::consumed, 0, true);
+
+    // Even initially unique foreign evidence may gain a target conflict later.
+    const auto late_target = Key::button(401, 5, false);
+    sources.observe(late_target, foreign, target);
+    expect(sources, late_target, State::unique, foreign);
+    expect_match(sources.observe(late_target, target, target), State::consumed, 0, true);
+    expect(sources, late_target, State::consumed, 0, true);
+}
+
+void invalid_input() {
+    PointerSource sources;
+    expect_match(sources.observe(Key::motion(0), target, target), State::missing);
+    expect_match(sources.observe(Key::motion(500), 0, target), State::missing);
+    expect_match(sources.observe(Key::motion(500), target, 0), State::missing);
+    expect_match(sources.observe(Key::button(500, 8, true), target, target), State::missing);
+    expect_match(sources.observe(Key::wheel(500, static_cast<Axis>(2)), target, target), State::missing);
+    expect(sources, Key::motion(0), State::missing);
+    expect(sources, Key::motion(500), State::missing);
+    expect(sources, Key::button(500, 8, true), State::missing);
+    expect(sources, Key::wheel(500, static_cast<Axis>(2)), State::missing);
+    sources.observe(Key::motion(500), target, target);
+    sources.observe(Key::motion(500), 0, target);
+    expect(sources, Key::motion(500), State::unique, target, true);
+}
+
+void capacity_and_lifecycle() {
+    PointerSource sources;
+    for (uint64_t stamp = 1; stamp <= 64; ++stamp)
+        sources.observe(Key::motion(stamp), target, target);
+    sources.observe(Key::motion(1), target, target); // Does not refresh FIFO age.
+    sources.observe(Key::motion(2), foreign, target);
+    expect(sources, Key::motion(3), State::unique, target, true);
+    // Duplicates, conflicts and invalid input do not consume another slot.
+    sources.observe(Key::motion(0), target, target);
+    expect(sources, Key::motion(1), State::unique, target, true);
+    sources.observe(Key::wheel(65, Axis::vertical), foreign, target);
+    expect(sources, Key::motion(1), State::missing);
+    expect(sources, Key::motion(2), State::ambiguous, 0, true);
+    sources.observe(Key::motion(3), target, target);
+    expect(sources, Key::motion(3), State::consumed, target, true);
+    sources.observe(Key::button(66, 0, true), foreign, target);
+    expect(sources, Key::motion(2), State::missing); // Whole conflict evicted.
+    for (uint64_t stamp = 4; stamp <= 64; ++stamp)
+        expect(sources, Key::motion(stamp), State::unique, target, true);
+    expect(sources, Key::wheel(65, Axis::vertical), State::unique, foreign);
+    expect(sources, Key::button(66, 0, true), State::unique, foreign);
+
+    sources.clear();
+    expect(sources, Key::motion(3), State::missing);
+    expect(sources, Key::wheel(65, Axis::vertical), State::missing);
+    sources.observe(Key::motion(600), target, target); // Pending.
+    sources.observe(Key::motion(601), foreign, target);
+    sources.observe(Key::motion(601), target, target); // Ambiguous.
+    sources.observe(Key::motion(602), target, target);
+    expect(sources, Key::motion(602), State::unique, target, true); // Consumed.
+    sources.clear();
+    for (uint64_t stamp : {600, 601, 602}) expect(sources, Key::motion(stamp), State::missing);
+    // A new lifecycle may change the designated target and reuse old keys.
+    for (uint64_t stamp = 1; stamp <= 64; ++stamp)
+        sources.observe(Key::motion(stamp), foreign, foreign);
+    for (uint64_t stamp = 1; stamp <= 64; ++stamp)
+        expect(sources, Key::motion(stamp), State::unique, foreign, true);
+}
+}
+
+int main() {
+    exact_keys_and_types();
+    duplicates_conflicts_and_late_aliases();
+    invalid_input();
+    capacity_and_lifecycle();
+    std::puts("pointer source tests passed");
+}

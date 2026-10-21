@@ -174,8 +174,17 @@ class Session {
         }
     }
     NSDictionary *status_value() const {
+        NSMutableDictionary *input = [NSMutableDictionary dictionary];
+        constexpr const char *families[] = {"buttons", "movement", "dragged", "vertical_wheel", "horizontal_wheel"};
+        constexpr const char *states[] = {"unobserved", "observed", "fault"};
+        const auto observations = pointer_.observations();
+        static_assert(std::size(families) == unsigned(PointerInput::Family::count));
+        for (unsigned i = 0; i < observations.size(); ++i)
+            input[@(families[i])] = @(states[unsigned(observations[i])]);
         return @{@"ok": @YES, @"agent_running": @YES, @"accessibility": @(accessibility_allowed()),
             @"receiver_connected": @(receiver_.connected()), @"receiver": receiver_status_,
+            @"input_observations": input,
+            @"input_diagnostic": @(pointer_.diagnostic().c_str()),
             @"active_revision": @(active_revision_.c_str()),
             @"pending_revision": @(pending_ ? pending_->revision.c_str() : ""), @"error": @(error_.c_str())};
     }

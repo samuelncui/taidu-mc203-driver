@@ -183,8 +183,20 @@ The receiver sends native button mappings and private remap-source markers
 wheel transformations; local IPC carries control and status only. Gesture
 thresholds use macOS pointer deltas after system processing. Anonymous kernel
 button events require an exact HID timestamp/button/transition match to this
-virtual device's registry ID. Other devices, ambiguous matches and unmatched
-events pass through the tap; no nearest-time matching is used.
+virtual device's registry ID. Movement and dragged events use a separate exact
+relative-X/Y timestamp key. Other devices, ambiguous matches and unmatched
+events pass through the tap; no nearest-time matching is used. Anonymous wheel
+events are not inferred from X/Y records.
+
+`status --json` reports `input_observations` separately for buttons, movement,
+dragged events and both wheel axes. `unobserved` means no attributed input has
+been seen since configuration; `observed` is evidence, not a delivery guarantee.
+`fault` and `input_diagnostic` identify a detected input problem. Known target
+motion gaps cancel synthetic recognition instead of becoming a click/hold, while
+already-delivered native fallback holds keep their release path. This protects
+observed gaps only: callback reordering and coalescing still require OS validation
+and may conservatively cancel a gesture. The new path is not physically accepted
+yet; see [validation](docs/validation.md).
 
 Signed 16-bit receiver motion is split into balanced signed 8-bit reports without
 discarding displacement. Splitting can change acceleration and timing; there is
@@ -193,7 +205,7 @@ daemon enqueue confirmation is not application delivery or an end-to-end latency
 bound. Native mappings retain HID holds. Helper loss preserves their releases
 and suppresses already-consumed sources until release; withheld clicks cannot
 always be reconstructed. The tap needs Accessibility permission, one matching
-observed virtual service and private source APIs. Tap/source failure stops new
+virtual service and private source APIs. Tap/source failure stops new
 enhancements; it cannot guarantee lossless recovery of a click already in flight.
 
 This project has no released configuration or internal-protocol compatibility

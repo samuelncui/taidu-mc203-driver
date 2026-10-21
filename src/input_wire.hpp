@@ -13,7 +13,8 @@ enum MessageType : uint32_t {
     client_apply = 8, client_status = 9, client_result = 10,
     client_capabilities = 11, client_permissions = 12
 };
-// Readiness requires a live ordered tap and a unique observed virtual target.
+// Readiness requires a live tap and unique virtual target. Per-family input
+// observations are reported separately; one event cannot certify other paths.
 struct ContextWire { uint32_t ready = 0; uint32_t version = 2; };
 inline uint8_t remap_sources(const Config &config) {
     uint8_t sources = 0;
