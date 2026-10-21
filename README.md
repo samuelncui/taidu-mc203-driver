@@ -8,13 +8,13 @@ It forwards mouse input through the official signed Karabiner VirtualHIDDevice
 driver. This is an independent, experimental project, unaffiliated with TAIDU,
 Karabiner or Mac Mouse Fix.
 
-The v0.2 implementation targets the input features of **Mac Mouse Fix 2.2.5**, plus
-explicit native passthrough and native button interchange. The existing USB
+This unreleased implementation targets the input features of **Mac Mouse Fix
+2.2.5**, plus explicit native passthrough and native button interchange. The existing USB
 capture/forwarding core has user-confirmed left/right clicks and observed balanced
 HID transitions for all five buttons. The new configuration and recognition
-engines have automated tests; **desktop actions, gesture behavior and enhanced
-scrolling still need real macOS/application acceptance**. Build success and an
-“available” capability are not proof of that acceptance. See
+engines have automated tests; **the current pointer-tap gesture and scrolling
+paths still need physical acceptance**, along with unaccepted desktop actions.
+Build success and an “available” capability are not proof of that acceptance. See
 [validation](docs/validation.md) and the [input feature reference](docs/input-configuration.md).
 
 ## Supported input
@@ -38,8 +38,8 @@ keyboard modifiers and ordered held-button modifiers; Mission Control,
 Application Windows, Show Desktop, Launchpad, Look Up, navigation, zoom, Space
 switching, generated mouse clicks, keyboard shortcuts and eight Apple media/system
 keys; continuous Mission Control & Spaces drag; smooth/reversed scrolling,
-seven speed positions, Shift horizontal scrolling, Command pinch zoom, and
-per-application scroll overrides selected under the pointer. These are the
+a direct `pixels_per_step` setting (20–80), Shift horizontal scrolling, Command
+pinch zoom, and per-application scroll overrides selected under the pointer. These are the
 implemented families awaiting the acceptance described above; 3.x-only features
 are outside the target.
 
@@ -103,8 +103,12 @@ already-initialized receiver is not automatically recovered. See
 ## Configure
 
 The [default configuration](config/default.yaml) keeps middle native, maps the
-front side button to Forward and rear side button to Back, and disables smooth
-scrolling. Shift horizontal scrolling and Command zoom are enabled by default.
+front side button to Forward and rear side button to Back. MMF 2.2.5 defaults
+enable smooth scrolling, reverse the macOS wheel direction, and use
+`pixels_per_step: 40`; Shift horizontal scrolling and Command zoom are enabled.
+Adobe Photoshop/Photoshop Elements/Reader disable all three scroll features;
+Preview disables smoothing only. A supplied `applications` list replaces these
+defaults; `applications: []` removes them.
 The CLI validates and applies a file without restarting USB acquisition:
 
 ```sh
@@ -141,9 +145,9 @@ side-button output is button 4/5; its application behavior may differ from the
 Back/Forward actions. Native modes cannot also have consuming bindings or serve
 as held-button modifiers.
 
-`mode: remap` recognizes actions. `middle_click` and `original_click` generate a
-click after recognition and do not preserve a physical hold. A button used only
-as a mouse modifier has no standalone action unless one is explicitly mapped,
+`mode: remap` recognizes actions from ordered macOS pointer events.
+`middle_click` and `original_click` generate a click after recognition and do not
+preserve a physical hold. A button used only as a mouse modifier has no standalone action unless one is explicitly mapped,
 as in MMF 2.2.5. Supplying `bindings` replaces all built-in bindings; omitting it
 retains defaults except where an explicit native mode removes them. Examples:
 [native middle and app overrides](config/examples/native-middle.yaml),
@@ -158,14 +162,25 @@ Avoid having another mouse utility transform the same virtual mouse output.
 
 ## Limits, diagnostics and removal
 
-The receiver's signed 16-bit X/Y motion is recognized before conversion to
-Karabiner's signed 8-bit axes. Large values are split into balanced reports
-without discarding displacement. Splitting can change acceleration and timing;
-there is no claim of identical feel or zero latency. Queues and timeouts are
-bounded, but daemon enqueue confirmation is not application delivery or an
-end-to-end latency bound. Disconnect/permission loss cancels enhancements and
-retains native input where possible; already-withheld clicks cannot always be
-reconstructed.
+The receiver sends native button mappings and private remap-source markers
+(HID buttons 6/7/8) through virtual HID with motion and wheel input. An exact-sender
+`CGHID` event tap in the user session handles button/gesture recognition and
+wheel transformations; local IPC carries control and status only. Gesture
+thresholds use macOS pointer deltas after system processing. Other pointer
+senders pass through the tap.
+
+Signed 16-bit receiver motion is split into balanced signed 8-bit reports without
+discarding displacement. Splitting can change acceleration and timing; there is
+no claim of identical feel or zero latency. Queues and timeouts are bounded, but
+daemon enqueue confirmation is not application delivery or an end-to-end latency
+bound. Native mappings retain HID holds. Helper loss preserves their releases
+and suppresses already-consumed sources until release; withheld clicks cannot
+always be reconstructed. The tap needs Accessibility permission, one matching
+observed virtual service and private source APIs. Tap/source failure stops new
+enhancements; it cannot guarantee lossless recovery of a click already in flight.
+
+This project has no released configuration or internal-protocol compatibility
+contract. Rebuild and install the receiver and session app together.
 
 Diagnostics use lifecycle status and aggregate counters in macOS unified logging.
 There is no network telemetry or raw-key logging. Do not attach personal input

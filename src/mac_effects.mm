@@ -6,9 +6,12 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import <CoreVideo/CoreVideo.h>
 #include <dlfcn.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <mutex>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -146,7 +149,6 @@ int consumer_key(ActionType type) {
 }
 }
 bool accessibility_allowed() { return AXIsProcessTrusted() && CGPreflightPostEventAccess(); }
-uint32_t current_modifiers() { return normalized(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)); }
 std::string application_under_pointer() {
     if (!AXIsProcessTrusted()) return {};
     AXUIElementRef system = AXUIElementCreateSystemWide(), element = nullptr;
@@ -164,6 +166,10 @@ std::string application_under_pointer() {
     return bundle ? bundle.UTF8String : "";
 }
 
+// MMF 2.2.5 uses CVDisplayLink's measured frame period. Keep this API while
+// matching its trajectory; session polling is not a display-frame clock.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 struct MacEffects::Impl {
     using GetHotkey = CGError (*)(int, UniChar *, UniChar *, uint32_t *);
     using SetHotkey = CGError (*)(int, UniChar, CGKeyCode, uint32_t);
@@ -180,15 +186,125 @@ struct MacEffects::Impl {
     struct Restore { int id; UniChar character, code; uint32_t modifiers; bool enabled; double at; };
     std::vector<Restore> restores;
     ScrollEngine scrolling;
+    CGEventSourceRef scroll_source = nullptr;
+    CVDisplayLinkRef display_link = nullptr;
+    bool observing_displays = false;
+    std::atomic<bool> displays_changed = false;
+    // The display callback and input loop serialize only scrolling state.
+    // Native pointer forwarding and button recognition do not take this lock.
+    mutable std::mutex scroll_mutex;
+    uint32_t scroll_modifiers = 0; // Last delivered wheel/flagsChanged event, in tap order.
+    std::string scroll_error;
+    bool display_failed = false;
+    CGDirectDisplayID scroll_display = kCGNullDirectDisplay;
     bool application_overrides = false;
     std::string error;
-    bool dragging = false;
+    bool dragging = false, drag_started = false;
     bool repeat_dock_end = false;
     Phase dock_end_phase = Phase::end;
     double dock_repeat_at = 0;
     int drag_axis = 0;
     double drag_origin = 0, drag_last = 0, drag_scale = 0;
     explicit Impl(const Config &config) : scrolling(config), application_overrides(!config.applications.empty()) {}
+    ~Impl() {
+        if (observing_displays) CGDisplayRemoveReconfigurationCallback(display_reconfigured, this);
+        if (display_link) { CVDisplayLinkStop(display_link); CVDisplayLinkRelease(display_link); }
+        if (scroll_source) CFRelease(scroll_source);
+    }
+    static void display_reconfigured(CGDirectDisplayID, CGDisplayChangeSummaryFlags flags, void *context) {
+        if (flags & (kCGDisplayAddFlag | kCGDisplayRemoveFlag))
+            static_cast<Impl *>(context)->displays_changed.store(true);
+    }
+    static CVReturn display_frame(CVDisplayLinkRef link, const CVTimeStamp *,
+            const CVTimeStamp *, CVOptionFlags, CVOptionFlags *, void *context) {
+        @autoreleasepool {
+            auto &s = *static_cast<Impl *>(context);
+            std::lock_guard lock(s.scroll_mutex);
+            if (!s.scrolling.animating() || s.display_failed || s.displays_changed.load()) return kCVReturnSuccess;
+            double period = CVDisplayLinkGetActualOutputVideoRefreshPeriod(link);
+            if (!std::isfinite(period) || period <= 0) {
+                const CVTime nominal = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link);
+                period = !(nominal.flags & kCVTimeIsIndefinite) && nominal.timeScale > 0 ?
+                    double(nominal.timeValue) / nominal.timeScale : 0;
+            }
+            try {
+                if (!std::isfinite(period) || period <= 0) {
+                    s.scroll_fail("Display refresh period is unavailable");
+                } else if (!accessibility_allowed()) {
+                    s.scroll_fail("Accessibility/event-posting permission is unavailable");
+                } else {
+                    s.send_scroll(s.scrolling.tick(NSProcessInfo.processInfo.systemUptime,
+                                                   s.scroll_modifiers, period));
+                }
+            } catch (const std::exception &e) { s.scroll_fail(e.what()); }
+            // The session loop stops the display link outside this mutex.
+            // Never coalesce callbacks through a signalled run-loop source:
+            // each display callback must advance exactly one MMF frame.
+            s.display_failed = !s.scroll_error.empty();
+        }
+        return kCVReturnSuccess;
+    }
+    bool initialize_display() {
+        if (display_link) return true;
+        if (!observing_displays) {
+            if (CGDisplayRegisterReconfigurationCallback(display_reconfigured, this) != kCGErrorSuccess)
+                return fail("Cannot observe display changes for smooth scrolling");
+            observing_displays = true;
+        }
+        const auto created = CVDisplayLinkCreateWithActiveCGDisplays(&display_link);
+        if (created != kCVReturnSuccess || !display_link ||
+            CVDisplayLinkSetOutputCallback(display_link, display_frame, this) != kCVReturnSuccess) {
+            if (display_link) CVDisplayLinkRelease(display_link);
+            display_link = nullptr;
+            return fail("Cannot initialize display-synchronized scrolling");
+        }
+        return true;
+    }
+    bool refresh_displays() {
+        if (!displays_changed.exchange(false)) return true;
+        // Topology changes invalidate the link's original active-display set.
+        // Cancel motion (including any open pinch), then recreate on the owner
+        // loop. Stop may wait for display_frame, so hold no scroll state lock.
+        if (display_link) { CVDisplayLinkStop(display_link); CVDisplayLinkRelease(display_link); display_link = nullptr; }
+        scroll_display = kCGNullDirectDisplay;
+        {
+            std::lock_guard lock(scroll_mutex);
+            const auto events = scrolling.cancel();
+            scroll_modifiers = 0;
+            display_failed = false;
+            scroll_error.clear();
+            if (accessibility_allowed() && !send_scroll(events)) return fail(scroll_error);
+        }
+        return initialize_display();
+    }
+    bool animate(const CGPoint *point = nullptr) {
+        bool active;
+        {
+            std::lock_guard lock(scroll_mutex);
+            active = scrolling.animating() && !display_failed;
+        }
+        // CVDisplayLinkStop can wait for its callback: never hold scroll_mutex.
+        if (!active) {
+            if (display_link && CVDisplayLinkIsRunning(display_link)) CVDisplayLinkStop(display_link);
+            return true;
+        }
+        if (!initialize_display()) return false;
+        if (point) {
+            CGDirectDisplayID displays[2]; uint32_t count = 0;
+            if (CGGetDisplaysWithPoint(*point, 2, displays, &count) != kCGErrorSuccess || !count)
+                return fail("Cannot identify the display under the pointer");
+            const auto selected = CGDisplayPrimaryDisplay(displays[0]);
+            if (selected != scroll_display) {
+                if (CVDisplayLinkSetCurrentCGDisplay(display_link, selected) != kCVReturnSuccess)
+                    return fail("Cannot select the pointer display for smooth scrolling");
+                scroll_display = selected;
+            }
+        }
+        if (!CVDisplayLinkIsRunning(display_link) && CVDisplayLinkStart(display_link) != kCVReturnSuccess)
+            return fail("Cannot start display-synchronized scrolling");
+        return true;
+    }
+    bool scroll_fail(std::string message) { scroll_error = std::move(message); return false; }
     bool fail(std::string message) { error = std::move(message); return false; }
     bool permitted() {
         if (!accessibility_allowed()) return fail("Accessibility/event-posting permission is unavailable for this user-session executable");
@@ -223,9 +339,9 @@ struct MacEffects::Impl {
         if (!post_key(id + 400, 0xa00000)) return fail("Cannot allocate keyboard events");
         return true;
     }
-    bool gesture(int subtype, Phase phase, int value_field = 0, double value = 0) {
+    bool gesture(int subtype, Phase phase, int value_field = 0, double value = 0, bool scrolling_event = false) {
         CGEventRef event = CGEventCreate(nullptr);
-        if (!event) return fail("Cannot allocate gesture event");
+        if (!event) return scrolling_event ? scroll_fail("Cannot allocate gesture event") : fail("Cannot allocate gesture event");
         set_i(event, 55, 29); set_i(event, 110, subtype);
         set_i(event, 132, phase_value(phase));
         if (value_field == 115) set_i(event, value_field, int64_t(value));
@@ -266,38 +382,52 @@ struct MacEffects::Impl {
         if (phase == Phase::begin || phase == Phase::change) drag_last = delta;
         return true;
     }
-    bool send_scroll(const std::vector<ScrollOutput> &events) {
+    bool send_scroll(const std::vector<ScrollOutput> &events, CGEventRef original = nullptr) {
         for (const auto &value : events) {
             if (value.kind == ScrollKind::pinch) {
-                if (!gesture(8, value.phase, 113, value.vertical)) return false;
+                if (!gesture(8, value.phase, 113, value.vertical, true)) return false;
                 continue;
             }
-            CGEventRef event = CGEventCreateScrollWheelEvent(nullptr,
-                value.smooth ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine,
-                2, int(std::round(value.vertical)), int(std::round(value.horizontal)));
-            if (!event) return fail("Cannot allocate wheel event");
-            CGEventSetLocation(event, pointer_location());
-            // Removing conversion modifiers prevents recipients from applying
-            // Shift/Command a second time to the transformed event.
-            CGEventSetFlags(event, CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) &
-                            ~flags(value.consumed_modifiers));
-            if (value.smooth) {
-                CGEventSetIntegerValueField(event, kCGScrollWheelEventIsContinuous, 1);
-                CGEventSetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1, int64_t(value.vertical / 8));
-                CGEventSetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2, int64_t(value.horizontal / 8));
-                CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis1, value.vertical / 8);
-                CGEventSetDoubleValueField(event, kCGScrollWheelEventFixedPtDeltaAxis2, value.horizontal / 8);
-                // Setting a line delta also rewrites its point delta. Restore
-                // the actual pixel movement after updating the line fields.
-                CGEventSetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1, int64_t(std::round(value.vertical)));
-                CGEventSetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis2, int64_t(std::round(value.horizontal)));
-                CGEventSetIntegerValueField(event, kCGScrollWheelEventScrollPhase,
-                    value.momentum ? 0 : phase_value(value.phase));
-                // Momentum phases are 1/2/3 (begin/change/end), not NSEventPhase bits.
-                int mp = 0;
-                if (value.momentum) mp = value.phase == Phase::begin ? 1 :
-                    value.phase == Phase::change ? 2 : 3;
-                CGEventSetIntegerValueField(event, kCGScrollWheelEventMomentumPhase, mp);
+            CGEventRef event = nullptr;
+            if (!value.smooth) {
+                if (!original) return scroll_fail("Rough scrolling requires its original system event");
+                event = CGEventCreateCopy(original);
+                if (!event) return scroll_fail("Cannot copy wheel event");
+                // Preserve the system's acceleration and fractional deltas.
+                // Snapshot all fields first: setting line deltas rewrites others.
+                const CGEventField axes[][2] = {
+                    {kCGScrollWheelEventDeltaAxis1, kCGScrollWheelEventDeltaAxis2},
+                    {kCGScrollWheelEventFixedPtDeltaAxis1, kCGScrollWheelEventFixedPtDeltaAxis2},
+                    {kCGScrollWheelEventPointDeltaAxis1, kCGScrollWheelEventPointDeltaAxis2}};
+                double values[3][2];
+                for (size_t row = 0; row < 3; ++row)
+                    for (size_t axis = 0; axis < 2; ++axis)
+                        values[row][axis] = row == 1 ? CGEventGetDoubleValueField(original, axes[row][axis]) :
+                            CGEventGetIntegerValueField(original, axes[row][axis]);
+                for (size_t row = 0; row < 3; ++row) {
+                    if (value.reversed) { values[row][0] = -values[row][0]; values[row][1] = -values[row][1]; }
+                    if (value.consumed_modifiers == shift) {
+                        values[row][1] += values[row][0]; values[row][0] = 0;
+                    }
+                    for (size_t axis = 0; axis < 2; ++axis) {
+                        if (row == 1) CGEventSetDoubleValueField(event, axes[row][axis], values[row][axis]);
+                        else CGEventSetIntegerValueField(event, axes[row][axis], int64_t(values[row][axis]));
+                    }
+                }
+            } else {
+                if (!scroll_source) scroll_source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+                if (!scroll_source) return scroll_fail("Cannot create wheel event source");
+                event = CGEventCreateScrollWheelEvent(scroll_source, kCGScrollEventUnitPixel, 2, 0, 0);
+                if (!event) return scroll_fail("Cannot allocate wheel event");
+                CGEventSetLocation(event, pointer_location());
+                // This is MMF 2.2.5's field sequence. It deliberately emits
+                // phase-less pixel wheel events, including its friction tail.
+                CGEventSetIntegerValueField(event, kCGScrollWheelEventScrollPhase, 0);
+                CGEventSetIntegerValueField(event, kCGScrollWheelEventMomentumPhase, 0);
+                CGEventSetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1, int64_t(value.vertical) / 8);
+                CGEventSetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2, int64_t(value.horizontal) / 8);
+                CGEventSetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1, int64_t(value.vertical));
+                CGEventSetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis2, int64_t(value.horizontal));
             }
             CGEventPost(kCGSessionEventTap, event);
             CFRelease(event);
@@ -308,11 +438,13 @@ struct MacEffects::Impl {
 MacEffects::MacEffects(const Config &config) : impl_(std::make_unique<Impl>(config)) {}
 MacEffects::~MacEffects() { cancel(); }
 void MacEffects::configure(const Config &config) {
+    std::lock_guard lock(impl_->scroll_mutex);
     impl_->scrolling.configure(config);
     impl_->application_overrides = !config.applications.empty();
 }
 const std::string &MacEffects::error() const { return impl_->error; }
 bool MacEffects::idle() const {
+    std::lock_guard lock(impl_->scroll_mutex);
     return !impl_->dragging && !impl_->repeat_dock_end && impl_->scrolling.idle() && impl_->restores.empty();
 }
 std::vector<Capability> MacEffects::capabilities() const {
@@ -362,27 +494,33 @@ bool MacEffects::execute(const Effect &effect) {
             const auto count = unique.count;
             CFRelease(spaces);
             if (!count) return s.fail("Spaces enumeration returned no Spaces");
-            const double width = CGDisplayBounds(CGMainDisplayID()).size.width;
+            const double width = NSScreen.mainScreen.frame.size.width;
+            if (!std::isfinite(width) || width <= 0) return s.fail("Main screen dimensions are unavailable");
             s.drag_scale = (count <= 1 ? 2.0 : 1.0 + 1.0 / (count - 1)) / (width + 63.0);
             if (s.dragging) s.dock(0, Phase::cancel);
-            s.dragging = true; s.drag_axis = 0; s.drag_origin = s.drag_last = 0;
+            s.dragging = true; s.drag_started = false;
+            s.drag_axis = std::abs(effect.x) >= std::abs(effect.y) ? 1 : 2;
+            s.drag_origin = s.drag_last = 0;
+            // Crossing >7 pointer units selects the axis. MMF starts Dock
+            // motion on the following event, not with the threshold offset.
+            return true;
         }
         if (!s.dragging) return s.fail("Dock gesture change/end without begin");
         if (effect.phase == Phase::end || effect.phase == Phase::cancel) {
             auto phase = effect.phase;
             if (phase == Phase::end && s.drag_origin * s.drag_last < 0) phase = Phase::cancel;
-            bool ok = !s.drag_axis || s.dock(0, phase);
+            bool ok = !s.drag_started || s.dock(0, phase);
             s.dragging = false;
             // 2.2.5 repeats completion after 200ms because Dock can lose its
             // initial completion under load. A new drag/cancel clears this.
-            s.repeat_dock_end = ok && s.drag_axis;
+            s.repeat_dock_end = ok && s.drag_started;
             s.dock_end_phase = phase;
             s.dock_repeat_at = NSProcessInfo.processInfo.systemUptime + .2;
             return ok;
         }
         if (!effect.x && !effect.y) return true;
-        const bool first = s.drag_axis == 0;
-        if (first) s.drag_axis = std::abs(effect.x) >= std::abs(effect.y) ? 1 : 2;
+        const bool first = !s.drag_started;
+        s.drag_started = true;
         const double delta = (s.drag_axis == 1 ? -effect.x : effect.y) * s.drag_scale;
         return s.dock(delta, first ? Phase::begin : Phase::change);
     }
@@ -438,11 +576,38 @@ bool MacEffects::execute(const Effect &effect) {
     default: return s.fail("Action has no executable implementation");
     }
 }
-bool MacEffects::scroll(int vertical, int horizontal, uint32_t modifiers, double time) {
-    impl_->error.clear();
-    if (!impl_->permitted()) return false;
-    return impl_->send_scroll(impl_->scrolling.scroll(vertical, horizontal, modifiers, time,
-        impl_->application_overrides ? application_under_pointer() : std::string{}));
+bool MacEffects::scroll_event(CGEventRef event, double time) {
+    auto &s = *impl_;
+    s.error.clear();
+    if (!s.refresh_displays()) return false;
+    if (!s.permitted()) return false;
+    const auto v = CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1);
+    const auto h = CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2);
+    if (v < INT_MIN || v > INT_MAX || h < INT_MIN || h > INT_MAX)
+        return s.fail("Wheel delta is outside the supported system-event range");
+    const auto bundle = s.application_overrides ? application_under_pointer() : std::string{};
+    {
+        std::lock_guard lock(s.scroll_mutex);
+        if (s.display_failed) return s.fail(s.scroll_error);
+        try {
+            s.scroll_modifiers = normalized(CGEventGetFlags(event));
+            const auto events = s.scrolling.scroll(int(v), int(h), s.scroll_modifiers, time, bundle);
+            if (!s.send_scroll(events, event)) return s.fail(s.scroll_error);
+        } catch (const std::exception &e) { return s.fail(e.what()); }
+    }
+    const auto point = CGEventGetLocation(event);
+    return s.animate(&point);
+}
+bool MacEffects::modifiers_changed(uint32_t modifiers) {
+    auto &s = *impl_;
+    if (!s.refresh_displays()) return false;
+    {
+        std::lock_guard lock(s.scroll_mutex);
+        if (s.display_failed) return s.fail(s.scroll_error);
+        s.scroll_modifiers = modifiers;
+        if (!s.send_scroll(s.scrolling.modifiers_changed(modifiers))) return s.fail(s.scroll_error);
+    }
+    return s.animate();
 }
 bool MacEffects::tick(double time) {
     auto &s = *impl_;
@@ -452,22 +617,32 @@ bool MacEffects::tick(double time) {
         if (!s.restore(*it)) return false;
         it = s.restores.erase(it);
     }
+    if (!s.refresh_displays()) return false;
     if (s.repeat_dock_end && time >= s.dock_repeat_at) {
         s.repeat_dock_end = false;
         if (!s.permitted() || !s.dock(0, s.dock_end_phase)) return false;
     }
     if (s.dragging && !s.permitted()) return false;
-    if (s.scrolling.idle()) return true;
-    if (!s.permitted()) { s.scrolling.cancel(); return false; }
-    return s.send_scroll(s.scrolling.tick(time, current_modifiers()));
+    bool idle;
+    {
+        std::lock_guard lock(s.scroll_mutex);
+        if (s.display_failed) return s.fail(s.scroll_error);
+        idle = s.scrolling.idle();
+    }
+    if (!idle && !s.permitted()) return false;
+    return s.animate();
 }
 void MacEffects::cancel() {
     auto &s = *impl_;
-    const auto events = s.scrolling.cancel();
-    if (accessibility_allowed()) {
-        s.send_scroll(events);
-        if (s.dragging && s.drag_axis) s.dock(0, Phase::cancel);
+    if (s.display_link) CVDisplayLinkStop(s.display_link);
+    {
+        std::lock_guard lock(s.scroll_mutex);
+        const auto events = s.scrolling.cancel();
+        if (accessibility_allowed()) s.send_scroll(events);
+        s.scroll_modifiers = 0;
+        s.display_failed = false; s.scroll_error.clear();
     }
+    if (accessibility_allowed() && s.dragging && s.drag_started) s.dock(0, Phase::cancel);
     s.dragging = false;
     s.repeat_dock_end = false;
     for (auto it = s.restores.begin(); it != s.restores.end();) {
@@ -476,3 +651,4 @@ void MacEffects::cancel() {
     }
 }
 }
+#pragma clang diagnostic pop

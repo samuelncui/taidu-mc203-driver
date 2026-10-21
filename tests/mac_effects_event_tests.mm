@@ -3,9 +3,13 @@
 // posted, no TCC check/prompt is made, and hotkey writes affect a test map only.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <CoreVideo/CoreVideo.h>
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include "../src/mac_effects.hpp"
 #include <cassert>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,12 +17,51 @@
 #include <initializer_list>
 #include <limits>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <unistd.h>
 
 using namespace mc203se::input;
 namespace {
+struct FakeDisplay {
+    CVDisplayLinkOutputCallback callback = nullptr;
+    void *context = nullptr;
+    bool running = false;
+    std::thread frame_thread;
+};
+FakeDisplay *display = nullptr;
+CGDisplayReconfigurationCallBack display_reconfiguration = nullptr;
+void *display_reconfiguration_context = nullptr;
+unsigned display_creations = 0;
+std::mutex post_gate_mutex;
+std::condition_variable post_gate;
+bool block_callback_post = false, callback_post_reached = false, display_stopping = false;
+double measured_period = .01;
+bool fail_display_start = false, fail_display_create = false, fail_display_callback = false;
+bool fail_display_observer = false;
+std::vector<CGDirectDisplayID> selected_displays;
+CVTime nominal_period{1,60,0};
+unsigned display_frames = 0;
+void frame(double period = .01) {
+    assert(display && display->running);
+    measured_period = period;
+    CVOptionFlags flags = 0;
+    CVTimeStamp timestamp{};
+    assert(display->callback(reinterpret_cast<CVDisplayLinkRef>(display), &timestamp, &timestamp,
+                             0, &flags, display->context) == kCVReturnSuccess);
+    ++display_frames;
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, false);
+}
+bool wheel_input(MacEffects &effects, int v, int h, uint32_t modifiers, double time) {
+    CGEventRef event = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 2, v, h);
+    assert(event);
+    CGEventSetFlags(event, (modifiers & shift ? kCGEventFlagMaskShift : 0) |
+                          (modifiers & command ? kCGEventFlagMaskCommand : 0));
+    bool result = effects.scroll_event(event, time);
+    CFRelease(event); return result;
+}
 struct Posted { CGEventTapLocation tap; CGEventRef event; };
 std::vector<Posted> posted;
 bool permission = true;
@@ -62,12 +105,71 @@ Effect action(ActionType type, Phase phase = Phase::once, double x = 0, double y
 }
 
 extern "C" {
+CVReturn CVDisplayLinkCreateWithActiveCGDisplays(CVDisplayLinkRef *out) {
+    assert(!display);
+    if (fail_display_create) { *out = nullptr; return kCVReturnError; }
+    display = new FakeDisplay;
+    ++display_creations;
+    *out = reinterpret_cast<CVDisplayLinkRef>(display); return kCVReturnSuccess;
+}
+CVReturn CVDisplayLinkSetOutputCallback(CVDisplayLinkRef link, CVDisplayLinkOutputCallback callback, void *context) {
+    assert(reinterpret_cast<FakeDisplay *>(link) == display);
+    if (fail_display_callback) return kCVReturnError;
+    display->callback = callback; display->context = context; return kCVReturnSuccess;
+}
+CVReturn CVDisplayLinkSetCurrentCGDisplay(CVDisplayLinkRef, CGDirectDisplayID selected) {
+    selected_displays.push_back(selected); return kCVReturnSuccess;
+}
+CGError CGGetDisplaysWithPoint(CGPoint point, uint32_t maximum, CGDirectDisplayID *out, uint32_t *count) {
+    assert(maximum >= 1); out[0] = point.x < 500 ? 42 : 99; *count = 1; return kCGErrorSuccess;
+}
+CGDirectDisplayID CGDisplayPrimaryDisplay(CGDirectDisplayID value) { return value; }
+CVReturn CVDisplayLinkStart(CVDisplayLinkRef) {
+    if (fail_display_start) return kCVReturnError;
+    display->running = true; return kCVReturnSuccess;
+}
+CVReturn CVDisplayLinkStop(CVDisplayLinkRef) {
+    display->running = false;
+    {
+        std::lock_guard lock(post_gate_mutex);
+        display_stopping = true;
+    }
+    post_gate.notify_all();
+    if (display->frame_thread.joinable()) display->frame_thread.join();
+    return kCVReturnSuccess;
+}
+Boolean CVDisplayLinkIsRunning(CVDisplayLinkRef) { return display->running; }
+double CVDisplayLinkGetActualOutputVideoRefreshPeriod(CVDisplayLinkRef) { return measured_period; }
+CVTime CVDisplayLinkGetNominalOutputVideoRefreshPeriod(CVDisplayLinkRef) { return nominal_period; }
+void CVDisplayLinkRelease(CVDisplayLinkRef link) {
+    assert(reinterpret_cast<FakeDisplay *>(link) == display); delete display; display = nullptr;
+}
+CGError CGDisplayRegisterReconfigurationCallback(CGDisplayReconfigurationCallBack callback, void *context) {
+    assert(!display_reconfiguration);
+    if (fail_display_observer) return kCGErrorFailure;
+    display_reconfiguration = callback; display_reconfiguration_context = context;
+    return kCGErrorSuccess;
+}
+CGError CGDisplayRemoveReconfigurationCallback(CGDisplayReconfigurationCallBack callback, void *context) {
+    assert(display_reconfiguration == callback && display_reconfiguration_context == context);
+    display_reconfiguration = nullptr; display_reconfiguration_context = nullptr;
+    return kCGErrorSuccess;
+}
+
 // Strong definitions in this executable bind calls from mac_effects.mm here.
 Boolean AXIsProcessTrusted(void) { ++accessibility_calls; return permission; }
 bool CGPreflightPostEventAccess(void) { ++preflight_calls; return permission; }
 CGEventFlags CGEventSourceFlagsState(CGEventSourceStateID) { return live_flags; }
 void CGEventPost(CGEventTapLocation tap, CGEventRef event) {
     assert(event);
+    {
+        std::unique_lock lock(post_gate_mutex);
+        if (block_callback_post) {
+            callback_post_reached = true;
+            post_gate.notify_all();
+            assert(post_gate.wait_for(lock,std::chrono::seconds(2),[] { return display_stopping; }));
+        }
+    }
     CGEventRef copy = CGEventCreateCopy(event);
     assert(copy);
     posted.push_back({tap, copy}); ++post_calls;
@@ -196,29 +298,38 @@ void navigation_and_zoom() {
     assert(effects.execute(action(ActionType::smart_zoom)) && posted.size() == 1);
     assert([NSEvent eventWithCGEvent:captured(0, kCGHIDEventTap, 29, 22)].type == NSEventTypeSmartMagnify);
 
+    Config rough; rough.scroll.smooth = false; rough.scroll.reverse = false;
+    effects.configure(rough);
     clear_events(); live_flags = kCGEventFlagMaskCommand;
     const double time = NSProcessInfo.processInfo.systemUptime;
-    assert(effects.scroll(1, 0, command, time) && posted.size() == 2);
-    auto begin = captured(0, kCGHIDEventTap, 29, 8);
-    auto change = captured(1, kCGHIDEventTap, 29, 8);
-    assert(integer(begin, 132) == 1 && number(begin, 113) == 0);
-    assert(integer(change, 132) == 2 && std::abs(number(change, 113) - .02) < 1e-6);
+    assert(wheel_input(effects,1,0,command,time) && posted.size() == 2);
+    auto begin = captured(0,kCGHIDEventTap,29,8);
+    auto change = captured(1,kCGHIDEventTap,29,8);
+    assert(integer(begin,132) == 1 && number(begin,113) == 0);
+    assert(integer(change,132) == 2 && std::abs(number(change,113) - .02) < 1e-6);
+    // No invented idle timeout: Command owns the magnification lifecycle.
+    assert(effects.tick(time + 1) && posted.size() == 2 && !effects.idle());
     live_flags = 0;
-    assert(effects.tick(time + .01) && posted.size() == 3);
-    assert(integer(captured(2, kCGHIDEventTap, 29, 8), 132) == 8);
-    assert(effects.idle());
+    assert(effects.modifiers_changed(0) && posted.size() == 3 && effects.idle());
+    assert(integer(captured(2,kCGHIDEventTap,29,8),132) == 4);
 
-    Config smooth; smooth.scroll.smooth = true;
+    Config smooth; smooth.scroll.reverse = false;
     effects.configure(smooth); clear_events(); live_flags = kCGEventFlagMaskCommand;
     const double next_time = NSProcessInfo.processInfo.systemUptime;
-    assert(effects.scroll(1,0,command,next_time) && posted.size() == 1);
+    assert(wheel_input(effects,1,0,command,next_time) && posted.empty());
+    assert(effects.tick(next_time + .01) && posted.empty()); // Polls are not frames.
+    frame();
+    assert(posted.size() == 2);
     assert(integer(captured(0,kCGHIDEventTap,29,8),132) == 1);
-    assert(effects.tick(next_time + .01) && posted.size() == 2);
     change = captured(1,kCGHIDEventTap,29,8);
     assert(integer(change,132) == 2 && number(change,113) > 0 && number(change,113) < .02);
     live_flags = 0;
-    assert(effects.tick(next_time + .02) && posted.size() == 3);
-    assert(integer(captured(2,kCGHIDEventTap,29,8),132) == 8 && effects.idle());
+    assert(effects.modifiers_changed(0) && posted.size() == 3 && !effects.idle());
+    assert(integer(captured(2,kCGHIDEventTap,29,8),132) == 4);
+    frame();
+    captured(3,kCGSessionEventTap,kCGEventScrollWheel);
+    effects.cancel();
+
 }
 
 void continuous_dock() {
@@ -227,7 +338,9 @@ void continuous_dock() {
         clear_events();
         auto begin = action(ActionType::mission_control_spaces, Phase::begin,
                             horizontal ? 20 : 0, horizontal ? 0 : 20);
-        assert(effects.execute(begin) && posted.size() == 2);
+        assert(effects.execute(begin) && posted.empty());
+        assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change,
+                                     horizontal ? 20 : 0, horizontal ? 0 : 20)) && posted.size() == 2);
         auto event = captured(0, kCGSessionEventTap, 30, 23);
         captured(1, kCGSessionEventTap, 29);
         const int axis = horizontal ? 1 : 2;
@@ -258,7 +371,10 @@ void continuous_dock() {
     }
     assert(space_queries == 2);
     clear_events();
+    assert(effects.execute(action(ActionType::mission_control_spaces, Phase::begin, 20, 0)) && posted.empty());
+    effects.cancel(); assert(posted.empty() && effects.idle());
     assert(effects.execute(action(ActionType::mission_control_spaces, Phase::begin, 20, 0)));
+    assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change, 20, 0)));
     clear_events(); effects.cancel();
     assert(posted.size() == 2 && integer(captured(0, kCGSessionEventTap, 30, 23), 132) == 8);
     assert(effects.idle());
@@ -268,51 +384,205 @@ void wheel() {
     struct Input { int v, h; uint32_t modifiers; };
     const Input inputs[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},
                             {1,0,shift},{-1,0,shift},{1,-1,0}};
-    for (unsigned speed : {1u,7u}) for (bool reverse : {false,true}) for (const auto &input : inputs) {
-        Config config; config.scroll.smooth = true; config.scroll.speed = speed;
+    for (unsigned pixels_per_step : {20u,80u}) for (bool reverse : {false,true}) for (const auto &input : inputs) {
+        Config config; config.scroll.smooth = true; config.scroll.pixels_per_step = pixels_per_step;
         config.scroll.reverse = reverse;
         MacEffects effects(config);
         clear_events(); live_flags = input.modifiers == shift ? kCGEventFlagMaskShift : 0;
         const double time = NSProcessInfo.processInfo.systemUptime;
-        assert(effects.scroll(input.v,input.h,input.modifiers,time) && posted.empty());
-        assert(effects.tick(time + .01) && posted.size() == 1);
+        assert(wheel_input(effects,input.v,input.h,input.modifiers,time) && posted.empty());
+        assert(effects.tick(time + .01) && posted.empty());
+        frame(); assert(posted.size() == 1);
         auto event = captured(0,kCGSessionEventTap,kCGEventScrollWheel);
         double v = input.v, h = input.h;
         if (reverse) { v = -v; h = -h; }
         if (input.modifiers == shift) { h += v; v = 0; }
-        const double pixels = (speed + 1) * 10.0 * .01 / .09;
-        v *= pixels; h *= pixels;
-        assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase) == kCGScrollPhaseBegan);
+        const double pixels = pixels_per_step * .01 / .09;
+        v = std::round(v * pixels); h = std::round(h * pixels);
+        assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase) == 0);
         assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventPointDeltaAxis1) == std::llround(v));
         assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventPointDeltaAxis2) == std::llround(h));
         assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis1) == int64_t(v / 8));
         assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis2) == int64_t(h / 8));
-        assert(std::abs(CGEventGetDoubleValueField(event,kCGScrollWheelEventFixedPtDeltaAxis1) - v / 8) < .0001);
-        assert(std::abs(CGEventGetDoubleValueField(event,kCGScrollWheelEventFixedPtDeltaAxis2) - h / 8) < .0001);
-        assert(!(CGEventGetFlags(event) & kCGEventFlagMaskShift));
+        assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase) == 0);
         CFDataRef data = CGEventCreateData(nullptr,event); assert(data);
         CGEventRef copy = CGEventCreateFromData(nullptr,data); assert(copy);
         for (int f : {11,12,88,93,94,96,97,99,123})
             assert(integer(copy,f) == integer(event,f));
         CFRelease(copy); CFRelease(data);
         clear_events(); effects.cancel();
-        assert(posted.size() == 1 && CGEventGetIntegerValueField(captured(0,kCGSessionEventTap,
-            kCGEventScrollWheel),kCGScrollWheelEventScrollPhase) == kCGScrollPhaseCancelled);
+        assert(posted.empty() && display && !display->running);
     }
     for (bool reverse : {false,true}) {
-        Config config; config.scroll.reverse = reverse; config.scroll.zoom_modifier = false;
+        Config config; config.scroll.smooth = false; config.scroll.reverse = reverse; config.scroll.zoom_modifier = false;
         MacEffects effects(config);
         clear_events(); live_flags = kCGEventFlagMaskShift | kCGEventFlagMaskCommand;
-        assert(effects.scroll(2,-1,shift | command,NSProcessInfo.processInfo.systemUptime));
+        assert(wheel_input(effects,2,-1,shift | command,NSProcessInfo.processInfo.systemUptime));
         assert(posted.size() == 1);
         auto event = captured(0,kCGSessionEventTap,kCGEventScrollWheel);
         assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis1) == 0);
         assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis2) == (reverse ? -1 : 1));
         assert(CGEventGetFlags(event) & kCGEventFlagMaskCommand);
-        assert(!(CGEventGetFlags(event) & kCGEventFlagMaskShift));
+        assert(CGEventGetFlags(event) & kCGEventFlagMaskShift);
         assert(effects.idle());
     }
     live_flags = 0;
+}
+
+void display_cadence_and_failure() {
+    Config config; config.scroll.smooth = true; config.scroll.reverse = false; config.scroll.pixels_per_step = 40;
+    live_flags = 0;
+    {
+        MacEffects effects(config); clear_events();
+        const double time = NSProcessInfo.processInfo.systemUptime;
+        assert(wheel_input(effects,1,0,0,time));
+        for (unsigned i = 0; i < 100; ++i) assert(effects.tick(time + double(i) / 120));
+        assert(posted.empty());
+        frame(0); // Measured period unavailable: use the valid 60Hz nominal period.
+        assert(posted.size() == 1);
+        assert(CGEventGetIntegerValueField(posted[0].event,kCGScrollWheelEventPointDeltaAxis1) == 7);
+        unsigned frames = 1;
+        while (display->running && frames++ < 200) { frame(1.0/60); assert(effects.tick(NSProcessInfo.processInfo.systemUptime)); }
+        assert(effects.idle() && frames < 200 && !display->running);
+    }
+    assert(!display);
+    {
+        MacEffects effects(config); clear_events(); selected_displays.clear();
+        CGEventRef event = CGEventCreateScrollWheelEvent(nullptr,kCGScrollEventUnitLine,1,1);
+        CGEventSetFlags(event,0); CGEventSetLocation(event,{10,10});
+        assert(effects.scroll_event(event,NSProcessInfo.processInfo.systemUptime));
+        measured_period = 1.0/120; CVTimeStamp stamp{}; CVOptionFlags flags = 0;
+        // Both callbacks must run even while the main run loop is not serviced.
+        for (int i = 0; i < 2; ++i)
+            assert(display->callback(reinterpret_cast<CVDisplayLinkRef>(display),&stamp,&stamp,0,&flags,display->context) == kCVReturnSuccess);
+        assert(posted.size() == 2);
+        CGEventSetLocation(event,{600,10});
+        assert(effects.scroll_event(event,NSProcessInfo.processInfo.systemUptime));
+        assert((selected_displays == std::vector<CGDirectDisplayID>{42,99}));
+        CFRelease(event);
+    }
+    for (bool *failure : {&fail_display_observer, &fail_display_create, &fail_display_callback, &fail_display_start}) {
+        MacEffects effects(config); clear_events(); *failure = true;
+        assert(!wheel_input(effects,1,0,0,NSProcessInfo.processInfo.systemUptime));
+        assert(!effects.error().empty() && posted.empty());
+        effects.cancel(); *failure = false;
+        assert(wheel_input(effects,1,0,0,NSProcessInfo.processInfo.systemUptime));
+        frame(); assert(posted.size() == 1);
+    }
+    {
+        MacEffects effects(config); clear_events();
+        assert(wheel_input(effects,1,0,0,NSProcessInfo.processInfo.systemUptime));
+        nominal_period = {0,0,kCVTimeIsIndefinite}; frame(0);
+        assert(posted.empty());
+        assert(!effects.tick(NSProcessInfo.processInfo.systemUptime) && !effects.error().empty());
+        effects.cancel(); assert(!display->running);
+        nominal_period = {1,60,0};
+    }
+    assert(!display);
+}
+
+void ordered_scroll_modifiers() {
+    Config config; config.scroll.reverse = false;
+    {
+        MacEffects effects(config); clear_events();
+        assert(effects.modifiers_changed(command));
+        assert(wheel_input(effects,1,0,command,NSProcessInfo.processInfo.systemUptime));
+        // The global snapshot can be newer than the last delivered tap event.
+        // Neither a poll nor a display frame may apply this undelivered release.
+        live_flags = 0;
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
+        frame(1.0/60);
+        assert(posted.size() == 2);
+        assert(integer(captured(0,kCGHIDEventTap,29,8),132) == 1);
+        assert(integer(captured(1,kCGHIDEventTap,29,8),132) == 2);
+        assert(effects.modifiers_changed(0));
+        assert(integer(captured(2,kCGHIDEventTap,29,8),132) == 4);
+        frame(1.0/60);
+        captured(3,kCGSessionEventTap,kCGEventScrollWheel);
+    }
+    {
+        MacEffects effects(config); clear_events(); live_flags = 0;
+        assert(wheel_input(effects,1,0,0,NSProcessInfo.processInfo.systemUptime));
+        live_flags = kCGEventFlagMaskCommand;
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
+        frame(1.0/60);
+        assert(posted.size() == 1);
+        captured(0,kCGSessionEventTap,kCGEventScrollWheel);
+        // Delivered Command press intentionally discards the remaining motion.
+        assert(effects.modifiers_changed(command) && effects.idle() && !display->running);
+    }
+    live_flags = 0;
+}
+
+void display_topology_and_callback_shutdown() {
+    Config config; config.scroll.reverse = false;
+    {
+        MacEffects effects(config); clear_events(); selected_displays.clear();
+        assert(wheel_input(effects,1,0,command,NSProcessInfo.processInfo.systemUptime));
+        frame(1.0/60);
+        assert(posted.size() == 2 && display_reconfiguration);
+        const auto creations = display_creations;
+        // Mode changes retain the link. Add/remove rebuild its active-display
+        // set on the owner loop and close the old pinch exactly once.
+        display_reconfiguration(42,kCGDisplaySetModeFlag,display_reconfiguration_context);
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime) && display_creations == creations);
+        display_reconfiguration(42,kCGDisplayRemoveFlag,display_reconfiguration_context);
+        frame(1.0/60);
+        assert(posted.size() == 2); // Old-link callbacks stop advancing immediately.
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
+        assert(display_creations == creations + 1 && effects.idle() && !display->running);
+        assert(posted.size() == 3 && integer(captured(2,kCGHIDEventTap,29,8),132) == 8);
+        const auto selections = selected_displays.size();
+        assert(wheel_input(effects,1,0,0,NSProcessInfo.processInfo.systemUptime));
+        assert(selected_displays.size() == selections + 1); // Reselect even the same display ID.
+        frame(1.0/60);
+        captured(3,kCGSessionEventTap,kCGEventScrollWheel);
+        display_reconfiguration(99,kCGDisplayAddFlag,display_reconfiguration_context);
+        // New input first processes topology cancellation, then queues its own
+        // motion; it is not accidentally discarded by the later animate call.
+        assert(wheel_input(effects,1,0,0,NSProcessInfo.processInfo.systemUptime));
+        assert(display_creations == creations + 2 && display->running);
+        frame(1.0/60);
+        captured(4,kCGSessionEventTap,kCGEventScrollWheel);
+    }
+    assert(!display && !display_reconfiguration && !display_reconfiguration_context);
+    {
+        MacEffects effects(config); clear_events();
+        assert(wheel_input(effects,1,0,0,NSProcessInfo.processInfo.systemUptime));
+        display_reconfiguration(42,kCGDisplayRemoveFlag,display_reconfiguration_context);
+        fail_display_create = true;
+        assert(!effects.tick(NSProcessInfo.processInfo.systemUptime) && !effects.error().empty());
+        assert(!display && effects.idle());
+        effects.cancel(); fail_display_create = false;
+        assert(wheel_input(effects,1,0,0,NSProcessInfo.processInfo.systemUptime));
+        frame(1.0/60);
+        assert(posted.size() == 1);
+    }
+    {
+        MacEffects effects(config); clear_events();
+        assert(wheel_input(effects,1,0,0,NSProcessInfo.processInfo.systemUptime));
+        {
+            std::lock_guard lock(post_gate_mutex);
+            block_callback_post = true; callback_post_reached = false; display_stopping = false;
+        }
+        display->frame_thread = std::thread([] {
+            CVTimeStamp stamp{}; CVOptionFlags flags = 0;
+            display->callback(reinterpret_cast<CVDisplayLinkRef>(display),&stamp,&stamp,0,&flags,display->context);
+        });
+        {
+            std::unique_lock lock(post_gate_mutex);
+            assert(post_gate.wait_for(lock,std::chrono::seconds(2),[] { return callback_post_reached; }));
+        }
+        // The callback holds scroll_mutex while posting. Stop waits for it to
+        // return; cancel must reach Stop without first taking scroll_mutex.
+        effects.cancel();
+        assert(effects.idle() && !display->running && posted.size() == 1);
+        {
+            std::lock_guard lock(post_gate_mutex);
+            block_callback_post = false;
+        }
+    }
+    assert(!display && !display_reconfiguration);
 }
 
 void mouse_keyboard_consumer() {
@@ -366,7 +636,14 @@ int main() { @autoreleasepool {
     assert(dlsym(RTLD_DEFAULT,"CGSIsSymbolicHotKeyEnabled") == reinterpret_cast<void *>(&CGSIsSymbolicHotKeyEnabled));
     assert(dlsym(RTLD_DEFAULT,"CGSSetSymbolicHotKeyValue") == reinterpret_cast<void *>(&CGSSetSymbolicHotKeyValue));
     assert(dlsym(RTLD_DEFAULT,"CGSSetSymbolicHotKeyEnabled") == reinterpret_cast<void *>(&CGSSetSymbolicHotKeyEnabled));
-    symbolic_hotkeys(); navigation_and_zoom(); continuous_dock(); mouse_keyboard_consumer(); wheel();
+    assert(dlsym(RTLD_DEFAULT,"CVDisplayLinkCreateWithActiveCGDisplays") == reinterpret_cast<void *>(&CVDisplayLinkCreateWithActiveCGDisplays));
+    assert(dlsym(RTLD_DEFAULT,"CVDisplayLinkSetCurrentCGDisplay") == reinterpret_cast<void *>(&CVDisplayLinkSetCurrentCGDisplay));
+    assert(dlsym(RTLD_DEFAULT,"CGGetDisplaysWithPoint") == reinterpret_cast<void *>(&CGGetDisplaysWithPoint));
+    assert(dlsym(RTLD_DEFAULT,"CVDisplayLinkStart") == reinterpret_cast<void *>(&CVDisplayLinkStart));
+    assert(dlsym(RTLD_DEFAULT,"CGDisplayRegisterReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRegisterReconfigurationCallback));
+    assert(dlsym(RTLD_DEFAULT,"CGDisplayRemoveReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRemoveReconfigurationCallback));
+    symbolic_hotkeys(); navigation_and_zoom(); continuous_dock(); mouse_keyboard_consumer(); wheel(); display_cadence_and_failure();
+    ordered_scroll_modifiers(); display_topology_and_callback_shutdown();
     clear_events(); permission = false;
     { MacEffects effects(Config{}); assert(!effects.execute(action(ActionType::back))); assert(posted.empty()); }
     assert(post_calls > 40 && accessibility_calls > 0 && preflight_calls > 0);

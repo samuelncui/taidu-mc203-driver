@@ -36,7 +36,13 @@ int main() {
     assert(loaded.bindings.size() == 2);
     assert(loaded.bindings[0].button == Button::rear_side && loaded.bindings[0].action.type == ActionType::back);
     assert(loaded.bindings[1].button == Button::front_side && loaded.bindings[1].action.type == ActionType::forward);
-    assert(loaded.scroll.speed == 4 && !loaded.scroll.smooth && !loaded.scroll.reverse);
+    assert(loaded.scroll.pixels_per_step == 40 && loaded.scroll.smooth && loaded.scroll.reverse);
+    for (unsigned pixels = 20; pixels <= 80; ++pixels)
+        assert(parse_config("version: 1\nscroll: {pixels_per_step: " + std::to_string(pixels) + "}").scroll.pixels_per_step == pixels);
+    assert(loaded.applications.size() == 4 && defaults.applications.size() == 4);
+    assert(parse_config("version: 1\napplications: []\n").applications.empty());
+    const auto rough = parse_config("version: 1\nscroll: {smooth: false, reverse: false, pixels_per_step: 50}\n");
+    assert(!rough.scroll.smooth && !rough.scroll.reverse && rough.scroll.pixels_per_step == 50);
     assert(parse_config("version: 1\n").bindings.size() == 2);
     assert(parse_config("version: 1\nbindings: []\n").bindings.empty());
     assert(parse_config("version: 1\nbuttons: {rear_side: {mode: passthrough}}\n").bindings.size() == 1);
@@ -65,7 +71,7 @@ int main() {
         (entry.trigger == Trigger::click ? clicks : entry.trigger == Trigger::hold ? holds : drags).insert(entry.clicks);
     }
     assert(effects.size() == 22 && clicks.size() == 3 && holds.size() == 3 && drags.size() == 3);
-    assert(full.scroll.smooth && full.scroll.reverse && full.scroll.speed == 7);
+    assert(full.scroll.smooth && full.scroll.reverse && full.scroll.pixels_per_step == 80);
     assert(full.applications.size() == 1 && full.applications[0].smooth == false);
     assert(full.applications[0].horizontal_modifier == false && full.applications[0].zoom_modifier == false);
 
@@ -75,13 +81,14 @@ int main() {
     rejects("version: 2", "outside 1..1");
     rejects("version: 1\nversion: 1", "duplicate key");
     rejects("version: 1\nunknown: true", "unknown field");
-    rejects("version: 1\nscroll: {speed: 4, speed: 5}", "duplicate key");
+    rejects("version: 1\nscroll: {pixels_per_step: 50, pixels_per_step: 60}", "duplicate key");
     rejects("version: 1\nscroll: {smooth: yes}", "true or false");
     rejects("version: 1\nscroll: {smooth: True}", "true or false");
-    rejects("version: 1\nscroll: {speed: 0}", "outside 1..7");
-    rejects("version: 1\nscroll: {speed: 8}", "outside 1..7");
-    rejects("version: 1\nscroll: {speed: 1.5}", "integer");
-    rejects("version: 1\nscroll: {speed: [4]}", "scalar");
+    rejects("version: 1\nscroll: {pixels_per_step: 19}", "outside 20..80");
+    rejects("version: 1\nscroll: {pixels_per_step: 81}", "outside 20..80");
+    rejects("version: 1\nscroll: {pixels_per_step: 40.5}", "integer");
+    rejects("version: 1\nscroll: {pixels_per_step: [40]}", "scalar");
+    rejects("version: 1\nscroll: {speed: 3}", "unknown field");
     rejects("version: 1\nscroll: {momentum: true}", "unknown field");
     rejects("version: 1\nbuttons: {dpi: {mode: remap}}", "unverified");
     rejects("version: 1\nbuttons: {dpi: {mode: passthrough}}", "unverified");

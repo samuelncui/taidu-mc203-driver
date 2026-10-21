@@ -37,13 +37,15 @@ native-bound test.
 ```text
 MC203SE receiver → three interfaces held by adapter
                 → interrupt IN 0x81, eight-byte default mouse report
-                → decode / button recognition / native remapping
-                → bounded movement splitting
-                → official Karabiner daemon
-                → official VirtualHIDDevice driver → macOS HID → applications
+                → native button mapping / remap-source markers 6/7/8
+                → bounded movement splitting → official Karabiner daemon
+                → official VirtualHIDDevice driver → macOS HID
+                → exact-sender user-session CGHID tap → applications
+                                      ↳ button/gesture recognition, wheel transform
+                                      ↳ macOS desktop / gesture events
 
-Optional actions / enhanced wheel → authenticated local session helper
-                                → macOS desktop / gesture events
+Receiver ↔ authenticated local session helper: configuration, readiness, status
+CLI      ↔ local session helper: control queries and configuration
 ```
 
 The adapter performs no control transfers, firmware updates or device-side key
@@ -73,13 +75,25 @@ initial held-button reports until all buttons have been released.
 
 ## Configuration and user-session actions
 
-The root receiver owns USB capture, physical-button recognition and native
-output. The logged-in user's helper owns Accessibility permission, keyboard
-modifiers, application lookup, desktop actions and enhanced scrolling. Ordinary
-pointer reports do not wait for a helper response. YAML parsing and application
-queries do not run inside the USB input callback.
+The root receiver owns USB capture and native mappings. It places remapped
+middle/rear/front sources on fixed HID buttons 6/7/8, keeping their transitions,
+motion and wheel in the same virtual-HID stream. The logged-in user's helper
+uses an exact-sender `kCGHIDEventTap` for ordered button recognition, pointer-space
+gestures and system-wheel transformations. Its control socket carries no raw
+motion, button or wheel frames. YAML parsing and application queries do not run
+inside the USB callback; ordinary reports require no helper round trip.
 
-Both channels use bounded local Unix sockets with peer-UID checks. Only the
+The tap identifies exactly one matching Karabiner virtual pointing service by
+product, vendor/product IDs and usage, then checks each pointer event's HID
+sender ID. It waits for observed input before declaring readiness and rechecks
+the service identity every 0.5 seconds. Other senders pass through; modifier
+changes update session context. Accessibility permission and private source APIs
+are required. Missing/ambiguous sources, a changed service or a disabled tap
+prevent readiness or fail enhancements rather than matching an arbitrary mouse.
+This identifies the virtual service, not individual physical mice behind another
+utility sharing that same service; avoid transforming the same output elsewhere.
+
+Both control channels use bounded local Unix sockets with peer-UID checks. Only the
 current console user may configure the root receiver. A configuration is parsed
 and validated before it becomes pending. At button idle the receiver prepares a
 switch; the helper finishes its gesture/momentum, acknowledges readiness, and
@@ -89,14 +103,19 @@ active revisions. The helper saves only an activated configuration.
 Native button mappings resolve directly from physical sources; they do not
 recursively transform another mapping's output. Multiple sources holding one
 target keep that target pressed until every source releases. Helper loss
-preserves native mappings for the same user and cancels enhancements; inputs
-already consumed by a gesture remain suppressed until release. Changing console
+preserves native mappings and their HID holds for the same user; inputs already
+consumed by a gesture remain suppressed until physical release. A remap source
+with no matching consuming rule can instead be rewritten by the tap to its
+ordinary down/up and drag; this fallback is not a native HID hold. Orderly tap
+shutdown releases rewritten fallback targets where no native hold remains.
+An abrupt helper/tap failure cannot reconstruct every withheld click or guarantee
+that every rewritten application hold receives its release. Changing console
 users clears the previous user's policy for new presses while preserving the
 release of already-held native targets.
 
 The CLI asks the helper to check/request its own Accessibility permission;
 permission granted to a terminal does not prove the helper can post events.
-Missing permission or an action failure stops enhancements while native input
+Missing permission or an action/tap failure stops enhancements while native input
 continues where possible. Regranting permission recovers a permission failure;
 other action failures require a configuration retry. Private macOS gesture APIs
 still require application acceptance, independent of successful IPC delivery.
@@ -125,3 +144,8 @@ installed; the installed executable and service files are root-owned.
 The signed Karabiner components are reused unchanged. Moving all capture into a
 custom signed driver could improve attachment control, but that is outside the
 current implementation and requires Apple's driver permissions.
+
+The project is unreleased. Receiver/session protocol and installation receipt
+readers accept only the current format; update both executables together.
+Current source behavior and physical acceptance are separate: see
+[validation](validation.md) for the installed build and pending gesture/scroll tests.

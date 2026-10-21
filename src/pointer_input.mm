@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: MIT
+#include "pointer_input.hpp"
+#include "button_engine.hpp"
+#include "input_policy.hpp"
+#include "input_wire.hpp"
+#import <IOKit/IOKitLib.h>
+#include <dlfcn.h>
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+#include <utility>
+
+namespace mc203se::input {
+namespace {
+bool needs_tap(const Config &config) { return remap_sources(config) || needs_scroll_output(config); }
+uint32_t modifiers(CGEventFlags flags) {
+    uint32_t result = 0;
+    if (flags & kCGEventFlagMaskShift) result |= shift;
+    if (flags & kCGEventFlagMaskControl) result |= control;
+    if (flags & kCGEventFlagMaskAlternate) result |= option;
+    if (flags & kCGEventFlagMaskCommand) result |= command;
+    if (flags & kCGEventFlagMaskSecondaryFn) result |= fn;
+    return result;
+}
+bool property(io_service_t service, CFStringRef key, int64_t expected) {
+    CFTypeRef value = IORegistryEntryCreateCFProperty(service, key, kCFAllocatorDefault, 0);
+    int64_t number = 0;
+    bool matches = value && CFGetTypeID(value) == CFNumberGetTypeID() &&
+        CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberSInt64Type, &number) && number == expected;
+    if (value) CFRelease(value);
+    return matches;
+}
+uint64_t unique_sender() {
+    io_iterator_t iterator = 0;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleUserHIDEventService"), &iterator)) return 0;
+    uint64_t found = 0;
+    unsigned count = 0;
+    while (io_service_t service = IOIteratorNext(iterator)) {
+        CFTypeRef name = IORegistryEntryCreateCFProperty(service, CFSTR("Product"), kCFAllocatorDefault, 0);
+        const bool matches = name && CFGetTypeID(name) == CFStringGetTypeID() &&
+            CFEqual(name, CFSTR("Karabiner DriverKit VirtualHIDPointing 1.8.0")) &&
+            property(service, CFSTR("VendorID"), 0x16c0) && property(service, CFSTR("ProductID"), 0x27da) &&
+            property(service, CFSTR("PrimaryUsagePage"), 1) && property(service, CFSTR("PrimaryUsage"), 2);
+        if (matches) {
+            ++count;
+            if (IORegistryEntryGetRegistryEntryID(service, &found) != KERN_SUCCESS) found = 0;
+        }
+        if (name) CFRelease(name);
+        IOObjectRelease(service);
+    }
+    IOObjectRelease(iterator);
+    return count == 1 ? found : 0;
+}
+bool down(CGEventType type) {
+    return type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
+}
+bool up(CGEventType type) {
+    return type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp || type == kCGEventOtherMouseUp;
+}
+bool movement(CGEventType type) {
+    return type == kCGEventMouseMoved || type == kCGEventLeftMouseDragged ||
+        type == kCGEventRightMouseDragged || type == kCGEventOtherMouseDragged;
+}
+}
+struct PointerInput::Impl {
+    using CopyHID = CFTypeRef (*)(CGEventRef);
+    using SenderID = uint64_t (*)(CFTypeRef);
+    PointerInput *owner;
+    EffectSink effects;
+    WheelSink wheel;
+    ModifierSink changed;
+    Clock clock;
+    Config config;
+    ButtonEngine engine{config};
+    CFMachPortRef tap = nullptr;
+    CFRunLoopSourceRef source = nullptr;
+    CFRunLoopRef runloop = nullptr;
+    CopyHID copy_hid = reinterpret_cast<CopyHID>(dlsym(RTLD_DEFAULT, "CGEventCopyIOHIDEvent"));
+    SenderID sender_id = reinterpret_cast<SenderID>(dlsym(RTLD_DEFAULT, "IOHIDEventGetSenderID"));
+    uint64_t sender = 0;
+    uint8_t held = 0, native = 0, fallback = 0;
+    uint32_t flags = 0;
+    double sender_check_at = 0;
+    bool failed = false, configured = false, observed_sender = false;
+    std::string error;
+    Impl(PointerInput *input, EffectSink effect_sink, WheelSink wheel_sink, ModifierSink modifier_sink, Clock time)
+        : owner(input), effects(std::move(effect_sink)), wheel(std::move(wheel_sink)),
+          changed(std::move(modifier_sink)), clock(time) {}
+    bool fail(std::string reason) { failed = true; error = std::move(reason); return false; }
+    bool deliver(const EngineResult &result) {
+        for (const auto &effect : result.effects)
+            if (!effects(effect)) return fail("Cannot execute remapped pointer action");
+        return true;
+    }
+    bool validate_sender(double time) {
+        if (!tap || time < sender_check_at) return true;
+        sender_check_at = time + .5;
+        if (unique_sender() != sender) return fail("Virtual pointing service changed or is ambiguous");
+        return true;
+    }
+    void release_fallback() {
+        // Rewritten fallback downs have reached applications. Once the tap is
+        // removed their marker ups cannot release them; release only targets
+        // that are not still held by native HID input.
+        const uint8_t buttons = fallback & uint8_t(~native);
+        if (!buttons) return;
+        CGEventRef cursor = CGEventCreate(nullptr);
+        const CGPoint location = cursor ? CGEventGetLocation(cursor) : CGPointZero;
+        if (cursor) CFRelease(cursor);
+        for (unsigned button = 2; button < 5; ++button) {
+            if (!(buttons & (1u << button))) continue;
+            if (CGEventRef event = CGEventCreateMouseEvent(nullptr, kCGEventOtherMouseUp, location, CGMouseButton(button))) {
+                CGEventPost(kCGSessionEventTap, event);
+                CFRelease(event);
+            }
+        }
+    }
+    void close_tap() {
+        if (tap) CGEventTapEnable(tap, false);
+        if (source) { CFRunLoopRemoveSource(runloop, source, kCFRunLoopCommonModes); CFRelease(source); }
+        if (tap) { CFMachPortInvalidate(tap); CFRelease(tap); }
+        source = nullptr; tap = nullptr; runloop = nullptr; sender = 0; observed_sender = false; sender_check_at = 0;
+    }
+    static CGEventRef callback(CGEventTapProxy, CGEventType type, CGEventRef event, void *context) {
+        auto &s = *static_cast<Impl *>(context);
+        if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+            s.fail("Pointer event tap was disabled"); return event;
+        }
+        uint64_t sender = 0;
+        if (CFTypeRef hid = s.copy_hid(event)) { sender = s.sender_id(hid); CFRelease(hid); }
+        try { return s.owner->process(event, sender, s.clock()); }
+        catch (const std::exception &) { s.fail("Cannot process pointer input"); return event; }
+    }
+};
+PointerInput::PointerInput(EffectSink effects, WheelSink wheel, ModifierSink modifiers, Clock clock)
+    : impl_(std::make_unique<Impl>(this, std::move(effects), std::move(wheel), std::move(modifiers), clock)) {}
+PointerInput::~PointerInput() { stop(); }
+bool PointerInput::ready(const Config &candidate) {
+    auto &s = *impl_;
+    if (!needs_tap(candidate)) return true;
+    if (s.failed) return false;
+    if (s.tap) {
+        if (!CGEventTapIsEnabled(s.tap)) return s.fail("Pointer event tap is unavailable");
+        if (!s.validate_sender(s.clock())) return false;
+        if (!s.observed_sender) { s.error = "Waiting for virtual pointing input"; return false; }
+        s.error.clear(); return true;
+    }
+    s.error.clear();
+    if (!s.copy_hid || !s.sender_id) { s.error = "Required pointer source APIs are unavailable"; return false; }
+    if (!AXIsProcessTrusted()) { s.error = "Accessibility permission is unavailable for pointer input"; return false; }
+    s.sender = unique_sender();
+    if (!s.sender) { s.error = "Expected one matching Karabiner virtual pointing service"; return false; }
+    s.sender_check_at = s.clock() + .5;
+    CGEventMask mask = CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged) |
+        CGEventMaskBit(kCGEventRightMouseDragged) | CGEventMaskBit(kCGEventOtherMouseDragged) |
+        CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp) |
+        CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventRightMouseUp) |
+        CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp) |
+        CGEventMaskBit(kCGEventScrollWheel) | CGEventMaskBit(kCGEventFlagsChanged);
+    s.tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, Impl::callback, &s);
+    if (!s.tap) { s.sender = 0; s.error = "Cannot create pointer event tap"; return false; }
+    s.source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, s.tap, 0);
+    if (!s.source) { s.close_tap(); s.error = "Cannot create pointer runloop source"; return false; }
+    s.runloop = CFRunLoopGetCurrent();
+    CFRunLoopAddSource(s.runloop, s.source, kCFRunLoopCommonModes);
+    CGEventTapEnable(s.tap, true);
+    if (!CGEventTapIsEnabled(s.tap)) return s.fail("Pointer event tap is unavailable");
+    s.error = "Waiting for virtual pointing input";
+    return false;
+}
+void PointerInput::configure(const Config &config) {
+    auto &s = *impl_;
+    if (!idle()) throw std::logic_error("pointer configuration requires idle input");
+    s.engine.configure(config); s.config = config; s.failed = false; s.configured = true; s.error.clear();
+    if (!needs_tap(config)) s.close_tap();
+}
+bool PointerInput::tick(double time) {
+    auto &s = *impl_;
+    if (s.failed) return false;
+    if (!s.validate_sender(time)) return false;
+    return s.deliver(s.engine.tick(time));
+}
+void PointerInput::stop() {
+    auto &s = *impl_;
+    s.release_fallback();
+    s.close_tap();
+    (void)s.deliver(s.engine.cancel(s.clock()));
+    (void)s.engine.process({}, 0, s.clock());
+    s.held = s.native = s.fallback = 0; s.flags = 0;
+    s.failed = false; s.configured = false;
+}
+bool PointerInput::idle() const { return !impl_->held && !impl_->native && impl_->engine.idle(); }
+const std::string &PointerInput::error() const { return impl_->error; }
+CGEventRef PointerInput::process(CGEventRef event, uint64_t sender, double time) {
+    auto &s = *impl_;
+    const auto type = CGEventGetType(event);
+    if (s.sender && sender == s.sender) s.observed_sender = true;
+    if (!s.configured) return event;
+    if (type == kCGEventFlagsChanged) {
+        if (s.failed) return event;
+        s.flags = modifiers(CGEventGetFlags(event));
+        if (!s.changed(s.flags) || !s.deliver(s.engine.process({s.held}, s.flags, time)))
+            s.fail("Cannot update pointer modifiers");
+        return event;
+    }
+    if (!s.sender || sender != s.sender) return event;
+    s.flags = modifiers(CGEventGetFlags(event));
+    if (type == kCGEventScrollWheel) {
+        if (s.failed || !needs_scroll_output(s.config) || CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous)) return event;
+        if (!s.wheel(event, time)) s.fail("Cannot transform pointer wheel input");
+        return nullptr;
+    }
+    if (down(type) || up(type)) {
+        const auto number = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
+        if (number >= 0 && number < 5) {
+            const uint8_t bit = uint8_t(1u << number);
+            const uint8_t before = s.native | s.fallback;
+            if (down(type)) s.native |= bit; else s.native &= uint8_t(~bit);
+            if (!((before ^ (s.native | s.fallback)) & bit)) return nullptr;
+            return event;
+        }
+        if (number < 5 || number > 7) return event;
+        const auto physical = unsigned(number - 3);
+        const uint8_t bit = uint8_t(1u << physical);
+        if (!(remap_sources(s.config) & bit)) return event;
+        if (s.failed) return nullptr; // Keep already-owned marker transitions private.
+        const uint8_t before = s.native | s.fallback;
+        if (down(type)) s.held |= bit; else s.held &= uint8_t(~bit);
+        auto result = s.engine.process({s.held}, s.flags, time);
+        if (!s.deliver(result)) return nullptr;
+        s.fallback = s.engine.native_buttons();
+        if (!((before ^ (s.native | s.fallback)) & bit)) return nullptr;
+        CGEventSetIntegerValueField(event, kCGMouseEventButtonNumber, physical);
+        CGEventSetType(event, down(type) ? kCGEventOtherMouseDown : kCGEventOtherMouseUp);
+        return event;
+    }
+    if (movement(type)) {
+        const int64_t x = CGEventGetIntegerValueField(event, kCGMouseEventDeltaX);
+        const int64_t y = CGEventGetIntegerValueField(event, kCGMouseEventDeltaY);
+        if (x < std::numeric_limits<int>::min() || x > std::numeric_limits<int>::max() ||
+            y < std::numeric_limits<int>::min() || y > std::numeric_limits<int>::max()) {
+            s.fail("Pointer movement exceeds supported range");
+        } else if (!s.failed) {
+            (void)s.deliver(s.engine.process({s.held, int(x), int(y)}, s.flags, time));
+        }
+        // The HID state contains private markers but not rewritten fallback
+        // holds. Preserve existing native drags (including another device's
+        // hold); repair marker drags and movement while a fallback is held.
+        const auto button = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
+        if ((type == kCGEventOtherMouseDragged && button >= 5 && button <= 7) ||
+            (type == kCGEventMouseMoved && s.fallback)) {
+            const uint8_t native = s.native | s.fallback;
+            if (!native) CGEventSetType(event, kCGEventMouseMoved);
+            else {
+                unsigned target = button >= 0 && button < 5 && (native & (1u << button)) ? unsigned(button) : 0;
+                while (!(native & (1u << target))) ++target;
+                CGEventSetIntegerValueField(event, kCGMouseEventButtonNumber, target);
+                CGEventSetType(event, target == 0 ? kCGEventLeftMouseDragged :
+                    target == 1 ? kCGEventRightMouseDragged : kCGEventOtherMouseDragged);
+            }
+        }
+    }
+    return event;
+}
+}

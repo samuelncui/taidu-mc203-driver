@@ -8,7 +8,6 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
-#include <limits>
 #include <stdexcept>
 #include <string>
 #include <sys/socket.h>
@@ -254,24 +253,11 @@ int main() {
     }
     {
         using namespace mc203se::input;
-        Effect original{{ActionType::keyboard_shortcut, "é", command}, Phase::once, Button::middle, 1, -2};
-        Effect decoded;
-        const auto encoded = pack_effect(original);
-        assert(unpack_effect(bytes(encoded), decoded));
-        assert(decoded.action == original.action && decoded.phase == original.phase && decoded.button == original.button);
-        assert(decoded.x == original.x && decoded.y == original.y);
-        assert(!unpack_effect(bytes(encoded).substr(1), decoded));
-        for (unsigned bad = 0; bad < 7; ++bad) {
-            auto invalid = encoded;
-            if (bad == 0) invalid.type = uint32_t(ActionType::mission_control_spaces) + 1;
-            if (bad == 1) invalid.phase = uint32_t(Phase::cancel) + 1;
-            if (bad == 2) invalid.button = 0;
-            if (bad == 3) invalid.button = 6;
-            if (bad == 4) invalid.modifiers = 32;
-            if (bad == 5) invalid.x = std::numeric_limits<double>::infinity();
-            if (bad == 6) std::memset(invalid.key, 'x', sizeof(invalid.key));
-            assert(!unpack_effect(bytes(invalid), decoded));
-        }
+        const ContextWire original{1};
+        ContextWire decoded{};
+        assert(unpack(bytes(original), decoded));
+        assert(decoded.ready == original.ready && decoded.version == original.version);
+        assert(!unpack(bytes(original).substr(1), decoded));
     }
     std::puts("local channel and input wire tests passed");
 }

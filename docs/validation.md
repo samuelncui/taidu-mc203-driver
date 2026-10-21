@@ -1,175 +1,157 @@
 # Validation
 
-This file distinguishes offline checks from physical acceptance. A successful
-USB or daemon API call is not counted as a working mouse.
+The project is unreleased. Automated checks, API availability, USB completion
+and daemon enqueue acknowledgement do not prove that an application received
+usable mouse input. This record separates those boundaries.
 
-## Offline checks
+## Current automated checks
 
-`make check` covers:
+On Apple silicon, macOS 26.6.2, `make -j4 check` passed on 2026-10-21:
 
-- Signed 16-bit movement and signed 8-bit scrolling boundaries, five-button
-  state, minimum balanced fragments, preserved sums, and initial release gate.
-- Production backend session logic with a fake transport: handshake, bounded
-  queue, whole-frame rejection, cleanup capacity, timeout/error responses and
-  concurrent close.
-- Receiver state transitions and cached endpoint validation, including both
-  IN and OUT descriptors.
-- Installer ownership and service configuration contracts.
-- Compilation with warnings as errors, Clang static analysis, shell syntax and
-  plist validation.
+- 43,259,767 report assertions and 562 backend assertions, including signed
+  16-bit motion, signed 8-bit wheel/pan, exact physical button validation,
+  internal source markers, balanced splitting and preserved displacement.
+- Receiver topology/endpoint state, bounded queues, transport failures,
+  all-or-nothing frame submission and cleanup.
+- Strict current YAML, direct integer `pixels_per_step` values 20–80 (default
+  40), repository examples, all 25 native button mappings and shared holds.
+- Ordered pointer recognition using actual CG event construction with inert
+  tap/registry substitutes: exact sender matching, readiness after observed
+  input, marker ownership, native/fallback collisions, drag types and release.
+- MMF 2.2.5 source-reference scroll traces at 60/120 Hz: integer buffer,
+  acceleration, 90 ms linear phase, Euler friction, Command/Shift transitions,
+  cancellation and application settings. Values between the upstream slider
+  positions are also accepted; invalid arithmetic fails explicitly.
+- Actual local IPC and session poll/configuration logic with fake output,
+  permission and time; idle prepare/commit, disconnect and console-user changes.
+- Intercepted macOS event construction: pixel fields written after line fields,
+  zero wheel phases, balanced pinch, pointer-space Dock gestures and symbolic
+  hotkey restoration. Display callbacks are stubbed; session polls do not advance
+  animation, and two display callbacks produce two frames without a main-loop
+  wakeup. Tests never post desktop input or alter real hotkeys.
+- 8 CLI and 21 packaging tests, warnings-as-errors builds, Clang analysis,
+  shell syntax and plist validation. Packaging uses fake service commands.
 
-The complete `make check` passed on Apple silicon, macOS 26.6.2, on
-2026-10-20: 43,255,284 report assertions, 558 backend assertions, receiver state
-and descriptor checks, and 15 packaging tests. The packaging tests run the
-actual stop helper against fake launchd/process commands, including delayed
-exit, missing PIDs, timeouts, and adapter-before-daemon shutdown.
+Selected arithmetic and macOS-event suites additionally passed
+UndefinedBehaviorSanitizer and float-cast-overflow checks. Ordered modifier
+regressions reject early global keyboard-state changes. Display add/remove and
+observer/recreation failures use stubs; a bounded real-thread test verifies
+callback shutdown without holding the scroll lock. Source-reference checks establish the implemented
+arithmetic, not identical pointer acceleration or feel on real hardware. GitHub
+CI is configured; no remote run has been accepted yet.
 
-These checks do not construct USB clients, inject input or modify services.
-Selected backend and receiver tests also passed AddressSanitizer and
-UndefinedBehaviorSanitizer. GitHub CI is configured but has not run remotely.
+The final ordered-modifier/display lifecycle changes passed their optimized
+event/preflight tests, Clang analysis and strict app signature verification after
+the integrated gate. Both executables declare macOS 13.0 as the minimum; this is
+build metadata, not runtime acceptance on that system. Physical acceptance of
+this revision remains pending; earlier results below do not establish it.
 
-On 2026-10-21, `make check` passed again after adding `button-probe`, including
-its warnings-as-errors build and Clang analysis. The test counts were unchanged.
-The subsequent feature-parity implementation has its own checks below; none of
-those checks retroactively establish physical acceptance of its new features.
+## Process-cost benchmark
 
-## v0.2 input implementation
-
-The first complete `make check` for the YAML/session implementation passed on
-2026-10-21. In addition to the existing receiver/backend checks, it exercised:
-
-- Strict YAML parsing, bounds, invalid combinations and repository examples.
-- All 25 native source/target pairs, swaps and shared target holds; click/hold/
-  drag recognition, ordered modifiers, cancellation and idle configuration.
-- Pure scroll math, seven speeds, axis/reverse/zoom/application settings and
-  balanced smooth/momentum phases, including cancellation before output starts.
-- Real local socket framing/authentication/queue bounds with fake input sinks;
-  configuration prepare/commit, disconnect and permission fallback.
-- Actual session poll/IPC logic with fake effects and time: permission loss and
-  regrant, persistent action failures, agent-side permission queries, idle-only
-  activation, saving after commit, rejected updates and reconnect recovery.
-- macOS event construction and serialization with intercepted posting: native
-  clicks, navigation, keyboard/media events, pinch, continuous Dock gestures and
-  two-axis scrolling. The seven symbolic actions use an in-memory hotkey API:
-  original enabled/disabled bindings, repeated actions, read/write/enable errors,
-  restoration retries, permission loss and destruction are covered. These tests
-  never post to the desktop or change real hotkey settings.
-- CLI file validation and failure handling, including FIFOs and symlinks.
-- Installer/update/uninstall ownership checks, signed bundle packaging and
-  shutdown ordering. These tests substitute service commands; they do not install.
-
-The configuration, button, scroll, local-channel, receiver-input service,
-session-runtime and macOS event-construction tests also passed
-AddressSanitizer/UndefinedBehaviorSanitizer checks. Clang
-analysis found no diagnostics. These results do not test desktop event delivery,
-TCC approval or real launchd deployment of the new helper.
-
-The final integrated check also passed after the independent review fixes:
-cross-console policy isolation, actor-side TCC queries, permission regrant,
-shortcut preflight and signing-failure retry. It includes 21 packaging tests,
-8 CLI tests and the read-only action-preflight test. All maintained executables
-report minimum macOS 13.0, matching the app metadata; this verifies the build
-target, not runtime acceptance on macOS 13. Strict app signature verification
-and the real installer `--check` passed without changing installed services.
-The ordinary-user preflight does not check the root-only daemon socket;
-installation must still verify its readiness.
-
-| Feature family | Offline coverage | Real macOS/application acceptance |
-| --- | --- | --- |
-| Existing USB/native forwarding | Decoder, backend, capture state | Earlier installed service: primary clicks and all five HID buttons observed |
-| YAML/configuration changes | Parser, CLI, real local IPC with fake sink | New helper deployment pending |
-| Native passthrough/interchange | Full five-button target matrix and lifecycle | New build pending |
-| Click/hold/drag/modifiers | Recognition and arbitration | New build pending |
-| Desktop/navigation/shortcut/media actions | API preflight, intercepted events and fake hotkey restoration | Pending; API availability is insufficient |
-| Smooth/reverse/modified/app-specific scrolling | Pure math, phases and intercepted wheel/pinch encoding | Pending |
-
-The encoding tests exposed a macOS behavior that a pure math test cannot catch:
-setting a scroll event's integer line delta also resets its pixel delta. The
-encoder now writes the intended pixel deltas last, preserving small smooth-scroll
-frames on both axes. A captured regression case failed before this fix and passed
-afterward. Event construction is still not evidence that an application accepts it.
-
-The engine-only benchmark processes ordinary/native-mapped reports in roughly
-25–27 ns/report and the tested mixed-drag stream in roughly 48 ns/report on the
-development Mac (600,000 reports per case). This excludes IPC, scheduling,
-Karabiner, display and application processing; it is not mouse latency.
-
-The broader `make benchmark` check passed on the same Mac on 2026-10-21,
-using `clang++ -std=c++23 -O2`, 32,768 reports per case, one warmup and the median
-of three measured rounds. It exercises the production input service and real
-local socket framing with a common decoder/splitting sink. It verifies report
-counts, button/displacement checksums and expected helper messages.
+`make benchmark` passed on 2026-10-21 with `clang++ -std=c++23 -O2`.
+Each case uses 32,768 reports, one warmup and the median of three rounds. The
+production input service sends into a common decoder/splitting counting sink;
+real local sockets carry configuration, readiness and status only. Checksums
+verify native/marker buttons and all motion/wheel/pan totals.
 
 | Path | Ordinary movement, ns/report | Signed 16-bit extremes, ns/report |
 | --- | ---: | ---: |
-| Direct decoder/split | 28.98 | 1,192.06 |
-| Service without helper | 15.96 | 1,198.63 |
-| Native identity mapping | 168.09 | 1,307.02 |
-| Native button swap | 137.90 | 1,266.60 |
-| Default click/scroll actions | 364.05 | 1,519.49 |
+| Direct decoder/split | 8.93 | 1,258.60 |
+| Service without helper | 15.94 | 1,281.29 |
+| Native identity | 73.86 | 1,332.15 |
+| Native button swap | 74.48 | 1,332.39 |
+| Default remap-source markers | 73.70 | 1,340.01 |
 
-These are noisy process wall-time samples; small ordering differences are not
-evidence that a longer path is faster. The extreme case produces 259 fragments
-per report. Context refreshes and a synthetic 125 Hz service/helper pump are
-included; setup, real clock/console queries, USB, Karabiner and desktop/application
-delivery are excluded. The measurements do not establish end-to-end latency.
+These are noisy wall-time process samples, not end-to-end latency. Small ordering
+differences do not show that a longer path is faster. The extreme case emits
+259 fragments per report. The synthetic 125 Hz control pump is included; setup,
+real console/clock queries, USB, Karabiner, the CG tap, display callbacks and
+application delivery are excluded.
 
-The checked, undeployed artifacts after the event-encoding fixes have SHA-256:
+## Current deployment
+
+The paired build was installed on 2026-10-21 through the existing administrative
+session after the old user helper and receiver stopped cleanly. Installed hashes
+matched the checked artifacts, with root ownership and no group/world writes:
+
+```text
+receiver  5195a68a66871a3ac67ca2730284735ede3b1e00ac0148087bfabb999d8c15ce
+session   8a1db309dc7d493dd683c1403c0cfab2e6599814d6bd52170033b9c78a91c5cd
+```
+
+The annotated current default YAML is saved with mode 0600. Both launchd jobs
+are running. The new helper currently reports Accessibility unavailable; its
+permission prompt has been requested. Receiver reinsert and actual source/tap
+readiness, gesture and scroll acceptance remain pending. No claim of physical
+success is made for these hashes.
+
+## Earlier installed-build acceptance
+
+The earlier checked artifacts installed on 2026-10-21 had SHA-256:
 
 ```text
 receiver  b65f578aa337b350d40a035b42abc6fc40cfcbfac51aa06dc2917c44885883b7
 session   5cb22a2e46616f904099c629777190860866de86fe7f073f16083b6f8185b5ad
 ```
 
-## Installed service checks
+The installed hashes matched the checked builds. Executables, app and service
+files were root-owned and not group/world writable; the accepted configuration
+was user-owned with mode 0600. The official signed Karabiner extension remained
+approved. The logged-in helper had Accessibility permission.
 
-With the receiver absent, the following were checked on the same Mac:
+After reinsert in confirmed **2.4 GHz mode**, all three receiver interfaces were
+acquired without Apple HID binding or USB control writes. The service reported
+`forwarding`, active enhancements, no pending revision and no error. A local
+browser fixture counted trusted events, with the following user confirmation:
 
-- Update stopped the old adapter before replacing its executable.
-- Uninstall released and terminated the virtual mouse before stopping the
-  owned daemon, then removed the adapter's files and launchd jobs. The official
-  signed driver remained installed and enabled.
-- Reinstall started the official daemon and adapter. The backend became ready
-  and the adapter entered `STATE waiting-for-receiver`.
-- Stopping the owned daemon caused launchd to restart it; the adapter exited
-  its failed session and restarted with a ready backend. In one run, an early
-  reconnect failed while the daemon was starting; the next launchd retry became
-  ready about 11 seconds after the interruption.
-- The executable, receipt and service plists had root ownership and no
-  group/world write permission. Both services were children of launchd,
-  independent of the temporary administrative shell.
+- Default primary buttons, double-click, left drag, rear-side Back, front-side
+  Forward, wheel and Shift horizontal scrolling worked. The fixture saw balanced
+  primary-button pairs, double-click, history changes and both scroll axes.
+- Front-side/middle interchange applied without USB reacquisition. Each physical
+  button produced one down/up pair for its target, sustained holds and movement
+  while held. This tested native hold forwarding rather than generated clicks.
+- The gesture example's middle short-click and long-hold Mission Control worked,
+  but continuous dragging was much slower than MMF and enhanced scrolling failed.
+  The original default configuration was restored after that failure.
 
-The installed executable matched the checked build:
+The current changes address the failed paths: drag recognition now reads system
+pointer deltas in order, and smooth animation advances on display frames. The
+older session poll could tick with a timestamp captured before handling a newer
+scroll input, cancelling animation as backwards time; that regression was
+reproduced before replacing the raw-scroll IPC path. Pure tests cannot establish
+that the resulting gestures now feel correct.
 
-```text
-SHA-256 3af2b50f8305015c00f4d3e289aba85af28c7d005f0a23d1d52165b0358fbdf6
-```
+## Service and hardware evidence
 
-## Physical acceptance
+Prior installed-service checks, performed with the receiver absent, confirmed
+clean update shutdown, uninstall/reinstall ordering, owned-daemon recovery and
+launchd operation independent of the temporary administrator shell. Uninstall
+preserved the official signed driver. These are deployment observations for the
+then-installed build, not a substitute for current packaging checks.
 
-The earlier bounded prototype demonstrated working left/right clicks and
-scrolling. Middle and side button press/release events were observed through the
-virtual mouse at the macOS HID layer. This does not establish acceptance of the
-new installed service.
+Earlier nonexclusive HID observation confirmed balanced press/release pairs for
+all five buttons through the virtual mouse. A later observer window containing
+zero events was inconclusive and is not used as evidence. The brief claim that
+2.4 GHz had recovered natively was withdrawn after the mouse was found in
+Bluetooth mode; Bluetooth success is not evidence for receiver recovery.
 
-On 2026-10-21, the installed service acquired all three receiver interfaces and
-entered forwarding. The user confirmed working left/right clicks. A nonexclusive
-observer of the existing virtual mouse received balanced press/release pairs for
-all five buttons: usage 1: 14, usage 2: 2, usage 3: 6, usage 4: 5, usage 5: 7.
-The observer then exited normally without stopping the adapter. This confirms
-the side buttons reach macOS HID; it does not establish application-specific
-navigation or gesture handling.
+The virtual device has no `Transport` property. MMF 2.2.5 requires USB, Bluetooth
+or Bluetooth Low Energy transport when matching devices, which explains why
+its normal device matching excludes this virtual mouse. The project implements
+its own input transformations; it does not claim native MMF device integration.
 
-The virtual device's `Transport` property was absent. Mac Mouse Fix 2.2.5's
-device manager requires USB, Bluetooth or Bluetooth Low Energy transport, so its
-matching rules omit this device. Its gesture integration remains unresolved;
-successful HID forwarding alone does not establish Mac Mouse Fix compatibility.
+## Remaining acceptance
 
-Pending for the current implementation:
+| Area | Current boundary |
+| --- | --- |
+| Exact virtual sender and CG tap | Stub-tested; verify the new installed helper reaches active after real input |
+| Continuous middle drag | New pointer-space path needs user confirmation of tracking/feel |
+| Smooth wheel, Shift wheel, Command pinch | New display path needs application acceptance |
+| Other desktop/shortcut/media actions | Encoding/preflight tested; untested actions remain unaccepted |
+| Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
+| Performance | Process-cost benchmark only; no end-to-end latency measurement |
 
-- Application behavior for middle/side buttons, double-click and drag,
-  including left-button use after both side buttons.
-- Fast movement without a service exit, truncation or unacceptable feel.
-- Capture after installed startup and a deliberate unplug/replug.
-- Sleep/wake recovery, including the documented possible need to replug.
-- Long-session resource use. End-to-end latency has not been measured.
+The focused next check is one receiver reinsert for the new paired build, then
+ordinary/smooth/modified wheel and the already configured middle gesture. A
+failure must be recorded against the exact installed build and active YAML;
+previous successful basic-button tests need not be repeated in full.

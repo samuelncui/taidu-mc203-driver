@@ -92,8 +92,8 @@ class SessionCLI(unittest.TestCase):
 
     def test_yaml_errors_remain_local(self) -> None:
         invalid = self.directory / "invalid.yaml"
-        invalid.write_text("version: 1\nscroll: {speed: 99}\n", encoding="utf-8")
-        self.rejected(invalid, "speed")
+        invalid.write_text("version: 1\nscroll: {pixels_per_step: 999}\n", encoding="utf-8")
+        self.rejected(invalid, "pixels_per_step")
         duplicate = self.directory / "duplicate.yaml"
         duplicate.write_text("version: 1\nversion: 1\n", encoding="utf-8")
         self.rejected(duplicate, "duplicate")
@@ -105,7 +105,7 @@ class SessionCLI(unittest.TestCase):
         self.rejected(malformed)
         # Parsing fails before query(), so this cannot modify an existing agent.
         result = self.run_cli("config", "apply", invalid, "--json", expected=2)
-        self.assertIn("speed", json.loads(result.stdout)["error"])
+        self.assertIn("pixels_per_step", json.loads(result.stdout)["error"])
 
     def test_status_is_read_only_and_always_json(self) -> None:
         result = self.run_cli("status", "--json")

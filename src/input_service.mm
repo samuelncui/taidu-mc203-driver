@@ -2,10 +2,8 @@
 #import <Foundation/Foundation.h>
 #import <SystemConfiguration/SystemConfiguration.h>
 #include "input_service.hpp"
-#include "button_engine.hpp"
 #include "config_revision.hpp"
 #include "input_config.hpp"
-#include "input_policy.hpp"
 #include "input_wire.hpp"
 #include "local_channel.hpp"
 #include "log.hpp"
@@ -40,10 +38,10 @@ struct InputService::Impl {
     LocalChannel peer;
     uid_t peer_uid = uid_t(-1);
     uid_t config_uid = uid_t(-1);
-    ButtonEngine engine{default_config()};
     Config active_config = default_config();
+    uint8_t active_remaps = remap_sources(active_config);
     ContextWire context_state{};
-    bool enabled = false, prepared_sent = false, commit_received = false;
+    bool enabled = false, prepared_sent = false, commit_received = false, output_failed = false;
     uint8_t physical = 0, native_sources = 0, emitted = 0, blocked = 0;
     uint8_t retained_sources = 0;
     std::array<Button, 5> retained_targets{};
@@ -71,11 +69,9 @@ struct InputService::Impl {
         // Never turn a swallowed, still-held gesture button into a surprise
         // native down during fallback. Existing native holds keep their release.
         blocked |= physical & uint8_t(~native_sources);
-        auto cancellation = engine.cancel(time());
-        for (const auto &effect : cancellation.effects) {
-            const auto wire = pack_effect(effect);
-            if (!peer.send(MessageType::effect, bytes(wire))) break;
-        }
+        // Marker releases must not wait for another physical USB report.
+        // Native target holds retain their already-delivered output bits.
+        if ((emitted & ~31u) && !emit(Frame{uint8_t(emitted & 31u)})) output_failed = true;
         enabled = false;
         prepared_sent = commit_received = false;
     }
@@ -93,6 +89,7 @@ struct InputService::Impl {
             retained_targets[i] = active_config.buttons[i] == ButtonMode::button ?
                 active_config.targets[i] : Button(i + 1);
         active_config = default_config();
+        active_remaps = remap_sources(active_config);
         config_uid = uid_t(-1);
     }
     void send_status() {
@@ -109,7 +106,7 @@ struct InputService::Impl {
         switch (message.type) {
         case MessageType::context: {
             ContextWire received{};
-            if (!unpack(message.payload, received) || (received.modifiers & ~31u) || received.ready > 1) {
+            if (!unpack(message.payload, received) || received.ready > 1 || received.version != 2) {
                 disconnect(); break;
             }
             if (!received.ready && context_state.ready) disable();
@@ -140,11 +137,10 @@ struct InputService::Impl {
         }
     }
     void advance_configuration() {
-        if (!enabled && !pending && !active_revision.empty() && context_state.ready && !physical && !blocked) {
-            (void)engine.process(Frame{}, context_state.modifiers, time());
+        if (!enabled && !pending && !active_revision.empty() && context_state.ready && context_state.version == 2 && !physical && !blocked) {
             enabled = true;
         }
-        if (!pending || !context_state.ready || physical || blocked || !engine.idle()) return;
+        if (!pending || !context_state.ready || context_state.version != 2 || physical || blocked) return;
         if (!prepared_sent) {
             // Pause new transformations during the ordered prepare/commit
             // exchange. Pointer input continues through the ordinary path.
@@ -152,9 +148,8 @@ struct InputService::Impl {
             peer.send(MessageType::prepare, pending_revision);
         }
         if (!commit_received || !peer.connected()) return;
-        (void)engine.process(Frame{}, context_state.modifiers, time());
-        engine.configure(*pending);
         active_config = *pending;
+        active_remaps = remap_sources(active_config);
         config_uid = peer_uid;
         active_revision = pending_revision;
         pending.reset(); pending_revision.clear();
@@ -162,39 +157,31 @@ struct InputService::Impl {
         peer.send(MessageType::activated, active_revision);
         send_status();
     }
-    bool result(EngineResult result) {
-        for (const auto &effect : result.effects) {
-            const auto wire = pack_effect(effect);
-            if (!peer.send(MessageType::effect, bytes(wire))) { disconnect(); break; }
-        }
-        return !result.emit_pointer || emit(result.pointer);
-    }
     bool report(const uint8_t *data, size_t length) {
-        if (!data || length != 8 || data[1] || (data[0] & ~31u)) return false;
+        // This is the physical receiver boundary; reserved marker bits are
+        // valid only after this validation, in our virtual HID output.
+        if (output_failed || !data || length != 8 || data[1] || (data[0] & ~31u)) return false;
         Frame frame = decode(data);
         if (enabled && !peer.connected()) disconnect();
+        if (output_failed) return false;
         physical = frame.buttons; blocked &= physical; retained_sources &= physical;
-        if (!enabled || prepared_sent || !peer.connected()) {
-            native_sources = physical & uint8_t(~blocked);
-            frame.buttons = 0;
-            for (size_t i = 0; i < 5; ++i) {
-                if (!(native_sources & (1u << i))) continue;
-                const Button target = retained_sources & (1u << i) ? retained_targets[i] :
+        const uint8_t markers = enabled && !prepared_sent && peer.connected() ? active_remaps : 0;
+        native_sources = physical & uint8_t(~(blocked | markers));
+        frame.buttons = 0;
+        for (size_t i = 0; i < 5; ++i) {
+            const uint8_t source = uint8_t(1u << i);
+            if (native_sources & source) {
+                const Button target = retained_sources & source ? retained_targets[i] :
                     active_config.buttons[i] == ButtonMode::button ? active_config.targets[i] : Button(i + 1);
                 frame.buttons |= button_mask(target);
+            } else if (physical & markers & source) {
+                // Physical middle/rear/front become fixed HID markers 6/7/8.
+                frame.buttons |= uint8_t(1u << (i + 3));
             }
-            return emit(frame);
         }
-        auto transformed = engine.process(frame, context_state.modifiers, time());
-        native_sources = engine.native_buttons();
-        if ((frame.wheel || frame.pan) && needs_scroll_output(active_config)) {
-            const ScrollWire wire{frame.wheel, frame.pan, context_state.modifiers};
-            if (!peer.send(MessageType::scroll, bytes(wire))) disconnect();
-            // A failed send has uncertain delivery. Do not duplicate this step
-            // as native output; later steps use fallback.
-            transformed.pointer.wheel = transformed.pointer.pan = 0;
-        }
-        return result(std::move(transformed));
+        // Motion and wheel stay in the same ordered virtual HID report. The
+        // helper recognizes gestures and scrolls from macOS-normalized events.
+        return emit(frame);
     }
     bool poll() {
         const double time = this->time();
@@ -220,7 +207,7 @@ struct InputService::Impl {
             }
         }
         if (enabled && !peer.connected()) disconnect();
-        if (enabled && !prepared_sent && !result(engine.tick(time))) return false;
+        if (output_failed) return false;
         advance_configuration();
         if (peer.connected() && time - last_status >= 1.0) { last_status = time; send_status(); }
         return true;

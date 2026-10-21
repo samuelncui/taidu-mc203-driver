@@ -6,10 +6,10 @@ CC := xcrun clang
 CXXFLAGS := -std=c++23 -O2 -Wall -Wextra -Werror
 CLIENT_FLAGS := -I deps/karabiner/include -isystem deps/karabiner/vendor/vendor/include
 FRAMEWORKS := -framework Foundation -framework IOKit -framework IOUSBHost -framework SystemConfiguration
-SESSION_FRAMEWORKS := -framework AppKit -framework ApplicationServices -framework Carbon
+SESSION_FRAMEWORKS := -framework AppKit -framework ApplicationServices -framework Carbon -framework CoreVideo -framework IOKit
 YAML_FLAGS := -I deps/libyaml/include -DYAML_DECLARE_STATIC -DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 -DYAML_VERSION_STRING='"0.2.5"'
 YAML_OBJECTS := build/yaml-api.o build/yaml-reader.o build/yaml-scanner.o build/yaml-parser.o
-INPUT_OBJECTS := build/button_engine.o build/input_config.o build/local_channel.o $(YAML_OBJECTS)
+INPUT_OBJECTS := build/input_config.o build/local_channel.o $(YAML_OBJECTS)
 DEPENDENCY_REVISION := ac836ed8a974cd5182495251855cabdb762f50cb
 
 .PHONY: all check check-deps test benchmark analyze clean
@@ -42,7 +42,7 @@ build/%.o: src/%.cpp Makefile | build
 build/%.o: src/%.mm Makefile | build
 	$(CXX) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 
-build/mc203se: build/session_main.o build/mac_effects.o build/scroll_engine.o build/input_config.o build/local_channel.o $(YAML_OBJECTS)
+build/mc203se: build/session_main.o build/pointer_input.o build/button_engine.o build/mac_effects.o build/scroll_engine.o build/input_config.o build/local_channel.o $(YAML_OBJECTS)
 	$(CXX) $^ $(SESSION_FRAMEWORKS) -o $@
 
 build/MC203SE.app/Contents/MacOS/mc203se: build/mc203se scripts/app/Info.plist
@@ -84,8 +84,11 @@ build/mac-effects-readonly-tests: tests/mac_effects_readonly_tests.mm build/mac_
 build/mac-effects-event-tests: tests/mac_effects_event_tests.mm build/mac_effects.o build/scroll_engine.o
 	$(CXX) $(CXXFLAGS) -fobjc-arc -Wl,-export_dynamic $^ $(SESSION_FRAMEWORKS) -o $@
 
-build/session-runtime-tests: tests/session_runtime_tests.mm src/session_main.mm src/mac_effects.hpp build/input_config.o build/local_channel.o $(YAML_OBJECTS)
-	$(CXX) $(CXXFLAGS) -fobjc-arc $< build/input_config.o build/local_channel.o $(YAML_OBJECTS) $(SESSION_FRAMEWORKS) -o $@
+build/pointer-input-tests: tests/pointer_input_tests.mm build/pointer_input.o build/button_engine.o
+	$(CXX) $(CXXFLAGS) -fobjc-arc -Wl,-export_dynamic $^ $(SESSION_FRAMEWORKS) -o $@
+
+build/session-runtime-tests: tests/session_runtime_tests.mm src/session_main.mm src/mac_effects.hpp build/scroll_engine.o build/input_config.o build/local_channel.o $(YAML_OBJECTS)
+	$(CXX) $(CXXFLAGS) -fobjc-arc $< build/scroll_engine.o build/input_config.o build/local_channel.o $(YAML_OBJECTS) $(SESSION_FRAMEWORKS) -o $@
 
 build/input-path-benchmark: tests/input_path_benchmark.mm build/input_service.o $(INPUT_OBJECTS)
 	$(CXX) $(CXXFLAGS) -fobjc-arc $^ -framework Foundation -framework SystemConfiguration -o $@
@@ -93,7 +96,7 @@ build/input-path-benchmark: tests/input_path_benchmark.mm build/input_service.o 
 benchmark: build/input-path-benchmark
 	./build/input-path-benchmark
 
-test: build/report-tests build/backend-tests build/receiver-tests build/input-config-tests build/button-engine-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
+test: build/pointer-input-tests build/report-tests build/backend-tests build/receiver-tests build/input-config-tests build/button-engine-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
 	./build/report-tests
 	./build/backend-tests
 	./build/receiver-tests
@@ -102,6 +105,7 @@ test: build/report-tests build/backend-tests build/receiver-tests build/input-co
 	./build/scroll-engine-tests
 	./build/local-channel-tests
 	./build/input-service-tests
+	./build/pointer-input-tests
 	./build/mac-effects-readonly-tests
 	./build/mac-effects-event-tests
 	./build/session-runtime-tests
@@ -113,6 +117,7 @@ analyze: check-deps | build
 	$(CXX) --analyze $(CXXFLAGS) $(CLIENT_FLAGS) src/virtual_mouse_backend.cpp -o build/backend-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) tools/button_probe.cpp -o build/button-probe-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc src/input_service.mm -o build/input-service-analysis.plist
+	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc src/pointer_input.mm -o build/pointer-input-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc src/session_main.mm -o build/session-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc src/mac_effects.mm -o build/mac-effects-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) -I deps/libyaml/include src/input_config.cpp -o build/config-analysis.plist

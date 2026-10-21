@@ -85,6 +85,20 @@ int main() {
     auto state = connected();
     Session session(state, wire.sender());
     session.initialize(); wire.respond(0); ready(state);
+    check(report(session, frame(0)), "marker transport arms"); wire.respond(1);
+    check(report(session, frame(255, 128)), "internal native and marker buttons submit");
+    uint32_t buttons = 0;
+    std::memcpy(&buttons, wire.sent[2].bytes.data() + 3, 4);
+    check(buttons == 255, "official pointing report preserves native and marker bits");
+    std::memcpy(&buttons, wire.sent[3].bytes.data() + 3, 4);
+    check(buttons == 255, "split motion fragments retain all markers");
+    session.close(std::chrono::milliseconds(0));
+  }
+  {
+    FakeWire wire;
+    auto state = connected();
+    Session session(state, wire.sender());
+    session.initialize(); wire.respond(0); ready(state);
     check(report(session, frame(0)), "queue test arms"); wire.respond(1);
     check(report(session, frame(1, -32768)), "259 fragment frame fits budget");
     const auto before = wire.sent.size();

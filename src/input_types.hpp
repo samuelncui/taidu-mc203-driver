@@ -48,9 +48,9 @@ struct Binding {
     Action action;
 };
 struct ScrollConfig {
-    bool smooth = false;
-    bool reverse = false;
-    unsigned speed = 4; // Seven positions, 1..7 => 20..80 pixels per wheel step.
+    bool smooth = true;
+    bool reverse = true; // MMF direction -1: invert the system wheel event.
+    unsigned pixels_per_step = 40; // Base pixels per detent; MMF default, range 20..80.
     bool horizontal_modifier = true;
     bool zoom_modifier = true;
 };

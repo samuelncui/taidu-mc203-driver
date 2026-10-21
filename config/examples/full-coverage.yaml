@@ -32,6 +32,10 @@ bindings:
     modifiers: [command, option]
     held: [{button: middle, clicks: 2}, {button: rear_side, clicks: 3}]
     action: original_click
-scroll: {smooth: true, reverse: true, speed: 7, horizontal_modifier: true, zoom_modifier: true}
+# Base pixels per detent; 40 is the MMF default. Only used with smooth: true.
+# 每格基础像素；40 为 MMF 默认值，仅在 smooth: true 时生效。
+# Smaller values scroll slower. Consecutive acceleration and inertia add travel.
+# 数值越小越慢；连续滚动加速和惯性会增加实际滚动距离。
+scroll: {smooth: true, reverse: true, pixels_per_step: 80, horizontal_modifier: true, zoom_modifier: true}
 applications:
   - {bundle_id: com.apple.Terminal, smooth: false, horizontal_modifier: false, zoom_modifier: false}
