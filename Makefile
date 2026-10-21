@@ -5,7 +5,7 @@ FRAMEWORKS := -framework Foundation -framework IOKit -framework IOUSBHost
 DEPENDENCY_REVISION := ac836ed8a974cd5182495251855cabdb762f50cb
 
 .PHONY: all check check-deps test analyze clean
-all: build/mc203se-receiver build/capture-reset-probe
+all: build/mc203se-receiver build/capture-reset-probe build/button-probe
 
 build:
 	mkdir -p build
@@ -28,6 +28,9 @@ build/mc203se-receiver: build/receiver.o build/backend.o
 build/capture-reset-probe: tools/capture_reset_probe.mm src/receiver_state.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) -fobjc-arc $< $(FRAMEWORKS) -o $@
 
+build/button-probe: tools/button_probe.cpp Makefile | build
+	$(CXX) $(CXXFLAGS) $< -framework CoreFoundation -framework IOKit -o $@
+
 build/report-tests: tests/report_tests.cpp src/report.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) $< -o $@
 
@@ -47,6 +50,7 @@ analyze: check-deps | build
 	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc src/receiver.mm -o build/receiver-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) $(CLIENT_FLAGS) src/virtual_mouse_backend.cpp -o build/backend-analysis.plist
 	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc tools/capture_reset_probe.mm -o build/probe-analysis.plist
+	$(CXX) --analyze $(CXXFLAGS) tools/button_probe.cpp -o build/button-probe-analysis.plist
 
 check: all test analyze
 	@for script in scripts/*.sh; do sh -n "$$script" || exit; done

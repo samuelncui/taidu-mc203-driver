@@ -16,3 +16,9 @@ licenses before distributing binaries.
 The separately installed official Karabiner package provides its signed daemon
 and DriverKit extension. This repository does not redistribute or modify that
 package and is not affiliated with its maintainers.
+
+`compat/mac-mouse-fix` contains an optional source patch for Mac Mouse Fix
+2.2.5 at revision `c4340078240f19e3ad457de8289179c5a7c096ed`, with its MIT
+copyright and license notice. The patch is not built or installed by this
+project. Newer Mac Mouse Fix versions use a different license; this notice
+does not cover code from those versions.
