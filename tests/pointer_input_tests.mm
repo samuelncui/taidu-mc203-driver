@@ -624,6 +624,85 @@ void motion_cancellation_preserves_delivered_fallback_hold() {
     assert(up && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber) == 3); release(up);
     assert(p.idle() && effects.empty() && released_buttons.empty());
 }
+void movement_burst_preserves_pending_button_release() {
+    for (unsigned device : {0u,1u}) {
+        auto p = input(); auto c = drag_config();
+        c.bindings = {{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
+        assert(ready(p,c)); p.configure(c);
+        observe(270000); auto down = tap(kCGEventOtherMouseDown,270000);
+        assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber) == 2); release(down);
+        observe(270001,5,false); // HID release waits behind a burst of movement callbacks.
+        for (uint64_t stamp = 270002; stamp <= 270065; ++stamp) observe_motion(stamp,device);
+        auto up = tap(kCGEventOtherMouseUp,270001);
+        assert(up && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber) == 2); release(up);
+        assert(p.idle() && p.tick(time_now) && p.error().empty() && effects.empty());
+        p.stop(); assert(released_buttons.empty()); // Real up already balanced the rewritten down.
+    }
+}
+void overlapping_hid_presses_keep_future_motion_evidence() {
+    enum class Evidence { missing, confirmed, evicted };
+    for (const auto evidence : {Evidence::missing,Evidence::confirmed,Evidence::evicted}) {
+        auto p = input(); auto c = drag_config(); assert(ready(p,c)); p.configure(c);
+        observe(280000); assert(!tap(kCGEventOtherMouseDown,280000));
+        observe(280001,5,false);
+        observe(280010); observe_motion(280011); observe(280012,5,false);
+        if (evidence == Evidence::evicted)
+            for (uint64_t stamp = 280013; stamp <= 280076; ++stamp) observe_motion(stamp);
+        // The next HID press is already buffered before this first CG release.
+        assert(!tap(kCGEventOtherMouseUp,280001));
+        assert(effects.size() == 1 && effects[0].action.type == ActionType::back);
+        assert(!tap(kCGEventOtherMouseDown,280010));
+        if (evidence == Evidence::confirmed) release(tap(kCGEventOtherMouseDragged,280011,5,0,0,8));
+        assert(!tap(kCGEventOtherMouseUp,280012));
+        assert(p.idle() && p.tick(time_now) && p.error().empty());
+        if (evidence == Evidence::confirmed) {
+            assert(effects.size() == 3 && effects[1].phase == Phase::begin && effects[2].phase == Phase::end);
+            assert(p.diagnostic().empty());
+        } else {
+            assert(effects.size() == 1 && !p.diagnostic().empty()); // Cancel, never manufacture another click.
+        }
+    }
+}
+void button_evidence_overflow_fails_without_stuck_output() {
+    for (bool fallback : {false,true}) {
+        auto p = input(); auto c = drag_config();
+        if (fallback) c.bindings = {{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
+        assert(ready(p,c)); p.configure(c);
+        observe(290000); auto down = tap(kCGEventOtherMouseDown,290000);
+        if (fallback) { assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber) == 2); release(down); }
+        else assert(!down);
+        observe(290001,5,false);
+        for (uint64_t stamp = 290002; stamp <= 290065; ++stamp) observe(stamp,5,true,1);
+        auto up = tap(kCGEventOtherMouseUp,290001);
+        assert(up && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber) == 5); release(up);
+        assert(!p.tick(time_now) && !p.error().empty() && !p.diagnostic().empty());
+        assert(p.observations()[unsigned(PointerInput::Family::buttons)] == PointerInput::Observation::fault);
+        assert(effects.empty());
+        // Unknown and foreign input stays unchanged even during failure.
+        auto foreign = tap(kCGEventOtherMouseDown,290066,5,0,999);
+        assert(foreign && CGEventGetIntegerValueField(foreign,kCGMouseEventButtonNumber) == 5); release(foreign);
+        // Session handles tick failure by stopping, balancing only owned output.
+        p.stop(); assert(p.idle() && released_buttons.size() == (fallback ? 1u : 0u));
+        if (fallback) assert(released_buttons[0] == 2);
+        c = drag_config(); assert(ready(p,c)); p.configure(c);
+        observe(290067); assert(!tap(kCGEventOtherMouseDown,290067));
+        observe(290068,5,false); assert(!tap(kCGEventOtherMouseUp,290068));
+        assert(p.idle() && p.tick(time_now) && p.error().empty() && p.diagnostic().empty());
+        assert(effects.size() == 1 && effects[0].action.type == ActionType::back);
+    }
+}
+void authoritative_buttons_before_hid_do_not_create_false_loss() {
+    auto p = input(); auto c = drag_config(); assert(ready(p,c)); p.configure(c);
+    for (uint64_t stamp = 300000; stamp < 300200; stamp += 2) {
+        // Direct sender identity is sufficient before its read-only HID alias.
+        assert(!tap(kCGEventOtherMouseDown,stamp,5,0,target)); observe(stamp);
+        assert(!tap(kCGEventOtherMouseUp,stamp + 1,5,0,target)); observe(stamp + 1,5,false);
+        auto alias = tap(kCGEventOtherMouseUp,stamp + 1);
+        assert(alias && CGEventGetIntegerValueField(alias,kCGMouseEventButtonNumber) == 5); release(alias);
+        assert(p.idle() && p.tick(time_now) && p.error().empty() && p.diagnostic().empty());
+    }
+    assert(effects.size() == 100);
+}
 void motion_lifecycle_and_authoritative_sender() {
     auto p = input(); auto c = drag_config(); c.bindings.erase(c.bindings.begin() + 1);
     assert(ready(p,c)); p.configure(c);
@@ -750,6 +829,9 @@ int main() { @autoreleasepool {
     delayed_click_gap_and_directional_release_are_cancelled(); ambiguous_owned_release_fails_without_stuck_output();
     target_conflict_cancels_released_multiclick();
     motion_cancellation_preserves_delivered_fallback_hold();
+    movement_burst_preserves_pending_button_release(); overlapping_hid_presses_keep_future_motion_evidence();
+    button_evidence_overflow_fails_without_stuck_output();
+    authoritative_buttons_before_hid_do_not_create_false_loss();
     native_collision_and_fallback(); fallback_cleanup_preserves_native_holds();
     directional_drag_keeps_source_and_release_boundaries(); modifiers_wheel_failure_and_restart();
     assert(manager_opens == manager_closes && !manager_scheduled);

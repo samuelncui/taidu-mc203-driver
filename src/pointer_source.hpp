@@ -52,25 +52,30 @@ public:
     // records when it changes. Same-device aliases are duplicate evidence.
     Match observe(Key key, uint64_t source, uint64_t target) {
         if (!key.valid() || !source || !target) return {};
-        for (std::size_t i = 0; i < size_; ++i) {
-            auto &record = records_[i];
+        auto &cache = key.kind == Kind::button ? buttons_ : axes_;
+        for (std::size_t i = 0; i < cache.size; ++i) {
+            auto &record = cache.records[i];
             if (record.key != key) continue;
             record.target_seen |= source == target;
             if (record.source != source) record.source = 0;
             return record.match();
         }
-        if (size_ == records_.size()) {
-            for (std::size_t i = 1; i < size_; ++i) records_[i - 1] = records_[i];
-            --size_;
+        if (cache.size == cache.records.size()) {
+            const auto &oldest = cache.records[0];
+            if (key.kind == Kind::button && oldest.target_seen && !oldest.consumed)
+                lost_button_evidence_ = true;
+            for (std::size_t i = 1; i < cache.size; ++i) cache.records[i - 1] = cache.records[i];
+            --cache.size;
         }
-        records_[size_++] = {key, source, source == target, false};
-        return records_[size_ - 1].match();
+        cache.records[cache.size++] = {key, source, source == target, false};
+        return cache.records[cache.size - 1].match();
     }
 
     Match take(Key key) {
         if (!key.valid()) return {};
-        for (std::size_t i = 0; i < size_; ++i) {
-            auto &record = records_[i];
+        auto &cache = key.kind == Kind::button ? buttons_ : axes_;
+        for (std::size_t i = 0; i < cache.size; ++i) {
+            auto &record = cache.records[i];
             if (record.key != key) continue;
             const auto match = record.match();
             record.consumed = true;
@@ -79,7 +84,10 @@ public:
         return {};
     }
 
-    void clear() { size_ = 0; }
+    // Losing a pending target transition can strand a rewritten button hold.
+    // The owner must stop enhancements and balance its output, not guess input.
+    bool lost_button_evidence() const { return lost_button_evidence_; }
+    void clear() { buttons_.size = axes_.size = 0; lost_button_evidence_ = false; }
 
 private:
     struct Record {
@@ -93,8 +101,14 @@ private:
             return {state, source, target_seen};
         }
     };
-    std::array<Record, 64> records_{};
-    std::size_t size_ = 0;
+    struct Cache {
+        std::array<Record, 64> records{};
+        std::size_t size = 0;
+    };
+    // Axis traffic must never evict pending button transitions. Both caches
+    // retain consumed entries until FIFO eviction to reject late aliases.
+    Cache buttons_, axes_;
+    bool lost_button_evidence_ = false;
 };
 
 } // namespace mc203se::input

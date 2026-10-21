@@ -117,12 +117,13 @@ void capacity_and_lifecycle() {
     expect(sources, Key::motion(2), State::ambiguous, 0, true);
     sources.observe(Key::motion(3), target, target);
     expect(sources, Key::motion(3), State::consumed, target, true);
-    sources.observe(Key::button(66, 0, true), foreign, target);
+    sources.observe(Key::wheel(66, Axis::horizontal), foreign, target);
     expect(sources, Key::motion(2), State::missing); // Whole conflict evicted.
     for (uint64_t stamp = 4; stamp <= 64; ++stamp)
         expect(sources, Key::motion(stamp), State::unique, target, true);
     expect(sources, Key::wheel(65, Axis::vertical), State::unique, foreign);
-    expect(sources, Key::button(66, 0, true), State::unique, foreign);
+    expect(sources, Key::wheel(66, Axis::horizontal), State::unique, foreign);
+    assert(!sources.lost_button_evidence());
 
     sources.clear();
     expect(sources, Key::motion(3), State::missing);
@@ -140,6 +141,51 @@ void capacity_and_lifecycle() {
     for (uint64_t stamp = 1; stamp <= 64; ++stamp)
         expect(sources, Key::motion(stamp), State::unique, foreign, true);
 }
+
+void axis_pressure_does_not_age_buttons() {
+    PointerSource sources;
+    const auto down = Key::button(1, 5, true), up = Key::button(2, 5, false);
+    sources.observe(down, target, target);
+    expect(sources, down, State::unique, target, true);
+    sources.observe(up, target, target);
+    for (uint64_t stamp = 3; stamp <= 1000; ++stamp) {
+        sources.observe(Key::motion(stamp), stamp % 2 ? target : foreign, target);
+        sources.observe(Key::wheel(stamp, Axis::vertical), foreign, target);
+    }
+    expect(sources, up, State::unique, target, true);
+    // Late aliases cannot reauthorize a consumed button after an axis burst.
+    sources.observe(down, target, target);
+    expect(sources, down, State::consumed, target, true);
+    assert(!sources.lost_button_evidence());
+    sources.clear();
+    expect(sources, up, State::missing);
+}
+
+void button_overflow_reports_only_unconsumed_target_loss() {
+    struct Case { uint64_t first, second; bool consumed, lost; };
+    for (const auto &value : {Case{target,0,false,true}, Case{target,0,true,false},
+            Case{target,foreign,false,true}, Case{foreign,target,true,false},
+            Case{foreign,0,false,false}, Case{foreign,another,false,false}}) {
+        PointerSource sources;
+        const auto key = Key::button(1, 5, false);
+        sources.observe(key,value.first,target);
+        if (value.second) sources.observe(key,value.second,target);
+        if (value.consumed) (void)sources.take(key);
+        for (uint64_t stamp = 2; stamp <= 64; ++stamp)
+            sources.observe(Key::button(stamp,5,true),foreign,target);
+        assert(!sources.lost_button_evidence()); // Full, no eviction yet.
+        sources.observe(Key::button(65,5,true),foreign,target);
+        expect(sources,key,State::missing);
+        assert(sources.lost_button_evidence() == value.lost);
+        // Neither late evidence nor consumption can undo a reported loss.
+        sources.observe(key,target,target);
+        expect(sources,key,State::unique,target,true);
+        assert(sources.lost_button_evidence() == value.lost);
+        sources.clear();
+        assert(!sources.lost_button_evidence());
+        expect(sources,key,State::missing);
+    }
+}
 }
 
 int main() {
@@ -147,5 +193,7 @@ int main() {
     duplicates_conflicts_and_late_aliases();
     invalid_input();
     capacity_and_lifecycle();
+    axis_pressure_does_not_age_buttons();
+    button_overflow_reports_only_unconsumed_target_loss();
     std::puts("pointer source tests passed");
 }
