@@ -91,9 +91,13 @@ Only the selected virtual device's registry ID is eligible. Multiple object
 references to that same ID are aliases; different observed sources sharing one
 key are ambiguous and pass unchanged. Movement and dragged events use a separate
 exact-timestamp key backed by relative X/Y observations; wheel events still
-require a direct sender and cannot borrow axis evidence. The 64-record matcher
-consumes each match once, retains consumed records to reject replay, evicts whole
-keys and clears on configuration/device lifecycle changes.
+require a direct sender and cannot borrow axis evidence. The matcher keeps
+separate 64-record button and axis caches, so movement cannot evict a pending
+button release. It consumes each match once, retains consumed records to reject
+replay, evicts whole keys and clears on configuration/device lifecycle changes.
+Directly identified CG buttons are remembered as consumed even before their HID
+aliases arrive. Losing an unconsumed target button record fails enhancements
+explicitly; orderly shutdown balances only the helper's delivered fallback holds.
 It never guesses from temporal proximity or reattributes nonzero-sender or
 process-generated events. On the tested macOS, HID-head button timestamps are
 raw Mach ticks matching IOHIDValue; session timestamps have already changed.
@@ -131,9 +135,14 @@ certify motion or wheel delivery.
 During a held remap-source button, a bounded continuity ledger records nonzero
 target HID movement and exact attributed CG confirmations, accepting either
 arrival order. Before an action, timer decision or final release, already
-observed movement without confirmation cancels recognition. Eviction of pending
-evidence remains a fault for that interaction. Gesture distances still use
-macOS-processed deltas; raw HID counts are only evidence.
+observed movement without confirmation cancels recognition. Final release retires
+only timestamps through that release; already-buffered later observations and
+confirmations belong to future presses. Evicted pending evidence is retained as
+a bounded timestamp interval, including loss before a CG press arrives. Only
+intersecting interaction decisions are cancelled; gaps within that interval can
+be conservatively rejected. Released timestamps cannot return through late HID
+aliases. Gesture distances still use macOS-processed deltas; raw HID counts are
+only evidence.
 
 Cancellation discards pending clicks, holds and directions, and cancels an
 actually started continuous output exactly once. It preserves already delivered

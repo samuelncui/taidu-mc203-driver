@@ -61,9 +61,9 @@ static void overflow_is_conservative() {
     gate.confirm(65); // Evicts active, unconfirmed raw evidence at 1.
     gate.confirm(1); // A later confirmation cannot repair an unknown eviction.
     assert(gate.pending(65));
-    gate.end();
+    gate.end(65);
     assert(!gate.pending(65));
-    gate.begin(1);
+    gate.begin(66);
     assert(!gate.pending(65));
 
     // Evicting confirmed or unrelated earlier raw records does not lose proof.
@@ -94,21 +94,123 @@ static void lifecycle_and_invalid_timestamps() {
     gate.begin(0); gate.observe(0); gate.confirm(0);
     assert(!gate.pending(1));
     gate.observe(1);
-    gate.end();
-    gate.begin(1);
+    gate.end(1);
+    gate.begin(2);
     assert(!gate.pending(1)); // Completed epochs cannot donate raw evidence.
     gate.confirm(2);
-    gate.end();
-    gate.begin(2); gate.observe(2);
-    assert(gate.pending(2)); // Nor can they donate confirmation.
+    gate.end(2);
+    gate.begin(3); gate.observe(3);
+    assert(gate.pending(3)); // Completed confirmation cannot cover later input.
     gate.clear();
     assert(!gate.pending(2));
     gate.observe(2); gate.confirm(2); gate.begin(2);
     assert(!gate.pending(2));
     constexpr uint64_t last = std::numeric_limits<uint64_t>::max();
-    gate.end(); gate.begin(last); gate.observe(last);
+    gate.end(2); gate.begin(last); gate.observe(last);
     assert(!gate.pending(last - 1) && gate.pending(last));
     gate.confirm(last);
+    assert(!gate.pending(last));
+}
+
+static void release_preserves_future_evidence() {
+    MotionContinuity gate;
+    gate.begin(100);
+    gate.observe(140);
+    gate.observe(150);
+    gate.observe(210); // Next press HID arrived before this press CG up.
+    gate.confirm(220); // Preserve future confirmation too.
+    gate.end(150);
+    assert(!gate.pending(250));
+    gate.begin(200);
+    assert(!gate.pending(209) && gate.pending(210));
+    gate.confirm(210);
+    gate.observe(220);
+    assert(!gate.pending(220));
+    // Late aliases from a retired press must not create new evidence or loss.
+    for (uint64_t stamp = 1; stamp <= 150; ++stamp) gate.observe(stamp);
+    assert(!gate.pending(220));
+    gate.end(220);
+    gate.begin(221);
+    assert(!gate.pending(250));
+
+    // The precise inclusive cutoff does not turn end into a lifecycle reset.
+    gate.clear();
+    gate.observe(149); gate.observe(150); gate.observe(151);
+    gate.end(150);
+    gate.begin(150);
+    assert(!gate.pending(150) && gate.pending(151));
+    gate.confirm(151);
+    assert(!gate.pending(151));
+}
+
+static void overflow_survives_release_and_inactive_epochs() {
+    for (bool active : {false, true}) {
+        MotionContinuity gate;
+        if (active) gate.begin(100);
+        gate.observe(250); // Future, unresolved evidence will be evicted.
+        for (uint64_t stamp = 300; stamp < 364; ++stamp) gate.confirm(stamp);
+        if (!active) gate.begin(100);
+        assert(!gate.pending(150)); // Future loss cannot reject an earlier click.
+        gate.end(150);
+        gate.begin(200);
+        assert(!gate.pending(249) && gate.pending(250));
+        gate.confirm(250); // Eviction loss cannot be reconstructed reliably.
+        assert(gate.pending(250));
+        gate.end(250);
+        gate.begin(251);
+        assert(!gate.pending(364)); // Retired loss does not poison later presses.
+    }
+
+    MotionContinuity gate;
+    gate.begin(100);
+    gate.observe(120);
+    gate.observe(250);
+    for (uint64_t stamp = 300; stamp < 364; ++stamp) gate.confirm(stamp);
+    assert(!gate.pending(119) && gate.pending(120));
+    gate.end(150); // Retire the past portion, keep future loss conservatively.
+    gate.begin(200);
+    assert(gate.pending(250));
+    gate.end(250);
+    gate.begin(251);
+    assert(!gate.pending(364));
+
+    // Pre-press overflow from earlier timestamps cannot poison this press.
+    gate.clear();
+    for (uint64_t stamp = 1; stamp <= 65; ++stamp) gate.observe(stamp);
+    gate.end(65);
+    gate.begin(100);
+    for (uint64_t stamp = 1; stamp <= 65; ++stamp) gate.observe(stamp);
+    assert(!gate.pending(150));
+}
+
+static void release_timestamp_extremes() {
+    constexpr uint64_t last = std::numeric_limits<uint64_t>::max();
+    MotionContinuity gate;
+    gate.observe(1);
+    gate.confirm(last);
+    gate.end(0);
+    gate.begin(1);
+    assert(gate.pending(1)); // Zero release cannot retire positive evidence.
+    gate.confirm(1); gate.observe(last);
+    assert(!gate.pending(last)); // Future MAX confirmation survived end(0).
+    gate.end(last);
+    gate.begin(last);
+    gate.observe(last);
+    assert(!gate.pending(last)); // Retired boundary ignores late aliases.
+    gate.clear();
+    gate.observe(last);
+    gate.begin(last);
+    assert(gate.pending(last)); // True lifecycle reset accepts a fresh stream.
+
+    // Trimming a loss that reaches MAX must not overflow the boundary.
+    gate.clear();
+    gate.observe(last - 1); gate.observe(last);
+    for (uint64_t stamp = 1; stamp <= 64; ++stamp) gate.confirm(stamp);
+    gate.end(last - 1);
+    gate.begin(last);
+    assert(gate.pending(last));
+    gate.end(last);
+    gate.begin(last);
     assert(!gate.pending(last));
 }
 
@@ -117,5 +219,8 @@ int main() {
     before_click_and_hold();
     overflow_is_conservative();
     lifecycle_and_invalid_timestamps();
+    release_preserves_future_evidence();
+    overflow_survives_release_and_inactive_epochs();
+    release_timestamp_extremes();
     std::puts("motion continuity tests passed");
 }

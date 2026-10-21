@@ -135,6 +135,13 @@ struct PointerInput::Impl {
         }
     }
     bool fail(std::string reason) { failed = true; error = std::move(reason); return false; }
+    void check_button_evidence() {
+        if (failed || !sources.lost_button_evidence()) return;
+        observed[unsigned(Family::buttons)] = Observation::fault;
+        diagnostic = "Pending target button identity evidence was evicted";
+        // Session handles failure by stopping and balancing only owned output.
+        fail("Target button identity evidence lost; restart enhancements");
+    }
     bool cancel_recognition(double time) {
         // Only synthetic recognition is cancelled. Already-delivered native
         // fallback holds retain their real release path.
@@ -174,12 +181,14 @@ struct PointerInput::Impl {
     static void button_value(void *context, IOReturn status, void *, IOHIDValueRef value) {
         if (status != kIOReturnSuccess || !value) return;
         auto &s = *static_cast<Impl *>(context);
+        if (s.failed) return;
         const auto element = IOHIDValueGetElement(value);
         const unsigned page = IOHIDElementGetUsagePage(element);
         const unsigned usage = IOHIDElementGetUsage(element);
         if (page == 9 && usage >= 1 && usage <= 8) {
             s.sources.observe(PointerSource::Key::button(IOHIDValueGetTimeStamp(value), usage - 1,
                 IOHIDValueGetIntegerValue(value) != 0), button_device_id(IOHIDElementGetDevice(element)),s.button_device);
+            s.check_button_evidence();
         } else if (page == 1 && (usage == 0x30 || usage == 0x31) && IOHIDElementIsRelative(element)) {
             const auto stamp = IOHIDValueGetTimeStamp(value);
             const auto id = button_device_id(IOHIDElementGetDevice(element));
@@ -270,7 +279,12 @@ struct PointerInput::Impl {
                 // On the supported macOS, anonymous CGHID button timestamps
                 // are the original Mach ticks, exactly as in IOHIDValue.
                 // Session-tap timestamps are rewritten; never use a time window.
-                observed = s.sources.take(PointerSource::Key::button(CGEventGetTimestamp(event), unsigned(button), down(type)));
+                const auto key = PointerSource::Key::button(CGEventGetTimestamp(event), unsigned(button), down(type));
+                // A directly identified CG event may precede its HID alias.
+                // Remember it as consumed so that alias cannot look pending.
+                if (sender && sender == s.sender) s.sources.observe(key,s.button_device,s.button_device);
+                observed = s.sources.take(key);
+                s.check_button_evidence();
             }
         } else if (movement(type)) {
             // Dragged events can lose the embedded sender too. Exact HID
@@ -406,11 +420,11 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
         // gaps before ending its epoch, even when this frame emits no effect.
         if (!s.held && s.needs_motion && s.continuity.pending(CGEventGetTimestamp(event)) &&
             !s.cancel_incomplete(time)) {
-            s.continuity.end(); return nullptr;
+            s.continuity.end(CGEventGetTimestamp(event)); return nullptr;
         }
         auto result = s.engine.process({s.held}, s.flags, time);
         const bool delivered = s.deliver(result,time,CGEventGetTimestamp(event));
-        if (!s.held) s.continuity.end();
+        if (!s.held) s.continuity.end(CGEventGetTimestamp(event));
         if (!delivered) return nullptr;
         s.fallback = s.engine.native_buttons();
         if (!((before ^ (s.native | s.fallback)) & bit)) return nullptr;

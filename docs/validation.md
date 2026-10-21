@@ -298,7 +298,7 @@ events, while each recognized release produced a synthesized middle click. The
 recognizer therefore treated an incomplete input stream as a stationary click.
 
 The [input provenance and cancellation change](design.md#input-provenance-and-interaction-cancellation)
-replaces the separate source matcher with one exact-key cache and removes the
+replaces the separate source matcher with one exact-key matcher and removes the
 public pretrusted-sender processing entry. Readiness now means permission, a live
 tap and one selected virtual service; it does not wait for manual movement or
 certify every event family. Status separately reports five family observations
@@ -316,6 +316,17 @@ leak before its fix. Ambiguous owned releases fail enhancements and orderly
 shutdown balances only the helper's fallback holds. Other callback tests confirm
 that cancellation preserves delivered native/fallback holds and their releases.
 
+Review found two ordering/capacity defects, both reproduced by new production
+callback regressions against `334c36f`: an axis burst evicted a pending button up
+and stranded a rewritten middle hold; ending one CG press erased already-buffered
+motion for the next press and emitted a false click. The fixes isolate button
+capacity, fail explicitly on loss of pending target button evidence, and retire
+continuity evidence only through the actual release timestamp. Regressions cover
+target and foreign axis bursts, owned-output cleanup on button overflow, future
+motion/confirmation and overflow across press boundaries. A CG-before-HID control
+also reproduced and prevented false overflow errors from late aliases. These
+checks use production callbacks with inert devices/taps and intercepted posting.
+
 This source is not installed. Its required OS timestamp/order/coalescing
 assumptions remain unverified: tests establish behavior for supplied evidence,
 not complete real-world delivery. Coalescing can cause conservative cancellation;
@@ -326,14 +337,16 @@ positive control; a device-scoped accelerated stream is still unqualified.
 Both diagnostic tools compile; neither is installed or running. Passing inert
 gesture tests does not override the failed application result.
 
-After the final multi-click correction, `make -j4 check` passed, including callback
+After the ordering/capacity corrections, `make -j4 check` passed, including callback
 and real session IPC regressions, all packaging/CLI tests and Clang analysis.
-Both diagnostic targets also built, and strict app signature verification passed.
+The shared pointer probe also rebuilt, and strict app signature verification
+passed. Read-only re-review of these corrections and the affected recognition
+and cleanup paths found no additional actionable defects.
 Checked provenance build SHA-256:
 
 ```text
 receiver  7c35aa41a32dda8e209d57a9bf9d7c00d9cc030b1802bc573bcf05f184c7047d
-session   514560dc64ea6f0c1ea5c6ee18c02e17285d3183981c876c455e0720045ad0b0
+session   abf9b6db409e2c61521d7a8146e0f48836799d588c9734d2db3536073361ed3e
 ```
 
 The known default configuration was restored and confirmed active at revision
