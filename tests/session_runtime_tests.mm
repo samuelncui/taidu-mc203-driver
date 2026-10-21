@@ -24,6 +24,8 @@ std::vector<ScrollOutput> scroll_output;
 std::string unavailable_key;
 bool prompt_requested = false, pointer_available = true, pointer_busy = false;
 unsigned pointer_configurations = 0;
+std::array<PointerInput::Observation, unsigned(PointerInput::Family::count)> pointer_observations{};
+std::string pointer_diagnostic;
 std::function<void(const Effect &)> effect_ingress;
 std::function<void(CGEventRef)> wheel_ingress;
 std::function<void(double, double)> display_frame;
@@ -34,6 +36,7 @@ void reset() {
     prompts = capability_calls = configurations = cancellations = 0;
     executions.clear(); scroll_output.clear(); unavailable_key.clear(); prompt_requested = false;
     pointer_available = true; pointer_busy = false; pointer_configurations = 0;
+    pointer_observations = {}; pointer_diagnostic.clear();
     effect_ingress = {}; wheel_ingress = {}; display_frame = {};
 }
 void record_scroll(const std::vector<ScrollOutput> &output) {
@@ -122,7 +125,10 @@ PointerInput::PointerInput(EffectSink effect, WheelSink wheel, ModifierSink modi
         if (!impl_->configured || impl_->failed) return;
         if (!impl_->effect(value)) { impl_->failed = true; impl_->error = "fake pointer action failure"; }
     };
-    session_test::wheel_ingress = [this](CGEventRef value) { (void)process(value,12345,impl_->clock()); };
+    session_test::wheel_ingress = [this](CGEventRef value) {
+        if (!impl_->configured || impl_->failed) return;
+        if (!impl_->wheel(value,impl_->clock())) { impl_->failed = true; impl_->error = "fake pointer wheel failure"; }
+    };
 }
 PointerInput::~PointerInput() = default;
 bool PointerInput::ready(const Config &config) {
@@ -136,10 +142,9 @@ bool PointerInput::tick(double time) { assert(time <= session_test::time); retur
 void PointerInput::stop() { impl_->configured = false; impl_->failed = false; session_test::pointer_busy = false; }
 bool PointerInput::idle() const { return !session_test::pointer_busy; }
 const std::string &PointerInput::error() const { return impl_->error; }
-CGEventRef PointerInput::process(CGEventRef event,uint64_t sender,double time) {
-    if (!impl_->configured || !sender || impl_->failed) return event;
-    if (!impl_->wheel(event,time)) { impl_->failed = true; impl_->error = "fake pointer wheel failure"; }
-    return nullptr;
+const std::string &PointerInput::diagnostic() const { return session_test::pointer_diagnostic; }
+std::array<PointerInput::Observation, unsigned(PointerInput::Family::count)> PointerInput::observations() const {
+    return session_test::pointer_observations;
 }
 } // namespace mc203se::input
 
@@ -250,6 +255,31 @@ struct Harness {
         return [request(MessageType::client_status)[@"active_revision"] UTF8String];
     }
 };
+
+void status_separates_activation_from_input_evidence() {
+    Harness h;
+    auto assert_unobserved = [&](NSDictionary *status) {
+        NSDictionary *input = status[@"input_observations"];
+        assert(input.count == unsigned(PointerInput::Family::count));
+        for (NSString *key in @[@"buttons", @"movement", @"dragged", @"vertical_wheel", @"horizontal_wheel"])
+            assert([input[key] isEqualToString:@"unobserved"]);
+        assert([status[@"input_diagnostic"] isEqualToString:@""]);
+    };
+    assert_unobserved(h.request(MessageType::client_status));
+    const auto revision = h.activate();
+    assert_unobserved(h.request(MessageType::client_status));
+    session_test::pointer_observations[unsigned(PointerInput::Family::buttons)] = PointerInput::Observation::observed;
+    session_test::pointer_observations[unsigned(PointerInput::Family::dragged)] = PointerInput::Observation::fault;
+    session_test::pointer_diagnostic = "Target motion has no attributed system event; gesture cancelled";
+    NSDictionary *status = h.request(MessageType::client_status);
+    assert([status[@"active_revision"] isEqualToString:@(revision.c_str())]);
+    NSDictionary *input = status[@"input_observations"];
+    assert([input[@"buttons"] isEqualToString:@"observed"]);
+    assert([input[@"dragged"] isEqualToString:@"fault"]);
+    for (NSString *key in @[@"movement", @"vertical_wheel", @"horizontal_wheel"])
+        assert([input[key] isEqualToString:@"unobserved"]);
+    assert([status[@"input_diagnostic"] isEqualToString:@(session_test::pointer_diagnostic.c_str())]);
+}
 
 void permission_loss_during_gesture_then_grant() {
     Harness h; const auto revision = h.activate();
@@ -458,6 +488,7 @@ void prepare_waits_for_pointer_idle_and_failed_source_is_not_ready() {
 
 int main() {
     @autoreleasepool {
+        status_separates_activation_from_input_evidence();
         permission_loss_during_gesture_then_grant();
         nonpermission_failure_requires_apply();
         actor_handles_permission_and_capability_requests();

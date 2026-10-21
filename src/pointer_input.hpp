@@ -11,6 +11,8 @@ namespace mc203se::input {
 // and carries consuming physical sources 3..5 as virtual buttons 6..8.
 class PointerInput {
 public:
+    enum class Family { buttons, movement, dragged, vertical_wheel, horizontal_wheel, count };
+    enum class Observation { unobserved, observed, fault };
     using EffectSink = std::function<bool(const Effect &)>;
     using WheelSink = std::function<bool(CGEventRef, double)>;
     using ModifierSink = std::function<bool(uint32_t)>;
@@ -27,8 +29,10 @@ public:
     void stop();
     bool idle() const;
     const std::string &error() const;
-    // The tap and offline tests use this same ingress. Unknown senders pass.
-    CGEventRef process(CGEventRef event, uint64_t sender, double time);
+    const std::string &diagnostic() const;
+    // Observed input is evidence for that family, not a guarantee of future
+    // delivery. Operational readiness does not certify every family.
+    std::array<Observation, unsigned(Family::count)> observations() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

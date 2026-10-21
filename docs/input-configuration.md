@@ -330,6 +330,14 @@ permission. The local receiver/session socket carries control and status only.
 Anonymous kernel button events must exactly match the selected virtual device's
 HID registry ID, original timestamp, button and transition. Unmatched or ambiguous
 events pass unchanged; there is no time-window attribution to the most recent mouse.
+Movement/drag uses a distinct relative-X/Y key; wheel input requires its own
+embedded source and cannot borrow motion evidence. The private input ingress
+classifies every event before recognition. Tests enter through the same captured
+platform callbacks. `input_observations` records each input family separately
+from configuration activation. Observed target-motion gaps cancel synthetic
+recognition, including delayed multi-click decisions, without releasing native
+fallback holds. This conservative check does not prove cross-callback ordering;
+see the implementation limits in [design](design.md#input-provenance-and-interaction-cancellation).
 No synchronous file access, YAML parse, application query or cross-process wait belongs in the USB callback. Continuous
 gesture output may require asynchronous updates, but ordinary reports do not
 require a round trip. Keep root's control channel limited to validated policy
