@@ -144,6 +144,7 @@ Project code is MIT licensed. Dependencies retain their own
 [licenses](THIRD_PARTY.md).
 
 The proposed YAML configuration, physical button names, DPI investigation and
-full Mac Mouse Fix feature-parity criteria are recorded in
+full Mac Mouse Fix 2.2.5 feature-parity criteria plus explicit native button
+passthrough are recorded in
 [input configuration](docs/input-configuration.md). These enhancements are not
 part of the installed adapter yet.

@@ -2,14 +2,15 @@
 
 Status: design and static investigation, 2026-10-21. The installed adapter still
 forwards five buttons and raw scrolling. YAML loading, action execution and
-enhanced scrolling are not implemented. The acceptance target is complete
-input-feature parity with the selected Mac Mouse Fix release, not a subset of
-navigation actions. Configuration uses a file and CLI, with no settings UI.
+enhanced scrolling are not implemented. The user-selected acceptance target is
+complete Mac Mouse Fix **2.2.5** input-feature parity plus the explicit native
+passthrough extension below. Configuration uses a file and CLI, with no settings
+UI.
 
 The installed reference is Mac Mouse Fix 2.2.5, build 7631, source
 `c4340078240f19e3ad457de8289179c5a7c096ed`. The 3.1.0 differences below use
-`603646cdb5200eb9d0db0afdb5967c7ec41c5de0`. These are distinct targets; the
-3.x rows must not silently be counted as implemented or as 2.x behavior.
+`603646cdb5200eb9d0db0afdb5967c7ec41c5de0`. They are reference material outside
+the selected scope, not additional acceptance requirements or 2.x behavior.
 
 ## MC203SE physical names
 
@@ -130,7 +131,34 @@ placeholder effects must not become accepted YAML that does nothing. In 2.2.5,
 arbitrary click-and-scroll bindings, Scroll & Navigate drag, fake middle drag,
 arbitrary macros and keyboard-only drag are not public supported features.
 
-## 3.1.0 differences to retain in scope decisions
+## Project extension: explicit native passthrough
+
+In addition to 2.2.5 parity, a supported physical button can explicitly retain
+its ordinary behavior. In particular, `middle` can select a special action or
+native passthrough. Proposed YAML spelling (not implemented yet):
+
+```yaml
+buttons:
+  middle:
+    mode: passthrough
+```
+
+Passthrough forwards the actual down and up through the existing virtual-HID
+path, including a sustained press and movement while held. It adds no intentional
+click/hold recognition delay, substitutes no action and generates no extra click.
+It does not mean releasing the physical USB interface back to the macOS driver.
+Whether middle-drag has an application effect remains up to the application.
+
+This is distinct from the 2.2.5 **Middle Click** action, which generates a click
+after a trigger is recognized. Explicit passthrough overrides a button's built-in
+action default; absent mappings also retain ordinary input. Reject configuration
+that claims the same input for both passthrough and a consuming click/hold/drag
+rule: a later gesture cannot retract an already-delivered native button-down.
+The policy also applies to `front_side` and `rear_side`; native side-button output
+does not itself guarantee application Back/Forward behavior. Hardware DPI stays
+unchanged and is not treated as a native mouse button without further evidence.
+
+## 3.1.0 differences (reference only, outside scope)
 
 | Feature | Difference from 2.2.5 |
 | --- | --- |
@@ -188,14 +216,19 @@ the same output stream when built-in enhancements are enabled.
 
 ## Delivery and validation
 
-Implementation can be incremental; completion requires every selected parity
-row, not merely schema acceptance. Maintain one acceptance matrix with separate
-states for schema support, offline behavior, real macOS output and user-visible
-application behavior. No-op implementations must fail capability validation.
+Implementation can be incremental; completion requires every 2.2.5 parity row
+and the native passthrough extension, not merely schema acceptance. Maintain one
+acceptance matrix with separate states for schema support, offline behavior,
+real macOS output and user-visible application behavior. No-op implementations
+must fail capability validation.
 
 - Test unconfigured input equivalence, multi-click/hold/drag arbitration,
   ordered button modifiers, rule precedence and configuration changes during
   held input. Verify all generated button/key/gesture lifecycles are balanced.
+- Test explicit middle passthrough with a click, sustained press and drag:
+  original down/up order, no recognition wait, no duplicate click or special
+  action, and balanced release. Test rejection of conflicting consuming rules
+  and that a configuration change waits for the held button to release.
 - Test wheel direction, speed, momentum, axis conversion, pinch, modifier
   changes, pointer-targeted application overrides and other-device isolation.
 - Test permission loss, action-module disconnect, queue exhaustion, unplug and
