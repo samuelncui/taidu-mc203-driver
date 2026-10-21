@@ -1,0 +1,9 @@
+# Direct native HID button mapping preserves physical down/up/hold and drag.
+# Targets use the same five button names, and are resolved once: swaps work.
+# A native front_side/rear_side output means button 5/4, not Forward/Back.
+version: 1
+buttons:
+  front_side: {mode: button, target: middle}
+  middle: {mode: button, target: front_side}
+# The explicit front_side native mapping removes its built-in Forward action.
+# The rear_side Back default remains because bindings is omitted.

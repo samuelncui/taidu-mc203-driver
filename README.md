@@ -1,150 +1,185 @@
-# MC203SE on macOS
+# TAIDU MC203SE macOS driver
 
-A macOS compatibility adapter for the TAIDU MC203SE 2.4 GHz USB receiver
-(`A8A5:2255`). It forwards the receiver's default mouse reports through the
-official signed Karabiner VirtualHIDDevice driver and daemon.
+[简体中文](README.zh-CN.md)
 
-This is an experimental local implementation, not a published release. It is
-independent of TAIDU and Karabiner. See [validation](docs/validation.md) for what
-has actually been checked.
+A macOS driver adapter for the TAIDU MC203SE **2.4 GHz USB receiver
+(`A8A5:2255`)**, with YAML button mappings, desktop actions and scrolling controls.
+It forwards mouse input through the official signed Karabiner VirtualHIDDevice
+driver. This is an independent, experimental project, unaffiliated with TAIDU,
+Karabiner or Mac Mouse Fix.
 
-## Behavior
+The v0.2 implementation targets the input features of **Mac Mouse Fix 2.2.5**, plus
+explicit native passthrough and native button interchange. The existing USB
+capture/forwarding core has user-confirmed left/right clicks and observed balanced
+HID transitions for all five buttons. The new configuration and recognition
+engines have automated tests; **desktop actions, gesture behavior and enhanced
+scrolling still need real macOS/application acceptance**. Build success and an
+“available” capability are not proof of that acceptance. See
+[validation](docs/validation.md) and the [input feature reference](docs/input-configuration.md).
 
-- Five mouse buttons, relative movement, vertical and horizontal scrolling.
-- Default button mappings; no firmware or persistent device configuration writes.
-- Only one matching 2.4 GHz receiver. Bluetooth, wired USB, and other mice are
-  outside the capture path.
-- Root-owned launchd service, automatic startup, bounded forwarding queue, and
-  best-effort button release on unplug, sleep, stop, or a transport fault.
-- No raw input capture or network telemetry. Diagnostics contain lifecycle
-  status and aggregate counters in macOS unified logging.
+## Supported input
 
-**Reinsert the receiver after the service is ready.** The adapter must acquire
-all three USB interfaces before macOS initializes them. An already-connected
-receiver is left alone. Restarting the service, waking the Mac, or losing the
-capture can require another replug. This version does not promise automatic
-recovery of an already-initialized receiver.
+Only the matching receiver in 2.4 GHz mode is supported. Wired USB, Bluetooth,
+other receiver layouts and other mice are outside this adapter's capture path.
+DPI stays under hardware control; remapping the DPI switch is unverified and is
+rejected by configuration validation. No firmware or persistent mouse settings
+are written.
 
-## Why this is needed
+| Physical name | Control | Default behavior |
+| --- | --- | --- |
+| `left`, `right` | Main buttons | Native down/up and dragging |
+| `middle` | Wheel press | Native down/up and dragging |
+| `rear_side` | Side button nearer the palm | Back action |
+| `front_side` | Side button nearer the wheel | Forward action |
+| `dpi` | DPI switch | Existing hardware behavior |
 
-The receiver can produce correct default button reports when its three USB
-interfaces are acquired early. In a controlled capture, issuing
-`SET_PROTOCOL(1)` to interface 0 was followed by missing primary-button bits,
-while motion and scrolling continued. This adapter keeps that initialization
-path from running and forwards the healthy reports into macOS HID.
-
-This identifies a specific observed trigger; the firmware's internal error has not
-been inspected. See [evidence and limits](docs/design.md).
+Configuration supports single/double/triple clicks, holds after each click level,
+keyboard modifiers and ordered held-button modifiers; Mission Control,
+Application Windows, Show Desktop, Launchpad, Look Up, navigation, zoom, Space
+switching, generated mouse clicks, keyboard shortcuts and eight Apple media/system
+keys; continuous Mission Control & Spaces drag; smooth/reversed scrolling,
+seven speed positions, Shift horizontal scrolling, Command pinch zoom, and
+per-application scroll overrides selected under the pointer. These are the
+implemented families awaiting the acceptance described above; 3.x-only features
+are outside the target.
 
 ## Requirements
 
-- macOS with the IOUSBHost user-space API and Xcode Command Line Tools.
-- The known receiver descriptor layout: device revision `0100`, configuration
-  length 105, three interfaces and the expected six interrupt endpoints.
-  Other firmware layouts fail closed.
+- Xcode **Command Line Tools**; the full Xcode application and a paid developer
+  identity are not required for a local build.
 - Official [Karabiner VirtualHIDDevice](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice)
   **package 8.6.0 / driver 1.8.0**, installed and approved in System Settings.
-  The installer verifies its Apple signing identity and exact version.
+  Installation checks the official signing identity and exact versions.
+- Administrator access to install the receiver service; a logged-in user session
+  and manually granted Accessibility permission for desktop actions and enhanced
+  scrolling.
 
-Local development and acceptance target Apple silicon on macOS 26.6.2.
-Other hardware and macOS versions have not yet been validated.
-
-The application code builds locally without a paid signing identity. The
-official signed daemon is required to access the official driver. This project
-does not change SIP or require reduced system security.
+Development and prior physical checks used Apple silicon on macOS 26.6.2. Other
+macOS versions/hardware are not physically validated. The local `MC203SE.app` is
+ad-hoc signed; the separately installed Karabiner DriverKit extension and daemon
+already carry their official signature. This project does not require changing
+SIP or reducing system security. There is no settings GUI.
 
 ## Build and install
 
-From this repository:
-
 ```sh
-git submodule update --init --recursive
+git clone --recurse-submodules https://github.com/samuelncui/taidu-mc203-driver.git
+cd taidu-mc203-driver
 make check
 sh scripts/install.sh --check
 sudo sh scripts/install.sh --install
+sh scripts/session.sh enable
+'/Library/Application Support/MC203SE/MC203SE.app/Contents/MacOS/mc203se' permissions
 ```
 
-`make check` builds the adapter and diagnostic probe, runs offline tests and
-Clang static analysis, and validates the packaging. It does not open USB or
-inject mouse input. Run tests as an ordinary user, not through `sudo`.
+`make check` builds `build/mc203se`, `build/MC203SE.app`, the root receiver and
+probes; runs offline tests and static analysis; and checks packaging. Run it as
+an ordinary user. It does not capture USB or inject input. The installer places
+the root receiver and session app in `/Library/Application Support/MC203SE`.
+`session.sh enable` runs as your logged-in user and enables the session helper at
+login. Follow the permissions prompt and enable **MC203SE** in **System Settings
+→ Privacy & Security → Accessibility**. Ad-hoc rebuilds can require permission
+approval again.
 
-Check startup:
+For an upgrade, run `sh scripts/session.sh disable` as the logged-in user before
+rerunning the installer, then enable the session again afterward.
+
+Check both services:
 
 ```sh
 sh scripts/status.sh
+sh scripts/session.sh status
+'/Library/Application Support/MC203SE/MC203SE.app/Contents/MacOS/mc203se' status --json
 ```
 
-Once the service reports `STATE needs-replug` or `STATE waiting-for-receiver`,
-keep the mouse in **2.4 GHz mode** and reinsert its receiver. `STATE acquired`
-means USB capture succeeded. Move the mouse with all buttons released to open
-the forwarding gate; `STATE forwarding` means forwarding has started.
+**Reinsert the receiver after the root service is ready.** Wait for
+`STATE needs-replug` or `STATE waiting-for-receiver`, then reinsert it with the
+mouse in 2.4 GHz mode. `STATE acquired` confirms capture; move with every button
+released to open the forwarding gate. `STATE forwarding` confirms forwarding has
+started. Service startup, wake or capture loss can require another replug; an
+already-initialized receiver is not automatically recovered. See
+[the USB design and evidence](docs/design.md).
 
-Verify actual clicks, dragging, double-clicking, scrolling and both side buttons.
-The service being loaded does not itself prove that input works. If capture
-fails, inspect the status before retrying.
+## Configure
 
-To distinguish missing button reports from an application's response, run the
-bounded, nonexclusive observer while the adapter is forwarding:
+The [default configuration](config/default.yaml) keeps middle native, maps the
+front side button to Forward and rear side button to Back, and disables smooth
+scrolling. Shift horizontal scrolling and Command zoom are enabled by default.
+The CLI validates and applies a file without restarting USB acquisition:
 
 ```sh
-make build/button-probe
-build/button-probe --seconds 120
+mc203se='/Library/Application Support/MC203SE/MC203SE.app/Contents/MacOS/mc203se'
+"$mc203se" config validate config/default.yaml --json
+"$mc203se" capabilities --json
+"$mc203se" config apply config/default.yaml --json
+"$mc203se" status --json
 ```
 
-Wait for `READY`, then press and release both side buttons and the left button
-as a control. HID usages 4 and 5 are the side buttons; usage 1 is the left
-button. This observes only button transitions from the existing Karabiner
-pointing device, without opening the receiver or injecting input. A reported
-press/release proves arrival at the HID layer, not that an application acted
-on it. If the left-button control produces no events, the check is inconclusive.
+`validate` checks the schema, not live permissions or application behavior.
+`capabilities` and `permissions` query the running session helper, so permission
+results refer to the process that actually produces actions.
+`apply` checks runtime requirements; changes wait until buttons, gestures and
+scrolling are idle. Check the active/pending revision in `status`. Invalid updates
+leave the active configuration intact. The session saves accepted configuration
+in `~/Library/Application Support/MC203SE/config.yaml`.
 
-For a bounded foreground session instead of installation:
+For a native front-side/middle swap, use
+[the complete example](config/examples/native-button-swap.yaml):
 
-```sh
-sudo build/mc203se-receiver --run --run-for 600
+```yaml
+version: 1
+buttons:
+  front_side: {mode: button, target: middle}
+  middle: {mode: button, target: front_side}
 ```
 
-The official daemon must already be running, and the installed adapter must be
-stopped first. Do not run two adapters simultaneously. The duration includes
-time spent waiting for insertion. `build/mc203se-receiver --check` only reads the
-USB registry and requires no root.
+`mode: button` forwards the physical down/up to the named native mouse button,
+including holds and dragging, with no intentional recognition wait. Targets are
+resolved once, so swaps work; two sources targeting one button keep it held until
+both release. `mode: passthrough` forwards the source's own native button. A native
+side-button output is button 4/5; its application behavior may differ from the
+Back/Forward actions. Native modes cannot also have consuming bindings or serve
+as held-button modifiers.
 
-## Movement and performance
+`mode: remap` recognizes actions. `middle_click` and `original_click` generate a
+click after recognition and do not preserve a physical hold. A button used only
+as a mouse modifier has no standalone action unless one is explicitly mapped,
+as in MMF 2.2.5. Supplying `bindings` replaces all built-in bindings; omitting it
+retains defaults except where an explicit native mode removes them. Examples:
+[native middle and app overrides](config/examples/native-middle.yaml),
+[click/hold/drag and modifiers](config/examples/gestures.yaml), and
+[all action families](config/examples/full-coverage.yaml).
 
-The receiver reports 16-bit X/Y displacement; Karabiner's pointing report has
-8-bit axes. Values within ±127 pass through as one report. Larger displacements
-are split into the smallest number of balanced reports, preserving displacement
-totals and button state. Nothing is clamped or silently discarded.
+Some desktop actions use private macOS gesture/CGS APIs. Symbolic actions
+**temporarily change a system hotkey binding**, restoring its prior value after
+about 50 ms or on cancellation. Unavailable actions report an error instead of
+substituting another function. OS-specific behavior still needs acceptance.
+Avoid having another mouse utility transform the same virtual mouse output.
 
-Splitting can change pointer acceleration and event timing. It is not a claim
-of identical feel or zero latency. There is no intentional batching delay.
-The adapter stops when its outstanding daemon requests exceed the limit or
-time out. A daemon response confirms enqueueing, not delivery to an application;
-this budget does not bound buffers inside Karabiner or macOS.
+## Limits, diagnostics and removal
 
-## Remove
+The receiver's signed 16-bit X/Y motion is recognized before conversion to
+Karabiner's signed 8-bit axes. Large values are split into balanced reports
+without discarding displacement. Splitting can change acceleration and timing;
+there is no claim of identical feel or zero latency. Queues and timeouts are
+bounded, but daemon enqueue confirmation is not application delivery or an
+end-to-end latency bound. Disconnect/permission loss cancels enhancements and
+retains native input where possible; already-withheld clicks cannot always be
+reconstructed.
+
+Diagnostics use lifecycle status and aggregate counters in macOS unified logging.
+There is no network telemetry or raw-key logging. Do not attach personal input
+captures, device serials or private configuration to public issues. For bounded
+HID button observation, see [validation](docs/validation.md).
 
 ```sh
+sh scripts/session.sh disable
 sudo sh scripts/uninstall.sh
 ```
 
-Reinsert the receiver to restore native USB bindings. Its original button fault
-may return. Uninstall removes this adapter's files and owned jobs; the official
-Karabiner driver and shared data remain installed because other software may
-use them. Their removal is a separate operation.
+Reinsert the receiver to restore native USB binding; the original button fault
+may return. Uninstall keeps the shared official Karabiner package installed.
 
-## Development
-
-The client dependency is pinned as a Git submodule. Keep personal captures,
-registry dumps, device serials, vendor installers, signing credentials and build
-outputs out of Git. The historical reset probe is opt-in and is never used by
-the installed service; see its [experiment card](docs/capture-reset-experiment.md).
-
-Project code is MIT licensed. Dependencies retain their own
-[licenses](THIRD_PARTY.md).
-
-The proposed YAML configuration, physical button names, DPI investigation and
-full Mac Mouse Fix 2.2.5 feature-parity criteria plus explicit native button
-passthrough are recorded in
-[input configuration](docs/input-configuration.md). These enhancements are not
-part of the installed adapter yet.
+Project code is [MIT licensed](LICENSE). Dependencies and adapted source retain
+[their notices](THIRD_PARTY.md); MMF 2.2.5 licensing does not cover later versions.
+See [contributing](CONTRIBUTING.md) for checks and safe reproduction guidance.

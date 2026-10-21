@@ -1,0 +1,20 @@
+# MC203SE input schema v1. Hardware DPI is unchanged.
+version: 1
+buttons:
+  left: {mode: passthrough}
+  right: {mode: passthrough}
+  middle: {mode: passthrough}
+  rear_side: {mode: remap}
+  front_side: {mode: remap}
+  dpi: {mode: hardware}
+# A supplied bindings list replaces all built-in bindings; [] disables them.
+bindings:
+  - {button: rear_side, trigger: click, clicks: 1, action: back}
+  - {button: front_side, trigger: click, clicks: 1, action: forward}
+scroll:
+  smooth: false
+  reverse: false
+  speed: 4 # 1..7 corresponds to 20..80 pixels per wheel step.
+  horizontal_modifier: true # Shift enables horizontal scrolling.
+  zoom_modifier: true # Command enables pinch zoom.
+applications: []

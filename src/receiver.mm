@@ -6,6 +6,7 @@
 #include "receiver_state.hpp"
 #include "log.hpp"
 #include "virtual_mouse_backend.h"
+#include "input_service.hpp"
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -170,6 +171,7 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
 @property IOUSBHostPipe *pipe;
 @property NSMutableData *buffer;
 @property ReceiverState *state;
+@property mc203se::InputService *inputService;
 @property BOOL active;
 @property BOOL failed;
 @property unsigned enqueued;
@@ -206,7 +208,7 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
                 if (action == ReceiverState::Frame::discard) ++reader.discarded;
                 if (action == ReceiverState::Frame::fault) reader.failed = YES;
                 if (action == ReceiverState::Frame::forward) {
-                    if (native_mouse_report(bytes, length)) ++reader.forwarded;
+                    if (reader.inputService->report(bytes, length)) ++reader.forwarded;
                     else reader.failed = YES;
                     if (!reader.failed && awaiting_release)
                         mc203se::log("STATE forwarding nativeConsumptionAck=unavailable");
@@ -298,12 +300,25 @@ static int run(double run_for) {
     io_iterator_t added = IO_OBJECT_NULL, removed = IO_OBJECT_NULL;
     io_object_t power_notifier = IO_OBJECT_NULL;
     BOOL backend_started = NO;
+    std::unique_ptr<mc203se::InputService> input_service;
+    CFRunLoopTimerRef input_timer = nullptr;
+    __block BOOL input_service_failed = NO;
     const char *reason = "startup-failed";
     int result = 5;
     @try {
         do {
             backend_started = YES;
             if (!native_mouse_open(10.0) || !native_mouse_ready()) { reason = "backend-not-ready"; break; }
+            input_service = std::make_unique<mc203se::InputService>(
+                +[](const uint8_t *bytes, size_t size) { return native_mouse_report(bytes, size) != 0; });
+            auto *service_ptr = input_service.get();
+            input_timer = CFRunLoopTimerCreateWithHandler(nullptr, CFAbsoluteTimeGetCurrent(), 1.0 / 120, 0, 0,
+                ^(CFRunLoopTimerRef) {
+                    try { if (!service_ptr->poll()) input_service_failed = YES; }
+                    catch (const std::exception &) { input_service_failed = YES; }
+                });
+            if (!input_timer) { reason = "input-service-timer-unavailable"; break; }
+            CFRunLoopAddTimer(CFRunLoopGetCurrent(), input_timer, kCFRunLoopDefaultMode);
             if (stop_signal || expired()) { reason = "stopped-before-capture"; result = 0; break; }
             notifications.power = IORegisterForSystemPower(&notifications, &power_port, power_changed, &power_notifier);
             if (!notifications.power || !power_port) { reason = "power-notification-failed"; break; }
@@ -334,6 +349,7 @@ static int run(double run_for) {
             while ((service = IOIteratorNext(removed))) IOObjectRelease(service);
             if (!IOIteratorIsValid(added) || !IOIteratorIsValid(removed)) { reason = "notification-iterator-invalid"; break; }
             mc203se::log("%s", existing ? "STATE needs-replug reason=receiver-already-connected" : "STATE waiting-for-receiver");
+            input_service->receiver_state(existing ? "needs-replug" : "waiting-for-receiver");
             while (!notifications.matched && !notifications.invalid && !notifications.sleeping && !stop_signal && !expired()) {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
                 if (!native_mouse_ready()) break;
@@ -398,16 +414,20 @@ static int run(double run_for) {
             NSError *error = nil;
             reader = [InputReader new];
             reader.state = &state;
+            reader.inputService = input_service.get();
             reader.pipe = [held[0] copyPipeWithAddress:0x81 error:&error];
             if (!reader.pipe) { reason = "input-pipe-unavailable"; break; }
             reader.buffer = [NSMutableData dataWithLength:8];
             reader.active = YES;
             if (![reader arm]) { reason = "input-read-unavailable"; break; }
             mc203se::log("STATE acquired forwardingGate=awaiting-all-buttons-released usbControlsSent=0");
+            input_service->receiver_state("acquired");
             while (!stop_signal && !expired()) {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
                 if (notifications.sleeping) { reason = "system-sleep"; break; }
                 if (reader.failed || !native_mouse_ready()) { reason = "input-or-backend-failed"; break; }
+                if (input_service_failed) { reason = "input-service-failed"; break; }
+                if (state.phase() == ReceiverState::Phase::forwarding) input_service->receiver_state("forwarding");
                 if (!ownership_valid(notifications, parent, ids)) { reason = "receiver-removed-or-ownership-lost"; break; }
                 if (ferror(stdout)) { reason = "output-log-failed"; break; }
             }
@@ -418,6 +438,8 @@ static int run(double run_for) {
         reason = "usb-exception";
     } @finally {
         alarm(15);
+        if (input_timer) { CFRunLoopTimerInvalidate(input_timer); CFRelease(input_timer); }
+        if (input_service) input_service->stop();
         state.stop();
         if (reader) reader.active = NO;
         mc203se::log("STATE stopping reason=%s signal=%d cleanupBestEffort=1", reason, stop_signal);

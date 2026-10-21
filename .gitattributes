@@ -1,0 +1,2 @@
+# Preserve the vendored upstream parser byte for byte, including whitespace.
+deps/libyaml/** -whitespace

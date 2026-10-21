@@ -1,0 +1,12 @@
+version: 1
+buttons:
+  middle: {mode: passthrough}
+# Unspecified bindings retain rear-side Back and front-side Forward defaults.
+scroll:
+  smooth: true
+  speed: 4
+applications:
+  - bundle_id: com.apple.Terminal
+    smooth: false
+    horizontal_modifier: false
+    zoom_modifier: false

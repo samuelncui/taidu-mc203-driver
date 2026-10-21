@@ -1,0 +1,152 @@
+# TAIDU MC203SE macOS driver
+
+[English](README.md)
+
+面向钛度 MC203SE **2.4 GHz USB 接收器（`A8A5:2255`）**的 macOS 驱动适配器，
+提供 YAML 按键配置、桌面动作与滚动控制，通过官方签名的 Karabiner VirtualHIDDevice
+驱动转发鼠标输入。本项目独立且处于实验阶段，与钛度、Karabiner、Mac Mouse Fix 无隶属关系。
+
+v0.2 的实现目标是 **Mac Mouse Fix 2.2.5** 的输入功能，并增加显式原生直通和原生按键互换。
+既有 USB 捕获与转发核心已由用户确认左右键可用，五个按键均观察到成对的 HID 按下/释放。
+新增配置和识别引擎已有自动化测试；**桌面动作、手势和增强滚动仍需在真实 macOS 与应用中验收**。
+编译成功或能力显示“可用”不代表完成验收。详见[验证记录](docs/validation.md)与
+[输入功能参考](docs/input-configuration.md)。
+
+## 支持范围
+
+仅支持匹配的 2.4 GHz 接收器。未声称支持有线 USB、蓝牙、其他接收器布局或其他鼠标。
+DPI 保持硬件行为；DPI 键重映射尚未验证，配置校验会拒绝该设置。
+程序不写入固件或鼠标的持久配置。
+
+| 配置名称 | 物理位置 | 默认行为 |
+| --- | --- | --- |
+| `left`、`right` | 主左右键 | 原生按下/释放与拖动 |
+| `middle` | 滚轮按下 | 原生按下/释放与拖动 |
+| `rear_side` | 靠近手掌的侧键 | 后退动作 |
+| `front_side` | 靠近滚轮的侧键 | 前进动作 |
+| `dpi` | DPI 切换键 | 既有硬件行为 |
+
+配置支持单击/双击/三击、各点击级别后的长按、键盘修饰键和按顺序按住的鼠标修饰键；
+调度中心、应用程序窗口、显示桌面、启动台、查询、前后导航、缩放、切换空间、生成鼠标点击、
+键盘快捷键及八种 Apple 媒体/系统键；连续的调度中心与空间拖动；平滑/反向滚动、七档速度、
+Shift 横向滚动、Command 双指缩放，以及依据指针下应用选择的滚动覆盖设置。
+这些是已实现、仍需上述验收的功能类别；3.x 专属功能不在目标内。
+
+## 环境要求
+
+- Xcode **Command Line Tools**。本地构建无需完整 Xcode 应用或付费开发者身份。
+- 官方 [Karabiner VirtualHIDDevice](https://github.com/pqrs-org/Karabiner-DriverKit-VirtualHIDDevice)
+  **安装包 8.6.0 / 驱动 1.8.0**，已安装并在系统设置中批准。
+  安装脚本检查官方签名身份和准确版本。
+- 安装接收器服务需要管理员权限；桌面动作和增强滚动需要已登录的用户会话，
+  并由用户手动授予辅助功能权限。
+
+开发与既有实机检查使用 Apple silicon、macOS 26.6.2。其他系统版本与硬件尚未实机验证。
+本地 `MC203SE.app` 使用临时签名；另行安装的 Karabiner DriverKit 扩展和守护进程已具有官方签名。
+无需修改 SIP 或降低系统安全性。项目不提供设置 GUI。
+
+## 构建与安装
+
+```sh
+git clone --recurse-submodules https://github.com/samuelncui/taidu-mc203-driver.git
+cd taidu-mc203-driver
+make check
+sh scripts/install.sh --check
+sudo sh scripts/install.sh --install
+sh scripts/session.sh enable
+'/Library/Application Support/MC203SE/MC203SE.app/Contents/MacOS/mc203se' permissions
+```
+
+`make check` 构建 `build/mc203se`、`build/MC203SE.app`、root 接收器与探针，
+运行离线测试、静态分析和打包检查。以普通用户运行；该命令不捕获 USB 或注入输入。
+安装脚本把接收器和会话应用放到 `/Library/Application Support/MC203SE`。
+以当前登录用户运行 `session.sh enable`，启用会话助手并设置登录启动。
+按权限提示，在**系统设置 → 隐私与安全性 → 辅助功能**中启用 **MC203SE**。
+临时签名程序重新构建后可能需要重新批准权限。
+
+升级前，请先以登录用户运行 `sh scripts/session.sh disable`，再重新运行安装脚本；
+安装后重新启用会话助手。
+
+检查两部分服务：
+
+```sh
+sh scripts/status.sh
+sh scripts/session.sh status
+'/Library/Application Support/MC203SE/MC203SE.app/Contents/MacOS/mc203se' status --json
+```
+
+**等待 root 服务就绪后重新插入接收器。** 出现 `STATE needs-replug` 或
+`STATE waiting-for-receiver` 后，保持鼠标处于 2.4 GHz 模式，重新插入接收器。
+`STATE acquired` 表示捕获成功；释放所有按键后移动鼠标，打开转发门控。
+`STATE forwarding` 表示已开始转发。服务启动、睡眠唤醒或捕获丢失后可能需要再次插拔；
+程序不会自动恢复已经初始化的接收器。详见 [USB 设计与证据](docs/design.md)。
+
+## 配置
+
+[默认配置](config/default.yaml) 保留原生中键，前侧键为前进、后侧键为后退，关闭平滑滚动。
+默认启用 Shift 横向滚动和 Command 缩放。CLI 校验并应用配置文件，无需重启 USB 捕获：
+
+```sh
+mc203se='/Library/Application Support/MC203SE/MC203SE.app/Contents/MacOS/mc203se'
+"$mc203se" config validate config/default.yaml --json
+"$mc203se" capabilities --json
+"$mc203se" config apply config/default.yaml --json
+"$mc203se" status --json
+```
+
+`validate` 检查配置结构，不检查实时权限或应用行为。
+`capabilities` 和 `permissions` 查询正在运行的会话助手，权限结果对应实际执行动作的进程。
+`apply` 检查运行时要求，
+等待按键、手势与滚动空闲后切换。通过 `status` 查看生效与待应用的版本标识。
+无效更新保留当前配置。会话助手将接受的配置保存至
+`~/Library/Application Support/MC203SE/config.yaml`。
+
+原生前侧键与中键互换可使用[完整示例](config/examples/native-button-swap.yaml)：
+
+```yaml
+version: 1
+buttons:
+  front_side: {mode: button, target: middle}
+  middle: {mode: button, target: front_side}
+```
+
+`mode: button` 把实际按下/释放转发为目标原生鼠标键，保留长按和拖动，不增加识别等待。
+目标只解析一次，因此支持互换；多个物理键指向同一目标时，全部释放后才释放目标。
+`mode: passthrough` 转发该物理键自身的原生输入。
+原生侧键输出是鼠标按钮 4/5，应用响应可能与前进/后退动作不同。
+原生模式不能同时配置消耗输入的动作绑定，也不能用作按住的鼠标修饰键。
+
+`mode: remap` 用于识别动作。`middle_click` 与 `original_click` 在识别完成后生成点击，
+不能保留实际长按。与 MMF 2.2.5 一致，仅作为潜在鼠标修饰键使用的按键，没有显式点击绑定时
+不会产生独立动作。提供 `bindings` 会替换全部内置绑定；省略时保留默认绑定，
+但显式原生模式会移除对应默认动作。其他示例：
+[原生中键与应用覆盖](config/examples/native-middle.yaml)、
+[点击/长按/拖动与修饰键](config/examples/gestures.yaml)、
+[全部动作类别](config/examples/full-coverage.yaml)。
+
+部分桌面动作使用 macOS 私有手势/CGS API。符号动作会**临时修改系统热键绑定**，
+约 50 毫秒后或取消时恢复先前值。不支持的动作会报告错误，不会替换成其他功能。
+具体系统版本上的行为仍需验收。请避免让其他鼠标工具同时转换同一个虚拟鼠标输出。
+
+## 限制、诊断与卸载
+
+接收器的有符号 16 位 X/Y 位移在转换为 Karabiner 的有符号 8 位轴之前完成识别。
+大位移拆分为均衡报告，不丢弃总位移。拆分可能影响加速度和事件时序；
+项目不承诺手感完全一致或零延迟。队列和超时有界，但守护进程确认入队不等于应用收到输入，
+也不是端到端延迟上限。断连或权限丢失时取消增强功能，并尽可能保留原生输入；
+已经拦截的点击不一定能够重建。
+
+诊断通过 macOS 统一日志记录生命周期状态与汇总计数，不包含网络遥测或原始按键日志。
+请勿在公开 issue 中附上个人输入捕获、设备序列号或私密配置。
+有限时长的 HID 按键观察方法见[验证记录](docs/validation.md)。
+
+```sh
+sh scripts/session.sh disable
+sudo sh scripts/uninstall.sh
+```
+
+重新插入接收器可恢复原生 USB 绑定，原始按键故障可能重新出现。
+卸载会保留共享的官方 Karabiner 安装包。
+
+项目代码采用 [MIT 许可证](LICENSE)，依赖与改编源码保留[各自声明](THIRD_PARTY.md)。
+MMF 2.2.5 的许可不涵盖后续版本。检查方法与安全复现要求见[贡献指南](CONTRIBUTING.md)。

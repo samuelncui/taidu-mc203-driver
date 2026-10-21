@@ -1,0 +1,16 @@
+version: 1
+# A trigger/held button implies remap unless an explicit mode conflicts.
+bindings:
+  - {button: rear_side, trigger: click, clicks: 1, action: back}
+  - {button: front_side, trigger: click, clicks: 1, action: forward}
+  - {button: middle, trigger: click, clicks: 1, action: middle_click}
+  - {button: middle, trigger: hold, clicks: 1, action: mission_control}
+  - {button: middle, trigger: drag, clicks: 1, action: mission_control_spaces}
+  - button: front_side
+    trigger: click
+    clicks: 2
+    modifiers: [command, shift]
+    # Press order matters. These buttons are consumed as modifiers.
+    held: [{button: middle, clicks: 1}, {button: rear_side, clicks: 2}]
+    action: {type: keyboard_shortcut, key: a, modifiers: [command]}
+scroll: {smooth: true, reverse: false, speed: 5, horizontal_modifier: true, zoom_modifier: true}

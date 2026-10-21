@@ -1,11 +1,12 @@
 # Physical controls and configurable input
 
-Status: design and static investigation, 2026-10-21. The installed adapter still
-forwards five buttons and raw scrolling. YAML loading, action execution and
-enhanced scrolling are not implemented. The user-selected acceptance target is
-complete Mac Mouse Fix **2.2.5** input-feature parity plus the explicit native
-passthrough extension below. Configuration uses a file and CLI, with no settings
-UI.
+Status: implementation and offline verification, 2026-10-21. The source now
+includes YAML loading, button recognition, native button interchange, desktop
+actions and enhanced scrolling. The installed adapter has not yet been upgraded
+to this version. Complete acceptance still requires real macOS/application
+verification. The user-selected target is Mac Mouse Fix **2.2.5** input features
+plus explicit native passthrough and button interchange. Configuration uses a
+file and CLI, with no settings UI.
 
 The installed reference is Mac Mouse Fix 2.2.5, build 7631, source
 `c4340078240f19e3ad457de8289179c5a7c096ed`. The 3.1.0 differences below use
@@ -97,9 +98,11 @@ extracts and the downloaded extractor were deleted after inspection.
 
 ## Complete 2.2.5 input parity
 
-Every row is required for the baseline and remains **unimplemented in this
-project**, except ordinary input forwarding. Menus, configuration and consumers
-were inspected together; commented-out entries are not treated as features.
+Every row is required for the baseline. Concrete implementations and offline
+tests exist; desktop/application behavior has not yet been accepted. Menus,
+configuration and consumers were inspected together; commented-out entries are
+not treated as features. The tests distinguish pure recognition/math, real local
+IPC with a fake pointer sink, and actual operating-system behavior.
 
 | Category | Required behavior | Acceptance detail |
 | --- | --- | --- |
@@ -135,7 +138,7 @@ arbitrary macros and keyboard-only drag are not public supported features.
 
 In addition to 2.2.5 parity, a supported physical button can explicitly retain
 its ordinary behavior. In particular, `middle` can select a special action or
-native passthrough. Proposed YAML spelling (not implemented yet):
+native passthrough:
 
 ```yaml
 buttons:
@@ -157,6 +160,32 @@ rule: a later gesture cannot retract an already-delivered native button-down.
 The policy also applies to `front_side` and `rear_side`; native side-button output
 does not itself guarantee application Back/Forward behavior. Hardware DPI stays
 unchanged and is not treated as a native mouse button without further evidence.
+
+## Project extension: native button interchange
+
+`mode: button` selects a native output while retaining physical down/up, hold
+and drag. For example, swap front-side and middle without converting either
+physical hold into a generated click:
+
+```yaml
+version: 1
+buttons:
+  front_side: {mode: button, target: middle}
+  middle: {mode: button, target: front_side}
+```
+
+All five verified physical buttons can target any of the same five native
+outputs, including main left/right. Targets resolve once, so a swap does not
+recurse. When two physical buttons target one output, that output remains down
+until both release. A native side output is HID button 4/5; it is distinct from
+a Back/Forward gesture action. Explicit native modes remove the corresponding
+default action and conflict with consuming bindings/held-button preconditions.
+Neither `dpi` as a source nor as a target is accepted without hardware evidence.
+
+Tests exercise all 25 source/target pairs, simultaneous swaps, shared targets,
+press/release identity and fallback after helper loss. Configuration changes
+wait for release; source identities, rather than mapped output bits, determine
+which held inputs must stay suppressed during fallback.
 
 ## 3.1.0 differences (reference only, outside scope)
 
@@ -191,14 +220,18 @@ cannot express the required multi-click, hold and modifier behavior. Keep scroll
 settings and per-application overrides as separate typed sections. Do not expose
 raw USB commands, CGEvent field numbers or executable scripts in YAML.
 
-`config validate`, `config apply` and `status --json` are proposed CLI interfaces,
-not existing commands. Validate duplicate/unknown fields, action availability,
-trigger/action compatibility and ambiguous rules before applying. YAML parsing
+`config validate FILE --json`, `config apply FILE --json`, `capabilities --json`
+and `status --json` are implemented CLI interfaces. Validation rejects duplicate
+and unknown fields, invalid trigger/action combinations and ambiguous rules;
+apply also checks runtime prerequisites. Schema validity alone is not proof of
+action availability or application behavior. YAML parsing
 occurs on configuration load only. Parse and resolve into an immutable bounded
 runtime structure; switch after current button/gesture/momentum activity ends.
-Status identifies both active and pending configuration, and an invalid update
-keeps the active configuration unchanged. Applying a configuration must not
-restart USB acquisition.
+Status identifies active and pending revisions, and an invalid update keeps the
+active configuration unchanged. The receiver prepares a switch at idle, pauses
+new transformations while the session drains its gesture/scroll state, and
+commits only with buttons released. Ordinary native input continues during this
+exchange. Applying a configuration does not restart USB acquisition.
 
 The existing root capture path owns device validation and ordinary forwarding.
 A user-session action module owns desktop actions, modifiers, application
@@ -217,7 +250,7 @@ the same output stream when built-in enhancements are enabled.
 ## Delivery and validation
 
 Implementation can be incremental; completion requires every 2.2.5 parity row
-and the native passthrough extension, not merely schema acceptance. Maintain one
+and the native passthrough/interchange extensions, not merely schema acceptance. Maintain one
 acceptance matrix with separate states for schema support, offline behavior,
 real macOS output and user-visible application behavior. No-op implementations
 must fail capability validation.
@@ -229,6 +262,9 @@ must fail capability validation.
   original down/up order, no recognition wait, no duplicate click or special
   action, and balanced release. Test rejection of conflicting consuming rules
   and that a configuration change waits for the held button to release.
+- Test native source/target swaps, two sources holding one target, and helper
+  loss while mapped buttons remain held. The output must release only with its
+  actual physical sources; never recurse through a target's own mapping.
 - Test wheel direction, speed, momentum, axis conversion, pinch, modifier
   changes, pointer-targeted application overrides and other-device isolation.
 - Test permission loss, action-module disconnect, queue exhaustion, unplug and
@@ -243,5 +279,7 @@ must fail capability validation.
 [different license](https://github.com/noah-nuebling/mac-mouse-fix/blob/603646cdb5200eb9d0db0afdb5967c7ec41c5de0/License).
 Choosing functional parity does not authorize relabeling copied 3.x code as MIT.
 Gesture execution also uses nonpublic CGS/CGEvent details, so release-specific
-compatibility is part of acceptance. This investigation changed no device
-configuration, system setting, installed binary or running service.
+compatibility is part of acceptance. The implemented smoothing uses the same
+seven speed positions and action families, with a continuous exponential
+friction model; bit-identical trajectories are not claimed. Development and
+offline tests have changed no mouse settings, installed binary or running service.
