@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../src/input_config.hpp"
+#include "../src/button_engine.hpp"
 
 #include <cassert>
 #include <cstdio>
@@ -7,6 +8,7 @@
 #include <iterator>
 #include <set>
 #include <string>
+#include <utility>
 
 using namespace mc203se::input;
 
@@ -27,6 +29,68 @@ static void rejects(const std::string &yaml, const char *part) {
             assert(false);
         }
     }
+}
+
+static void supported_binding_matrix() {
+    constexpr std::pair<const char *, Button> buttons[] = {
+        {"middle", Button::middle}, {"rear_side", Button::rear_side}, {"front_side", Button::front_side}};
+    constexpr std::pair<const char *, ActionType> actions[] = {
+        {"mission_control", ActionType::mission_control}, {"application_windows", ActionType::application_windows},
+        {"show_desktop", ActionType::show_desktop}, {"launchpad", ActionType::launchpad},
+        {"look_up", ActionType::look_up}, {"smart_zoom", ActionType::smart_zoom},
+        {"back", ActionType::back}, {"forward", ActionType::forward},
+        {"space_left", ActionType::space_left}, {"space_right", ActionType::space_right},
+        {"middle_click", ActionType::middle_click}, {"original_click", ActionType::original_click},
+        {"keyboard_shortcut", ActionType::keyboard_shortcut}, {"brightness_down", ActionType::brightness_down},
+        {"brightness_up", ActionType::brightness_up}, {"previous_track", ActionType::previous_track},
+        {"play_pause", ActionType::play_pause}, {"next_track", ActionType::next_track},
+        {"mute", ActionType::mute}, {"volume_down", ActionType::volume_down},
+        {"volume_up", ActionType::volume_up}, {"mission_control_spaces", ActionType::mission_control_spaces}};
+    constexpr std::pair<const char *, Trigger> triggers[] = {
+        {"click", Trigger::click}, {"hold", Trigger::hold}, {"drag", Trigger::drag}};
+    unsigned accepted = 0, rejected = 0;
+    for (const auto &[button_name, button] : buttons) {
+        for (const auto &[action_name, type] : actions) {
+            for (const auto &[trigger_name, trigger] : triggers) {
+                for (unsigned level = 1; level <= 3; ++level) {
+                    const std::string action = type == ActionType::keyboard_shortcut ?
+                        "{type: keyboard_shortcut, key: a, modifiers: [command, shift]}" : action_name;
+                    const auto yaml = std::string("version: 1\nbindings: [{button: ") + button_name +
+                        ", trigger: " + trigger_name + ", clicks: " + std::to_string(level) + ", action: " + action + "}]\n";
+                    if ((trigger == Trigger::drag) != (type == ActionType::mission_control_spaces)) {
+                        rejects(yaml, "drag requires mission_control_spaces");
+                        ++rejected;
+                        continue;
+                    }
+                    const auto config = parse_config(yaml);
+                    assert(config.bindings.size() == 1);
+                    const auto &binding = config.bindings[0];
+                    assert(binding.button == button && binding.trigger == trigger && binding.clicks == level);
+                    assert(binding.action.type == type && binding.modifiers == 0 && binding.held.empty());
+                    assert(config.buttons[unsigned(button) - 1] == ButtonMode::remap);
+                    if (type == ActionType::keyboard_shortcut)
+                        assert(binding.action.key == "a" && binding.action.modifiers == (command | shift));
+                    ++accepted;
+                }
+            }
+        }
+    }
+    assert(accepted == 387 && rejected == 207);
+    std::printf("binding config matrix: %u supported combinations, %u invalid trigger/action combinations rejected\n", accepted, rejected);
+}
+
+static void shipped_gesture_middle_click(const Config &config) {
+    // Parse and execute the shipped configuration that failed on the real
+    // Chrome link. This proves recognition only; macOS delivery is a separate boundary.
+    ButtonEngine engine(config);
+    const auto down = engine.process({button_mask(Button::middle)}, 0, 0);
+    assert(down.effects.empty() && down.pointer.buttons == 0);
+    const auto up = engine.process({0}, 0, .1);
+    assert(up.pointer.buttons == 0 && up.effects.size() == 1);
+    assert(up.effects[0].action.type == ActionType::middle_click);
+    assert(up.effects[0].button == Button::middle && up.effects[0].phase == Phase::once);
+    assert(engine.tick(.5).effects.empty() && engine.idle());
+    std::puts("shipped gestures.yaml short middle click: exactly one middle_click effect on release");
 }
 
 int main() {
@@ -63,6 +127,8 @@ int main() {
     assert(combo.held.size() == 2 && combo.held[0].button == Button::middle && combo.held[1].button == Button::rear_side);
     assert(combo.held[0].clicks == 1 && combo.held[1].clicks == 2);
     assert(combo.action.type == ActionType::keyboard_shortcut && combo.action.key == "a" && combo.action.modifiers == command);
+    shipped_gesture_middle_click(gestures);
+    supported_binding_matrix();
     const Config full = parse_config(read("config/examples/full-coverage.yaml"));
     std::set<ActionType> effects;
     std::set<unsigned> clicks, holds, drags;

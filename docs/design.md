@@ -85,11 +85,21 @@ inside the USB callback; ordinary reports require no helper round trip.
 
 The tap identifies exactly one matching Karabiner virtual pointing service by
 product, vendor/product IDs and usage, then checks each pointer event's HID
-sender ID. It waits for observed input before declaring readiness and rechecks
+sender ID. Anonymous kernel button events instead require an exact match to a
+read-only HID button observation: original timestamp, button number and direction.
+Only the selected virtual device's registry ID is eligible. Multiple object
+references to that same ID are aliases; different observed sources sharing one
+key are ambiguous and pass unchanged. The 64-record matcher consumes each match
+once, evicts whole records and clears on configuration/device lifecycle changes.
+It never guesses from temporal proximity or reattributes nonzero-sender or
+process-generated events. On the tested macOS, HID-head button timestamps are
+raw Mach ticks matching IOHIDValue; session timestamps have already changed.
+The helper waits for observed input before declaring readiness and rechecks
 the service identity every 0.5 seconds. Other senders pass through; modifier
 changes update session context. Accessibility permission and private source APIs
-are required. Missing/ambiguous sources, a changed service or a disabled tap
-prevent readiness or fail enhancements rather than matching an arbitrary mouse.
+are required. Missing/ambiguous devices, a changed service or a disabled tap
+prevent readiness or fail enhancements. An unmatched individual event passes
+unchanged rather than matching an arbitrary mouse.
 This identifies the virtual service, not individual physical mice behind another
 utility sharing that same service; avoid transforming the same output elsewhere.
 

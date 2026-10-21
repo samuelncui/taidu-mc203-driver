@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Real CG event construction and recognizer; local registry/tap symbols create
-// an inert Mach port. Posting is intercepted; no system tap, TCC prompt or USB.
+// an inert Mach port. HID ingress uses captured manager callbacks and fake
+// values. Posting is intercepted; no system tap, TCC prompt or USB.
 #include "../src/pointer_input.hpp"
 #import <IOKit/IOKitLib.h>
+#import <IOKit/hid/IOHIDManager.h>
 #include <cassert>
 #include <cstdio>
 #include <dlfcn.h>
 #include <vector>
+#include <utility>
+#include <initializer_list>
 using namespace mc203se::input;
 namespace {
 double time_now = 1000;
@@ -14,6 +18,37 @@ double clock_now() { return time_now; }
 bool permission = true, enabled = false, effect_ok = true, matching_vendor = true;
 unsigned candidates = 1, cursor = 0, tap_creations = 0, wheel_calls = 0;
 uint64_t target = 12345;
+CGEventTapCallBack tap_callback = nullptr;
+void *tap_context = nullptr, *value_context = nullptr, *removal_context = nullptr;
+IOHIDValueCallback value_callback = nullptr;
+IOHIDDeviceCallback removal_callback = nullptr;
+uint64_t callback_sender = 0;
+unsigned hid_candidates = 1, manager_opens = 0, manager_closes = 0;
+bool manager_scheduled = false, hid_aliases = false;
+CFMutableDictionaryRef hid_devices[3]{};
+struct HIDElement { IOHIDDeviceRef device; uint32_t usage, page; };
+struct HIDValue { HIDElement element; uint64_t timestamp; CFIndex state; };
+IOHIDDeviceRef hid_device(unsigned index = 0) {
+    if (!hid_devices[index]) {
+        auto dictionary = CFDictionaryCreateMutable(nullptr,0,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
+        CFDictionarySetValue(dictionary,CFSTR("Product"),index == 1 ? CFSTR("Unrelated mouse") : CFSTR("Karabiner DriverKit VirtualHIDPointing 1.8.0"));
+        for (auto [key, number] : std::initializer_list<std::pair<CFStringRef,int>>{
+            {CFSTR("TestIdentity"),int(index)},{CFSTR("VendorID"),0x16c0},{CFSTR("ProductID"),0x27da},
+            {CFSTR("PrimaryUsagePage"),1},{CFSTR("PrimaryUsage"),2}}) {
+            auto value = CFNumberCreate(nullptr,kCFNumberIntType,&number);
+            CFDictionarySetValue(dictionary,key,value); CFRelease(value);
+        }
+        hid_devices[index] = dictionary;
+    }
+    return reinterpret_cast<IOHIDDeviceRef>(hid_devices[index]);
+}
+int64_t number(CFDictionaryRef dictionary, CFStringRef key) {
+    int64_t result = -1;
+    auto value = static_cast<CFNumberRef>(CFDictionaryGetValue(dictionary,key));
+    assert(value && CFGetTypeID(value) == CFNumberGetTypeID());
+    assert(CFNumberGetValue(value,kCFNumberSInt64Type,&result)); return result;
+}
+
 std::vector<Effect> effects;
 std::vector<uint32_t> modifier_changes;
 std::vector<int64_t> released_buttons;
@@ -62,15 +97,78 @@ void release(CGEventRef event) { assert(event); CFRelease(event); }
 }
 extern "C" {
 Boolean AXIsProcessTrusted(void) { return permission; }
-CFTypeRef CGEventCopyIOHIDEvent(CGEventRef) { return nullptr; }
-uint64_t IOHIDEventGetSenderID(CFTypeRef) { return 0; }
+CFTypeRef CGEventCopyIOHIDEvent(CGEventRef) {
+    return callback_sender ? CFNumberCreate(nullptr,kCFNumberSInt64Type,&callback_sender) : nullptr;
+}
+uint64_t IOHIDEventGetSenderID(CFTypeRef event) {
+    uint64_t sender = 0; assert(CFNumberGetValue(static_cast<CFNumberRef>(event),kCFNumberSInt64Type,&sender)); return sender;
+}
+IOHIDManagerRef IOHIDManagerCreate(CFAllocatorRef, IOOptionBits) {
+    return reinterpret_cast<IOHIDManagerRef>(CFDictionaryCreateMutable(nullptr,0,&kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks));
+}
+void IOHIDManagerSetDeviceMatchingMultiple(IOHIDManagerRef, CFArrayRef matches) {
+    assert(matches && CFArrayGetCount(matches) == 2);
+    unsigned usages = 0;
+    for (CFIndex i = 0; i < CFArrayGetCount(matches); ++i) {
+        auto match = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(matches,i));
+        assert(CFDictionaryGetCount(match) == 2 && number(match,CFSTR("DeviceUsagePage")) == 1);
+        auto usage = number(match,CFSTR("DeviceUsage")); assert(usage == 1 || usage == 2); usages |= 1u << usage;
+    }
+    assert(usages == 6); // Observe other pointing devices too, to detect ambiguity.
+}
+void IOHIDManagerSetInputValueMatching(IOHIDManagerRef, CFDictionaryRef match) {
+    assert(match && CFDictionaryGetCount(match) == 1 && number(match,CFSTR("UsagePage")) == 9);
+}
+void IOHIDManagerRegisterInputValueCallback(IOHIDManagerRef, IOHIDValueCallback callback, void *context) {
+    value_callback = callback; value_context = context;
+}
+void IOHIDManagerRegisterDeviceRemovalCallback(IOHIDManagerRef, IOHIDDeviceCallback callback, void *context) {
+    removal_callback = callback; removal_context = context;
+}
+void IOHIDManagerScheduleWithRunLoop(IOHIDManagerRef, CFRunLoopRef loop, CFStringRef mode) {
+    assert(loop == CFRunLoopGetCurrent() && CFEqual(mode,kCFRunLoopCommonModes)); manager_scheduled = true;
+}
+void IOHIDManagerUnscheduleFromRunLoop(IOHIDManagerRef, CFRunLoopRef loop, CFStringRef mode) {
+    assert(loop == CFRunLoopGetCurrent() && CFEqual(mode,kCFRunLoopCommonModes)); manager_scheduled = false;
+}
+IOReturn IOHIDManagerOpen(IOHIDManagerRef, IOOptionBits options) {
+    assert(options == kIOHIDOptionsTypeNone); ++manager_opens; return kIOReturnSuccess;
+}
+IOReturn IOHIDManagerClose(IOHIDManagerRef, IOOptionBits) {
+    ++manager_closes; value_callback = nullptr; removal_callback = nullptr; return kIOReturnSuccess;
+}
+CFSetRef IOHIDManagerCopyDevices(IOHIDManagerRef) {
+    const void *devices[] = {hid_device(1),hid_device(0),hid_device(2)};
+    return CFSetCreate(nullptr,devices,1 + hid_candidates,&kCFTypeSetCallBacks);
+}
+CFTypeRef IOHIDDeviceGetProperty(IOHIDDeviceRef device, CFStringRef key) {
+    return CFDictionaryGetValue(reinterpret_cast<CFDictionaryRef>(device),key);
+}
+io_service_t IOHIDDeviceGetService(IOHIDDeviceRef device) {
+    return io_service_t(200 + number(reinterpret_cast<CFDictionaryRef>(device),CFSTR("TestIdentity")));
+}
+IOHIDElementRef IOHIDValueGetElement(IOHIDValueRef value) {
+    return reinterpret_cast<IOHIDElementRef>(&reinterpret_cast<HIDValue *>(value)->element);
+}
+uint64_t IOHIDValueGetTimeStamp(IOHIDValueRef value) { return reinterpret_cast<const HIDValue *>(value)->timestamp; }
+CFIndex IOHIDValueGetIntegerValue(IOHIDValueRef value) { return reinterpret_cast<const HIDValue *>(value)->state; }
+IOHIDDeviceRef IOHIDElementGetDevice(IOHIDElementRef element) { return reinterpret_cast<const HIDElement *>(element)->device; }
+uint32_t IOHIDElementGetUsagePage(IOHIDElementRef element) { return reinterpret_cast<const HIDElement *>(element)->page; }
+uint32_t IOHIDElementGetUsage(IOHIDElementRef element) { return reinterpret_cast<const HIDElement *>(element)->usage; }
 kern_return_t IOServiceGetMatchingServices(mach_port_t, CFDictionaryRef dictionary, io_iterator_t *iterator) {
     CFRelease(dictionary); cursor = 0; *iterator = 99; return KERN_SUCCESS;
 }
 io_object_t IOIteratorNext(io_iterator_t iterator) { assert(iterator == 99); return cursor < candidates ? 100 + cursor++ : 0; }
 kern_return_t IOObjectRelease(io_object_t) { return KERN_SUCCESS; }
 kern_return_t IORegistryEntryGetRegistryEntryID(io_registry_entry_t entry, uint64_t *id) {
-    *id = target + entry - 100; return KERN_SUCCESS;
+    if (entry >= 200 && entry < 203) {
+        const unsigned index = entry - 200;
+        *id = 50000 + (hid_aliases && index == 2 ? 0 : index);
+    } else {
+        assert(entry >= 100 && entry < 100 + candidates);
+        *id = target + entry - 100;
+    }
+    return KERN_SUCCESS;
 }
 CFTypeRef IORegistryEntryCreateCFProperty(io_registry_entry_t, CFStringRef key, CFAllocatorRef, IOOptionBits) {
     if (CFEqual(key,CFSTR("Product"))) return CFRetain(CFSTR("Karabiner DriverKit VirtualHIDPointing 1.8.0"));
@@ -79,10 +177,10 @@ CFTypeRef IORegistryEntryCreateCFProperty(io_registry_entry_t, CFStringRef key, 
     return CFNumberCreate(nullptr,kCFNumberSInt64Type,&value);
 }
 CFMachPortRef CGEventTapCreate(CGEventTapLocation location, CGEventTapPlacement placement, CGEventTapOptions options,
-                            CGEventMask mask, CGEventTapCallBack, void *) {
+                            CGEventMask mask, CGEventTapCallBack callback, void *context) {
     assert(location == kCGHIDEventTap && placement == kCGHeadInsertEventTap && options == kCGEventTapOptionDefault);
     assert(mask & CGEventMaskBit(kCGEventFlagsChanged)); assert(mask & CGEventMaskBit(kCGEventScrollWheel));
-    ++tap_creations; enabled = true;
+    ++tap_creations; enabled = true; tap_callback = callback; tap_context = context;
     return CFMachPortCreate(nullptr,[](CFMachPortRef,void *,CFIndex,void *){},nullptr,nullptr);
 }
 void CGEventTapEnable(CFMachPortRef, bool state) { enabled = state; }
@@ -93,6 +191,155 @@ void CGEventPost(CGEventTapLocation location, CGEventRef event) {
 }
 }
 namespace {
+void observe(uint64_t timestamp, unsigned button = 5, bool down = true, unsigned device = 0,
+             uint32_t page = 9, IOReturn status = kIOReturnSuccess) {
+    assert(value_callback && manager_scheduled);
+    HIDValue value{{hid_device(device),button + 1,page},timestamp,down ? 1 : 0};
+    value_callback(value_context,status,nullptr,reinterpret_cast<IOHIDValueRef>(&value));
+}
+CGEventRef tap(CGEventType type, uint64_t timestamp, int button = 5, int64_t pid = 0, uint64_t sender = 0) {
+    assert(tap_callback && enabled);
+    auto value = event(type,button);
+    CGEventSetTimestamp(value,timestamp);
+    CGEventSetIntegerValueField(value,kCGEventSourceUnixProcessID,pid);
+    callback_sender = sender; time_now += .01;
+    auto result = tap_callback(reinterpret_cast<CGEventTapProxy>(uintptr_t(1)),type,value,tap_context);
+    callback_sender = 0;
+    if (!result) CFRelease(value);
+    else assert(result == value);
+    return result;
+}
+void pass(PointerInput &p, CGEventType type, uint64_t timestamp, int button = 5, int64_t pid = 0, uint64_t sender = 0) {
+    auto result = tap(type,timestamp,button,pid,sender);
+    assert(result && CGEventGetType(result) == type && CGEventGetIntegerValueField(result,kCGMouseEventButtonNumber) == button);
+    assert(CGEventGetTimestamp(result) == timestamp);
+    release(result); assert(effects.empty() && p.idle());
+}
+void anonymous_target_callback() {
+    auto p = input(); auto c = drag_config();
+    assert(!p.ready(c));
+    // Exercise readiness through the production callbacks as well. The first
+    // marker is observed before configuration and cannot trigger recognition.
+    observe(100000); pass(p,kCGEventOtherMouseDown,100000);
+    assert(p.ready(c)); p.configure(c);
+    observe(100001); assert(!tap(kCGEventOtherMouseDown,100001));
+    assert(effects.empty() && !p.idle());
+    observe(100003,5,false,1);
+    auto foreign_up = tap(kCGEventOtherMouseUp,100003);
+    assert(foreign_up && CGEventGetType(foreign_up) == kCGEventOtherMouseUp &&
+        CGEventGetIntegerValueField(foreign_up,kCGMouseEventButtonNumber) == 5);
+    release(foreign_up); assert(effects.empty() && !p.idle());
+    observe(100004,5,false); assert(!tap(kCGEventOtherMouseUp,100004));
+    assert(p.idle() && effects.size() == 1 && effects[0].action.type == ActionType::back);
+}
+void anonymous_foreign_and_inexact_callbacks() {
+    auto p = input(); auto c = drag_config(); assert(ready(p,c)); p.configure(c);
+    // An unrelated device can use the same private-looking button number.
+    observe(110000,5,true,1); pass(p,kCGEventOtherMouseDown,110000);
+    observe(110001,5,false,1); pass(p,kCGEventOtherMouseUp,110001);
+    pass(p,kCGEventOtherMouseDown,110002); // No HID observation.
+    pass(p,kCGEventOtherMouseUp,110003);
+    observe(110004); pass(p,kCGEventOtherMouseDown,110005); // No time window.
+    observe(110006); pass(p,kCGEventOtherMouseDown,110006,6);
+    observe(110007); pass(p,kCGEventOtherMouseUp,110007);
+    // Defend the callback boundary even when an out-of-filter value arrives.
+    observe(110008,5,true,0,1); pass(p,kCGEventOtherMouseDown,110008);
+    observe(110009,8); pass(p,kCGEventOtherMouseDown,110009,8);
+    observe(110010,5,true,0,9,kIOReturnError); pass(p,kCGEventOtherMouseDown,110010);
+}
+void anonymous_ambiguity_and_authoritative_sources() {
+    auto p = input(); auto c = drag_config(); assert(ready(p,c)); p.configure(c);
+    for (bool target_first : {false,true}) {
+        const uint64_t stamp = target_first ? 120000 : 120001;
+        observe(stamp,5,true,target_first ? 0 : 1);
+        observe(stamp,5,true,target_first ? 1 : 0);
+        pass(p,kCGEventOtherMouseDown,stamp);
+    }
+    observe(120002); pass(p,kCGEventOtherMouseDown,120002,5,42);
+    pass(p,kCGEventOtherMouseDown,120002); // Rejected synthetic event consumed its record.
+    observe(120003); pass(p,kCGEventOtherMouseDown,120003,5,0,999);
+    pass(p,kCGEventOtherMouseDown,120003); // Known foreign sender cannot leave a reusable record.
+    // A known target sender remains authoritative despite a foreign HID tuple.
+    observe(120004,5,true,1); assert(!tap(kCGEventOtherMouseDown,120004,5,0,target));
+    observe(120005,5,false,1); assert(!tap(kCGEventOtherMouseUp,120005,5,0,target));
+    assert(p.idle() && effects.size() == 1);
+}
+void callback_records_are_single_use() {
+    auto p = input(); auto c = drag_config(); assert(ready(p,c)); p.configure(c);
+    observe(130000); observe(130000); // Duplicate collection callback is one observation.
+    assert(!tap(kCGEventOtherMouseDown,130000));
+    observe(130001,5,false); assert(!tap(kCGEventOtherMouseUp,130001));
+    assert(effects.size() == 1 && p.idle()); effects.clear();
+    pass(p,kCGEventOtherMouseDown,130000);
+    pass(p,kCGEventOtherMouseUp,130001);
+}
+void callback_lifecycle_clears_records() {
+    auto p = input(); auto c = drag_config(); assert(ready(p,c)); p.configure(c);
+    observe(140000); p.configure(c); pass(p,kCGEventOtherMouseDown,140000);
+    observe(140001);
+    const unsigned closed = manager_closes;
+    p.stop(); assert(manager_closes == closed + 1 && !manager_scheduled && !value_callback && !removal_callback);
+    assert(ready(p,c)); p.configure(c); pass(p,kCGEventOtherMouseDown,140001);
+    // Losing any observed device invalidates correlation, even if the target
+    // survives; losing the target also stops recognition until restart.
+    observe(140002); assert(removal_callback);
+    removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device(1));
+    pass(p,kCGEventOtherMouseDown,140002); assert(p.tick(time_now));
+    observe(140003);
+    removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device());
+    assert(!p.tick(time_now) && !p.ready(c));
+    p.stop(); assert(ready(p,c)); p.configure(c); pass(p,kCGEventOtherMouseDown,140003);
+}
+void callback_native_target_state() {
+    auto p = input(); auto c = drag_config(); assert(ready(p,c)); p.configure(c);
+    observe(150000,2); auto down = tap(kCGEventOtherMouseDown,150000,2);
+    assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber) == 2); release(down);
+    assert(!p.idle() && effects.empty());
+    observe(150001,2,false,1); auto foreign_up = tap(kCGEventOtherMouseUp,150001,2);
+    assert(foreign_up && !p.idle()); release(foreign_up);
+    observe(150002,2,false); auto up = tap(kCGEventOtherMouseUp,150002,2);
+    assert(up && p.idle() && effects.empty()); release(up);
+}
+void aliased_hid_objects_share_device_identity() {
+    hid_candidates = 2; hid_aliases = true;
+    auto p = input(); auto c = drag_config();
+    // Overlapping Pointer/Mouse matching can enumerate two distinct objects
+    // for one registry device. Their shared identity is one eligible source.
+    assert(hid_device(0) != hid_device(2));
+    assert(ready(p,c)); p.configure(c);
+    observe(160000,5,true,0); observe(160000,5,true,2);
+    assert(!tap(kCGEventOtherMouseDown,160000));
+    observe(160001,5,false,2); observe(160001,5,false,0);
+    assert(!tap(kCGEventOtherMouseUp,160001));
+    assert(p.idle() && effects.size() == 1 && effects[0].action.type == ActionType::back);
+    effects.clear(); pass(p,kCGEventOtherMouseDown,160000);
+    // Removal through either alias identifies the selected device and clears
+    // pending correlation; object pointer equality cannot establish this.
+    observe(160002,5,true,0);
+    removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device(2));
+    assert(!p.tick(time_now) && !p.ready(c));
+    p.stop(); hid_candidates = 1; hid_aliases = false;
+}
+void hid_device_selection_and_cleanup() {
+    // The HID observer must independently select the exact virtual device.
+    // A matching registry sender cannot authorize a merely similar HID device.
+    auto dictionary = reinterpret_cast<CFMutableDictionaryRef>(hid_device());
+    for (auto [key, invalid] : std::initializer_list<std::pair<CFStringRef,int>>{
+        {CFSTR("VendorID"),0x1234},{CFSTR("ProductID"),1},
+        {CFSTR("PrimaryUsagePage"),9},{CFSTR("PrimaryUsage"),1},{CFSTR("PrimaryUsage"),3}}) {
+        auto original = CFRetain(CFDictionaryGetValue(dictionary,key));
+        auto number = CFNumberCreate(nullptr,kCFNumberIntType,&invalid);
+        CFDictionarySetValue(dictionary,key,number); CFRelease(number);
+        auto p = input(); assert(!p.ready(drag_config()) && !manager_scheduled);
+        p.stop(); CFDictionarySetValue(dictionary,key,original); CFRelease(original);
+    }
+    for (unsigned count : {0u,2u}) {
+        auto p = input(); hid_candidates = count;
+        const unsigned closed = manager_closes;
+        assert(!p.ready(drag_config()) && manager_closes == closed + 1 && !manager_scheduled);
+        p.stop(); hid_candidates = 1;
+    }
+}
 void readiness_and_configuration() {
     auto p = input(); const auto native = native_config();
     const unsigned before = tap_creations;
@@ -224,8 +471,14 @@ void modifiers_wheel_failure_and_restart() {
 int main() { @autoreleasepool {
     assert(dlsym(RTLD_DEFAULT,"CGEventCopyIOHIDEvent") == reinterpret_cast<void *>(&CGEventCopyIOHIDEvent));
     assert(dlsym(RTLD_DEFAULT,"IOHIDEventGetSenderID") == reinterpret_cast<void *>(&IOHIDEventGetSenderID));
+    anonymous_target_callback(); anonymous_foreign_and_inexact_callbacks();
+    anonymous_ambiguity_and_authoritative_sources(); callback_records_are_single_use();
+    callback_lifecycle_clears_records(); callback_native_target_state();
+    aliased_hid_objects_share_device_identity(); hid_device_selection_and_cleanup();
     readiness_and_configuration(); registry_changes_invalidate_readiness();
     ordered_gesture_and_source_units(); native_collision_and_fallback(); fallback_cleanup_preserves_native_holds();
     modifiers_wheel_failure_and_restart();
-    std::puts("pointer input tests passed (real CG ingress/recognizer, inert tap/registry, intercepted cleanup posting)");
+    assert(manager_opens == manager_closes && !manager_scheduled);
+    for (auto device : hid_devices) if (device) CFRelease(device);
+    std::puts("pointer input tests passed (CG/HID callbacks, real recognizer, inert tap/devices, intercepted cleanup posting)");
 } }

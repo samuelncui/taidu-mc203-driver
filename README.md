@@ -81,6 +81,15 @@ login. Follow the permissions prompt and enable **MC203SE** in **System Settings
 → Privacy & Security → Accessibility**. Ad-hoc rebuilds can require permission
 approval again.
 
+If the switch is on but `status --json` reports `accessibility: false` after an
+ad-hoc rebuild, macOS may still hold the old binary's authorization. Reset only
+this app with `tccutil reset Accessibility org.mc203se.input`, restart the session
+helper with `session.sh disable` / `session.sh enable`, and run `mc203se permissions`
+again. Re-enable MC203SE in Accessibility; if absent, add
+`/Library/Application Support/MC203SE/MC203SE.app` using the `+` button. Verify
+`accessibility: true`, then move the TAIDU to establish input readiness. This
+does not require a receiver replug or another administrator session.
+
 For an upgrade, run `sh scripts/session.sh disable` as the logged-in user before
 rerunning the installer, then enable the session again afterward.
 
@@ -166,8 +175,10 @@ The receiver sends native button mappings and private remap-source markers
 (HID buttons 6/7/8) through virtual HID with motion and wheel input. An exact-sender
 `CGHID` event tap in the user session handles button/gesture recognition and
 wheel transformations; local IPC carries control and status only. Gesture
-thresholds use macOS pointer deltas after system processing. Other pointer
-senders pass through the tap.
+thresholds use macOS pointer deltas after system processing. Anonymous kernel
+button events require an exact HID timestamp/button/transition match to this
+virtual device's registry ID. Other devices, ambiguous matches and unmatched
+events pass through the tap; no nearest-time matching is used.
 
 Signed 16-bit receiver motion is split into balanced signed 8-bit reports without
 discarding displacement. Splitting can change acceleration and timing; there is

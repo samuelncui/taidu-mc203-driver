@@ -291,6 +291,9 @@ A user-session exact-sender `CGHID` tap owns ordered recognition of remap-source
 markers (HID buttons 6/7/8), pointer-space gestures and wheel input. The session
 also owns desktop actions, modifiers, application selection and Accessibility
 permission. The local receiver/session socket carries control and status only.
+Anonymous kernel button events must exactly match the selected virtual device's
+HID registry ID, original timestamp, button and transition. Unmatched or ambiguous
+events pass unchanged; there is no time-window attribution to the most recent mouse.
 No synchronous file access, YAML parse, application query or cross-process wait belongs in the USB callback. Continuous
 gesture output may require asynchronous updates, but ordinary reports do not
 require a round trip. Keep root's control channel limited to validated policy
