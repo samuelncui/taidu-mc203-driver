@@ -15,9 +15,17 @@ On Apple silicon, macOS 26.6.2, `make -j4 check` passed on 2026-10-21:
   all-or-nothing frame submission and cleanup.
 - Strict current YAML, direct integer `pixels_per_step` values 20–80 (default
   40), repository examples, all 25 native button mappings and shared holds.
+- A later focused run covered 387 supported button/trigger/action combinations,
+  nine drag cancellations and 207 invalid combinations. The shipped gesture
+  example emits exactly one `middle_click` on short release. These are automated
+  recognition/configuration checks, not 387 desktop or hardware tests.
 - Ordered pointer recognition using actual CG event construction with inert
   tap/registry substitutes: exact sender matching, readiness after observed
   input, marker ownership, native/fallback collisions, drag types and release.
+  Captured CG/HID callbacks also cover anonymous kernel button attribution,
+  foreign sources, synthetic events, conflicting identities, exact timestamps,
+  same-device aliases, consumed records and lifecycle cleanup. The earlier
+  source fails these new tests because it never registers the HID observer.
 - MMF 2.2.5 source-reference scroll traces at 60/120 Hz: integer buffer,
   acceleration, 90 ms linear phase, Euler friction, Command/Shift transitions,
   cancellation and application settings. Values between the upstream slider
@@ -43,8 +51,8 @@ CI is configured; no remote run has been accepted yet.
 The final ordered-modifier/display lifecycle changes passed their optimized
 event/preflight tests, Clang analysis and strict app signature verification after
 the integrated gate. Both executables declare macOS 13.0 as the minimum; this is
-build metadata, not runtime acceptance on that system. Physical acceptance of
-this revision remains pending; earlier results below do not establish it.
+build metadata, not runtime acceptance on that system. Current physical results
+are recorded below; earlier-build results do not establish current acceptance.
 
 ## Process-cost benchmark
 
@@ -81,12 +89,97 @@ session   8a1db309dc7d493dd683c1403c0cfab2e6599814d6bd52170033b9c78a91c5cd
 
 The annotated current default YAML is saved with mode 0600. After receiver
 reinsert, the receiver reports `forwarding` and `replug_required: false`; the user
-reported no obvious problems. The helper still reports Accessibility unavailable,
-no active configuration revision, and the default revision pending. This is
-limited evidence for basic forwarding, not acceptance of enhanced scrolling or
-gestures. The permission prompt has been requested; source/tap readiness and
-transformed-input acceptance remain pending. The saved default keeps middle
-native, so continuous middle drag must be enabled explicitly for its focused test.
+reported no obvious problems. Accessibility initially remained unavailable despite
+the enabled System Settings switch. Targeted TCC logs confirmed that the saved
+code requirement matched the older ad-hoc binary, not the installed binary.
+After resetting only this app's Accessibility authorization, restarting the user
+helper and renewing permission, the helper reported `accessibility: true` and TCC
+accepted its current code requirement. The receiver remained in forwarding state.
+After the user moved the TAIDU in 2.4 GHz mode, source/tap readiness became true,
+the default revision became active with no pending revision, and the error cleared.
+The saved default keeps middle native, so continuous middle drag must be enabled
+explicitly for its focused test.
+
+With this exact build and default configuration (`pixels_per_step: 40`), the user
+confirmed ordinary wheel input works in both directions, feels smooth and slows
+to a stop after release. Service status remained active without an error. The
+fixture had no wheel counters for that first check, so this is user-observed
+application behavior, not a recorded browser-event trace.
+
+The user then confirmed Shift wheel scrolls horizontally and returns to vertical
+after release. The fixture received 182 wheel events; its net deltas returned to
+zero, so direction/order are established by the user's observation. Command wheel
+did not zoom this fixture, but the user confirmed it works on another webpage.
+Command zoom is accepted for that observed page, not for every site; further
+fixture investigation was stopped at the user's request.
+
+With the focused middle gesture configuration active, the user reported that a
+short middle press did not open a link. This is a failed acceptance result; the
+passing recognition and event-construction checks do not override it. The default
+configuration was restored afterwards. A subsequent read-only TCC check found
+Accessibility explicitly denied for the current, matching helper signature.
+That explains the current unavailable enhancements, but does not establish the
+cause of the earlier failure while permission was available.
+
+The opt-in `make build/live-action-probe` target executes production `MacEffects`
+without the physical input path. `--check` reports permission and pointer context;
+each action requires the expected foreground application's bundle ID and refuses a mismatch.
+An accepted dispatch is not an application pass: observe the actual result in the
+target application. An initial middle-click attempt without a verified target
+was discarded. A later local browser check observed a trusted middle down/up/click
+triplet, Back and Forward changing the fixture's history, and Command-A selecting
+the fixture's text. These four results exercise production action output, not
+the installed helper's physical-button input path. No other desktop/media action
+was dispatched in that run, and the probe exited with cleanup complete.
+
+At the user's request, remaining acceptance is manual, one action at a time on
+the middle button. Click-only `middle_click`, without hold or drag bindings,
+also failed to open a link. The helper reported Accessibility available, active
+enhancements, no pending configuration and no error both before and after this
+test. Its active YAML revision was
+`ed2796d91329fd59f70c27dade98c7eb1cb4d5e4b14f5a0b644f63271047567f`.
+This failure is not explained by the earlier permission denial. Configuration
+readiness must be confirmed before requesting each physical test.
+
+The opt-in `make build/pointer-probe` observer reads the existing virtual device's
+eight HID button usages and listens at HID-head/session-tail CG taps for button
+numbers 2–7. It prints button numbers, source IDs and process IDs only, never
+injects or suppresses input, and exits after ten minutes or interruption. CG
+records can include another mouse; HID-device matching and source/process IDs
+must distinguish them before drawing a conclusion.
+
+The next confirmed TAIDU middle press produced HID usage 6 down/up on the exact
+virtual device. Both CG taps received button number 5 down/up with sender ID 0
+and process ID 0; no generated center click appeared. The installed helper stayed
+active without an error. Its sender gate silently passes these anonymous marker
+events, explaining the failed mapping. Source attribution must be repaired
+without accepting anonymous events from unrelated mice. Readiness based on a
+previous movement event does not establish button-event attribution.
+
+A follow-up read-only trace of two confirmed middle presses matched all four
+HID timestamps to the CG HID-head timestamps in raw Mach ticks. The HID payload
+was absent from those CG button events; session-tail timestamps had changed.
+The fix therefore correlates only exact button observations at HID head and
+keeps other-device, ambiguous, unmatched and process-generated events unchanged.
+An actual multi-device observer also confirmed that multiple IOHID object
+references can share one registry ID; selection and correlation deduplicate that
+identity rather than counting object references as distinct devices.
+
+The integrated `make -j4 check` passed again after this repair. Only the session
+app was then updated, retaining the running receiver and avoiding a USB replug:
+
+```text
+receiver  5195a68a66871a3ac67ca2730284735ede3b1e00ac0148087bfabb999d8c15ce
+session   20e2e1707cd351a8a1f9911d33a8e373e49b87b3e734d8d358e9ce996567571d
+```
+
+The ad-hoc signature changed. Toggling the existing Accessibility entry retained
+the earlier code requirement, so only this app's authorization was reset and
+requested again; the resulting permission matched the newly installed binary.
+Future development updates should check that requirement before asking for
+authorization, and batch binary changes before physical acceptance. YAML-only
+acceptance does not change the signature. Physical acceptance of this repair
+remains pending; the latest permission check passed.
 
 ## Earlier installed-build acceptance
 
@@ -147,15 +240,16 @@ its own input transformations; it does not claim native MMF device integration.
 
 | Area | Current boundary |
 | --- | --- |
-| Exact virtual sender and CG tap | Stub-tested; verify the new installed helper reaches active after real input |
+| Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
+| Remapped short middle click | Both gesture and click-only configurations failed physical acceptance; isolated production output reached the browser; installed-helper input remains to be isolated |
 | Continuous middle drag | New pointer-space path needs user confirmation of tracking/feel |
-| Smooth wheel, Shift wheel, Command pinch | New display path needs application acceptance |
-| Other desktop/shortcut/media actions | Encoding/preflight tested; untested actions remain unaccepted |
+| Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
+| Other desktop/shortcut/media actions | Back, Forward and Command-A reached the browser through the output probe; remaining actions need manual acceptance |
 | Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
 | Performance | Process-cost benchmark only; no end-to-end latency measurement |
 
-The focused next check is to enable the installed helper's Accessibility access,
-verify its active revision, then test smooth/modified wheel and explicitly apply
-the middle gesture example. The completed receiver reinsert need not repeat. A
-failure must be recorded against the exact installed build and active YAML;
-previous successful basic-button tests need not be repeated in full.
+Live acceptance runs each distinct action once, rather than repeating the
+automated combination matrix. After action-output acceptance, a short physical
+check establishes the USB/virtual-device/tap path. Each failure must be recorded
+against the exact installed build and active YAML; previous successful basic
+button tests need not be repeated in full.

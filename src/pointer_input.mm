@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 #include "pointer_input.hpp"
 #include "button_engine.hpp"
+#include "button_source.hpp"
 #include "input_policy.hpp"
 #include "input_wire.hpp"
 #import <IOKit/IOKitLib.h>
+#import <IOKit/hid/IOHIDManager.h>
+#import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <algorithm>
 #include <limits>
@@ -29,6 +32,26 @@ bool property(io_service_t service, CFStringRef key, int64_t expected) {
         CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberSInt64Type, &number) && number == expected;
     if (value) CFRelease(value);
     return matches;
+}
+bool button_device_matches(IOHIDDeviceRef device) {
+    CFTypeRef name = IOHIDDeviceGetProperty(device, CFSTR(kIOHIDProductKey));
+    if (!name || CFGetTypeID(name) != CFStringGetTypeID() ||
+        !CFEqual(name, CFSTR("Karabiner DriverKit VirtualHIDPointing 1.8.0"))) return false;
+    for (auto [key, expected] : {std::pair{CFSTR(kIOHIDVendorIDKey), int64_t(0x16c0)},
+            {CFSTR(kIOHIDProductIDKey), int64_t(0x27da)},
+            {CFSTR(kIOHIDPrimaryUsagePageKey), int64_t(1)}, {CFSTR(kIOHIDPrimaryUsageKey), int64_t(2)}}) {
+        CFTypeRef value = IOHIDDeviceGetProperty(device, key);
+        int64_t number = 0;
+        if (!value || CFGetTypeID(value) != CFNumberGetTypeID() ||
+            !CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberSInt64Type, &number) ||
+            number != expected) return false;
+    }
+    return true;
+}
+uint64_t button_device_id(IOHIDDeviceRef device) {
+    uint64_t id = 0;
+    const io_service_t service = IOHIDDeviceGetService(device);
+    return service && IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS ? id : 0;
 }
 uint64_t unique_sender() {
     io_iterator_t iterator = 0;
@@ -75,6 +98,9 @@ struct PointerInput::Impl {
     CFMachPortRef tap = nullptr;
     CFRunLoopSourceRef source = nullptr;
     CFRunLoopRef runloop = nullptr;
+    IOHIDManagerRef button_manager = nullptr;
+    uint64_t button_device = 0;
+    ButtonSource button_sources;
     CopyHID copy_hid = reinterpret_cast<CopyHID>(dlsym(RTLD_DEFAULT, "CGEventCopyIOHIDEvent"));
     SenderID sender_id = reinterpret_cast<SenderID>(dlsym(RTLD_DEFAULT, "IOHIDEventGetSenderID"));
     uint64_t sender = 0;
@@ -98,6 +124,56 @@ struct PointerInput::Impl {
         if (unique_sender() != sender) return fail("Virtual pointing service changed or is ambiguous");
         return true;
     }
+    static void button_value(void *context, IOReturn status, void *, IOHIDValueRef value) {
+        if (status != kIOReturnSuccess || !value) return;
+        auto &s = *static_cast<Impl *>(context);
+        const auto element = IOHIDValueGetElement(value);
+        if (IOHIDElementGetUsagePage(element) != 9) return;
+        const unsigned usage = IOHIDElementGetUsage(element);
+        if (usage < 1 || usage > 8) return;
+        s.button_sources.observe(IOHIDValueGetTimeStamp(value),
+            button_device_id(IOHIDElementGetDevice(element)), usage - 1,
+            IOHIDValueGetIntegerValue(value) != 0);
+    }
+    static void button_removed(void *context, IOReturn, void *, IOHIDDeviceRef device) {
+        auto &s = *static_cast<Impl *>(context);
+        s.button_sources.clear();
+        if (button_device_id(device) == s.button_device) s.fail("Virtual pointing button device was removed");
+    }
+    bool open_buttons() {
+        button_manager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
+        if (!button_manager) { error = "Cannot create pointer button observer"; return false; }
+        // Observe pointing devices to detect same-key conflicts, but retain the
+        // exact virtual device as the only source eligible for remapping.
+        IOHIDManagerSetDeviceMatchingMultiple(button_manager, (__bridge CFArrayRef)@[
+            @{@"DeviceUsagePage": @1, @"DeviceUsage": @1},
+            @{@"DeviceUsagePage": @1, @"DeviceUsage": @2}]);
+        IOHIDManagerSetInputValueMatching(button_manager, (__bridge CFDictionaryRef)@{@"UsagePage": @9});
+        IOHIDManagerRegisterInputValueCallback(button_manager, button_value, this);
+        IOHIDManagerRegisterDeviceRemovalCallback(button_manager, button_removed, this);
+        IOHIDManagerScheduleWithRunLoop(button_manager, runloop, kCFRunLoopCommonModes);
+        if (IOHIDManagerOpen(button_manager, kIOHIDOptionsTypeNone) != kIOReturnSuccess) {
+            error = "Cannot open read-only pointer button observer"; return false;
+        }
+        CFSetRef devices = IOHIDManagerCopyDevices(button_manager);
+        unsigned count = 0;
+        if (devices) {
+            const auto visit = [](const void *value, void *context) {
+                auto &[s, count] = *static_cast<std::pair<Impl *, unsigned *> *>(context);
+                const auto device = static_cast<IOHIDDeviceRef>(const_cast<void *>(value));
+                if (!button_device_matches(device)) return;
+                const uint64_t id = button_device_id(device);
+                if (!id || id == s->button_device) return;
+                ++*count;
+                if (!s->button_device) s->button_device = id;
+            };
+            std::pair context{this, &count};
+            CFSetApplyFunction(devices, visit, &context);
+            CFRelease(devices);
+        }
+        if (count != 1) { error = "Expected one matching virtual pointing button device"; return false; }
+        return true;
+    }
     void release_fallback() {
         // Rewritten fallback downs have reached applications. Once the tap is
         // removed their marker ups cannot release them; release only targets
@@ -119,6 +195,12 @@ struct PointerInput::Impl {
         if (tap) CGEventTapEnable(tap, false);
         if (source) { CFRunLoopRemoveSource(runloop, source, kCFRunLoopCommonModes); CFRelease(source); }
         if (tap) { CFMachPortInvalidate(tap); CFRelease(tap); }
+        if (button_manager) {
+            IOHIDManagerClose(button_manager, kIOHIDOptionsTypeNone);
+            IOHIDManagerUnscheduleFromRunLoop(button_manager, runloop, kCFRunLoopCommonModes);
+            CFRelease(button_manager);
+        }
+        button_manager = nullptr; button_device = 0; button_sources.clear();
         source = nullptr; tap = nullptr; runloop = nullptr; sender = 0; observed_sender = false; sender_check_at = 0;
     }
     static CGEventRef callback(CGEventTapProxy, CGEventType type, CGEventRef event, void *context) {
@@ -128,6 +210,17 @@ struct PointerInput::Impl {
         }
         uint64_t sender = 0;
         if (CFTypeRef hid = s.copy_hid(event)) { sender = s.sender_id(hid); CFRelease(hid); }
+        if (down(type) || up(type)) {
+            const auto button = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
+            if (button >= 0 && button < 8) {
+                // On the supported macOS, anonymous CGHID button timestamps
+                // are the original Mach ticks, exactly as in IOHIDValue.
+                // Session-tap timestamps are rewritten; never use a time window.
+                const auto source = s.button_sources.take(CGEventGetTimestamp(event), unsigned(button), down(type));
+                if (!sender && source && source == s.button_device &&
+                    CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) == 0) sender = s.sender;
+            }
+        }
         try { return s.owner->process(event, sender, s.clock()); }
         catch (const std::exception &) { s.fail("Cannot process pointer input"); return event; }
     }
@@ -151,6 +244,8 @@ bool PointerInput::ready(const Config &candidate) {
     s.sender = unique_sender();
     if (!s.sender) { s.error = "Expected one matching Karabiner virtual pointing service"; return false; }
     s.sender_check_at = s.clock() + .5;
+    s.runloop = CFRunLoopGetCurrent();
+    if (!s.open_buttons()) { s.close_tap(); return false; }
     CGEventMask mask = CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged) |
         CGEventMaskBit(kCGEventRightMouseDragged) | CGEventMaskBit(kCGEventOtherMouseDragged) |
         CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventLeftMouseUp) |
@@ -158,10 +253,9 @@ bool PointerInput::ready(const Config &candidate) {
         CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp) |
         CGEventMaskBit(kCGEventScrollWheel) | CGEventMaskBit(kCGEventFlagsChanged);
     s.tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, Impl::callback, &s);
-    if (!s.tap) { s.sender = 0; s.error = "Cannot create pointer event tap"; return false; }
+    if (!s.tap) { s.close_tap(); s.error = "Cannot create pointer event tap"; return false; }
     s.source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, s.tap, 0);
     if (!s.source) { s.close_tap(); s.error = "Cannot create pointer runloop source"; return false; }
-    s.runloop = CFRunLoopGetCurrent();
     CFRunLoopAddSource(s.runloop, s.source, kCFRunLoopCommonModes);
     CGEventTapEnable(s.tap, true);
     if (!CGEventTapIsEnabled(s.tap)) return s.fail("Pointer event tap is unavailable");
@@ -172,6 +266,7 @@ void PointerInput::configure(const Config &config) {
     auto &s = *impl_;
     if (!idle()) throw std::logic_error("pointer configuration requires idle input");
     s.engine.configure(config); s.config = config; s.failed = false; s.configured = true; s.error.clear();
+    s.button_sources.clear();
     if (!needs_tap(config)) s.close_tap();
 }
 bool PointerInput::tick(double time) {

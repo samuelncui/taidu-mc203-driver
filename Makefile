@@ -54,6 +54,12 @@ build/MC203SE.app/Contents/MacOS/mc203se: build/mc203se scripts/app/Info.plist
 build/button-probe: tools/button_probe.cpp Makefile | build
 	$(CXX) $(CXXFLAGS) $< -framework CoreFoundation -framework IOKit -o $@
 
+build/live-action-probe: tools/live_action_probe.mm build/mac_effects.o build/scroll_engine.o build/input_config.o $(YAML_OBJECTS)
+	$(CXX) $(CXXFLAGS) -fobjc-arc $^ $(SESSION_FRAMEWORKS) -o $@
+
+build/pointer-probe: tools/pointer_probe.mm
+	$(CXX) $(CXXFLAGS) -fobjc-arc $< -framework Foundation -framework ApplicationServices -framework IOKit -o $@
+
 build/report-tests: tests/report_tests.cpp src/report.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) $< -o $@
 
@@ -63,11 +69,14 @@ build/backend-tests: tests/backend_tests.cpp src/virtual_mouse_backend.cpp src/v
 build/receiver-tests: tests/receiver_state_tests.cpp src/receiver_state.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) $< -o $@
 
-build/input-config-tests: tests/input_config_tests.cpp build/input_config.o $(YAML_OBJECTS)
+build/input-config-tests: tests/input_config_tests.cpp build/input_config.o build/button_engine.o $(YAML_OBJECTS)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 
 build/button-engine-tests: tests/button_engine_tests.cpp build/button_engine.o
 	$(CXX) $(CXXFLAGS) $^ -o $@
+
+build/button-source-tests: tests/button_source_tests.cpp src/button_source.hpp Makefile | build
+	$(CXX) $(CXXFLAGS) $< -o $@
 
 build/scroll-engine-tests: tests/scroll_engine_tests.cpp build/scroll_engine.o
 	$(CXX) $(CXXFLAGS) $^ -o $@
@@ -96,12 +105,13 @@ build/input-path-benchmark: tests/input_path_benchmark.mm build/input_service.o 
 benchmark: build/input-path-benchmark
 	./build/input-path-benchmark
 
-test: build/pointer-input-tests build/report-tests build/backend-tests build/receiver-tests build/input-config-tests build/button-engine-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
+test: build/pointer-input-tests build/report-tests build/backend-tests build/receiver-tests build/input-config-tests build/button-engine-tests build/button-source-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
 	./build/report-tests
 	./build/backend-tests
 	./build/receiver-tests
 	./build/input-config-tests
 	./build/button-engine-tests
+	./build/button-source-tests
 	./build/scroll-engine-tests
 	./build/local-channel-tests
 	./build/input-service-tests

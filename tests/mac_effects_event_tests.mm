@@ -102,6 +102,23 @@ CGEventRef captured(size_t index, CGEventTapLocation tap, int type, int subtype 
 Effect action(ActionType type, Phase phase = Phase::once, double x = 0, double y = 0) {
     return {{type, {}, 0}, phase, Button::middle, x, y};
 }
+void mouse_click(size_t index, int type, unsigned button) {
+    auto event = captured(index,kCGSessionEventTap,type);
+    assert(CGEventGetIntegerValueField(event,kCGMouseEventButtonNumber) == button);
+    assert(CGEventGetIntegerValueField(event,kCGMouseEventClickState) == 1);
+    NSEvent *ns = [NSEvent eventWithCGEvent:event];
+    assert(ns && ns.type == unsigned(type));
+    assert(ns.buttonNumber == button && ns.clickCount == 1);
+}
+void keyboard_event(size_t index, CGKeyCode code, CGEventFlags modifiers) {
+    const auto type = index == 0 ? kCGEventKeyDown : kCGEventKeyUp;
+    auto event = captured(index,kCGSessionEventTap,type);
+    assert(CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode) == code);
+    assert(CGEventGetFlags(event) == modifiers);
+    NSEvent *ns = [NSEvent eventWithCGEvent:event];
+    assert(ns && ns.type == unsigned(type) && ns.keyCode == code);
+    assert(ns.modifierFlags == modifiers && !ns.ARepeat);
+}
 }
 
 extern "C" {
@@ -220,11 +237,7 @@ void symbolic_hotkeys() {
         const double before = NSProcessInfo.processInfo.systemUptime;
         assert(effects.execute(action(type)) && posted.size() == 3 && !effects.idle());
         assert((hotkeys.at(id) == Hotkey{0xffff,UniChar(id+400),0xa00000,true}));
-        for (size_t index : {size_t(0),size_t(1)}) {
-            auto event = captured(index,kCGSessionEventTap,index == 0 ? kCGEventKeyDown : kCGEventKeyUp);
-            assert(CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode) == id+400);
-            assert(CGEventGetFlags(event) == 0xa00000);
-        }
+        for (size_t index : {size_t(0),size_t(1)}) keyboard_event(index,id+400,0xa00000);
         captured(2,kCGSessionEventTap,kCGEventNull);
         assert(effects.tick(before) && !effects.idle());
         assert(effects.tick(NSProcessInfo.processInfo.systemUptime + 1));
@@ -293,6 +306,8 @@ void navigation_and_zoom() {
         assert(integer(end, 132) == 4 && integer(end, 115) == 0);
         NSEvent *ns = [NSEvent eventWithCGEvent:begin];
         assert(ns.type == NSEventTypeSwipe && ns.phase == NSEventPhaseBegan);
+        ns = [NSEvent eventWithCGEvent:end];
+        assert(ns.type == NSEventTypeSwipe && ns.phase == NSEventPhaseEnded);
     }
     clear_events();
     assert(effects.execute(action(ActionType::smart_zoom)) && posted.size() == 1);
@@ -594,22 +609,27 @@ void mouse_keyboard_consumer() {
             button == Button::right ? kCGEventRightMouseDown : kCGEventOtherMouseDown;
         const int up = button == Button::left ? kCGEventLeftMouseUp :
             button == Button::right ? kCGEventRightMouseUp : kCGEventOtherMouseUp;
-        assert(CGEventGetIntegerValueField(captured(0,kCGSessionEventTap,down),kCGMouseEventButtonNumber) == unsigned(button)-1);
-        assert(CGEventGetIntegerValueField(captured(1,kCGSessionEventTap,up),kCGMouseEventButtonNumber) == unsigned(button)-1);
+        mouse_click(0,down,unsigned(button)-1);
+        mouse_click(1,up,unsigned(button)-1);
     }
     clear_events();
     assert(effects.execute(action(ActionType::middle_click)) && posted.size() == 2);
-    assert(CGEventGetIntegerValueField(captured(0,kCGSessionEventTap,kCGEventOtherMouseDown),kCGMouseEventButtonNumber) == 2);
-    captured(1,kCGSessionEventTap,kCGEventOtherMouseUp);
-    clear_events();
-    auto key = action(ActionType::keyboard_shortcut); key.action.key = "escape"; key.action.modifiers = command | shift;
-    assert(effects.execute(key) && posted.size() == 3);
-    for (size_t index : {size_t(0), size_t(1)}) {
-        auto event = captured(index,kCGSessionEventTap,index == 0 ? kCGEventKeyDown : kCGEventKeyUp);
-        assert(CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode) == 53);
-        assert(CGEventGetFlags(event) == (kCGEventFlagMaskCommand | kCGEventFlagMaskShift));
+    mouse_click(0,kCGEventOtherMouseDown,2);
+    mouse_click(1,kCGEventOtherMouseUp,2);
+    for (const auto &[modifiers, expected] : {
+            std::pair<uint32_t,CGEventFlags>{0,0},
+            {command | shift,kCGEventFlagMaskCommand | kCGEventFlagMaskShift},
+            {control | option | fn,kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskSecondaryFn}}) {
+        clear_events();
+        auto key = action(ActionType::keyboard_shortcut);
+        key.action.key = "escape"; key.action.modifiers = modifiers;
+        assert(effects.execute(key) && posted.size() == 3);
+        for (size_t index : {size_t(0), size_t(1)}) keyboard_event(index,53,expected);
+        captured(2,kCGSessionEventTap,kCGEventNull);
     }
-    captured(2,kCGSessionEventTap,kCGEventNull);
+    clear_events();
+    auto unavailable = action(ActionType::keyboard_shortcut); unavailable.action.key = "not-a-key";
+    assert(!effects.execute(unavailable) && posted.empty() && !effects.error().empty());
     for (const auto &value : {std::pair{ActionType::brightness_down,3}, std::pair{ActionType::brightness_up,2},
         std::pair{ActionType::previous_track,20}, std::pair{ActionType::play_pause,16},
         std::pair{ActionType::next_track,19}, std::pair{ActionType::mute,7},
@@ -617,7 +637,9 @@ void mouse_keyboard_consumer() {
         clear_events(); assert(effects.execute(action(value.first)) && posted.size() == 2);
         for (size_t index : {size_t(0),size_t(1)}) {
             NSEvent *event = [NSEvent eventWithCGEvent:captured(index,kCGSessionEventTap,NSEventTypeSystemDefined)];
-            assert(event.subtype == 8 && event.data1 == ((value.second << 16) | (index == 0 ? 0xa00 : 0xb00)));
+            assert(event && event.type == NSEventTypeSystemDefined && event.subtype == 8);
+            assert(event.data1 == ((value.second << 16) | (index == 0 ? 0xa00 : 0xb00)));
+            assert(event.data2 == -1 && event.modifierFlags == 0);
         }
     }
 }

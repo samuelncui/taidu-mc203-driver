@@ -75,7 +75,13 @@ The receiver forwards native HID mappings and private remap-source markers
 6/7/8 with motion and wheel. The session's exact-sender CGHID tap handles their
 ordered system events; IPC carries control/status only. It requires a unique
 matching virtual pointing service, observed input, Accessibility permission and
-private sender APIs. Other senders and continuous wheel events pass through.
+private sender APIs. Anonymous kernel buttons additionally require exact
+timestamp/button/direction correlation with the selected virtual HID registry ID;
+unmatched, ambiguous and other-device events pass unchanged. MMF 2.2.5 associates
+button events with queued HID callbacks in
+[ButtonInputReceiver.m](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/InputTransformation/Buttons/ButtonInputReceiver.m#L81).
+This project's bounded exact-key matcher is independently implemented and does
+not use that source's queue-order-only attribution. Continuous wheel events pass through.
 Native mappings retain HID holds; unclaimed remap sources may need tap-rewritten
 fallback events. A helper/tap failure cannot guarantee recovery of every
 withheld click or rewritten application hold.

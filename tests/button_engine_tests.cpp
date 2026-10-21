@@ -311,6 +311,81 @@ static void mmf_unbound_modifier_semantics() {
     e.process({0}, 0, 4.01);
     assert(e.tick(4.25).effects.empty() && e.idle());
 }
+static void supported_binding_matrix() {
+    constexpr std::array discrete = {
+        ActionType::mission_control, ActionType::application_windows, ActionType::show_desktop,
+        ActionType::launchpad, ActionType::look_up, ActionType::smart_zoom, ActionType::back,
+        ActionType::forward, ActionType::space_left, ActionType::space_right, ActionType::middle_click,
+        ActionType::original_click, ActionType::keyboard_shortcut, ActionType::brightness_down,
+        ActionType::brightness_up, ActionType::previous_track, ActionType::play_pause,
+        ActionType::next_track, ActionType::mute, ActionType::volume_down, ActionType::volume_up};
+    unsigned cases = 0;
+    for (const auto button : {Button::middle, Button::rear_side, Button::front_side}) {
+        const auto mask = button_mask(button);
+        for (const auto type : discrete) {
+            for (const auto trigger : {Trigger::click, Trigger::hold}) {
+                for (unsigned level = 1; level <= 3; ++level) {
+                    auto binding = rule(button, trigger, level, type);
+                    if (type == ActionType::keyboard_shortcut)
+                        binding.action = {type, "a", command | shift};
+                    ButtonEngine engine(mapped({binding}));
+                    // Lower click levels have no binding and must not leak a
+                    // native click or an action while the sequence is pending.
+                    for (unsigned click = 1; click < level; ++click) {
+                        auto down = engine.process({mask}, 0, (click - 1) * .05);
+                        assert(down.effects.empty() && down.pointer.buttons == 0);
+                        auto up = engine.process({0}, 0, (click - 1) * .05 + .01);
+                        assert(up.effects.empty() && up.pointer.buttons == 0);
+                    }
+                    const double time = (level - 1) * .05;
+                    auto result = engine.process({mask}, 0, time);
+                    assert(result.pointer.buttons == 0);
+                    if (trigger == Trigger::hold) {
+                        assert(result.effects.empty());
+                        assert(engine.tick(time + .249).effects.empty());
+                        result = engine.tick(time + .25);
+                    }
+                    effect(result, type);
+                    assert(result.effects[0].button == button);
+                    assert(result.effects[0].action == binding.action);
+                    assert(engine.process({mask}, 0, time + .26).effects.empty());
+                    assert(engine.process({0}, 0, time + .27).effects.empty());
+                    assert(engine.tick(time + 1).effects.empty() && engine.idle());
+                    ++cases;
+                }
+            }
+        }
+        for (unsigned level = 1; level <= 3; ++level) {
+            ButtonEngine engine(mapped({rule(button, Trigger::drag, level, ActionType::mission_control_spaces)}));
+            // Exercise both normal completion and cancellation for each owner
+            // and click level, including the exact movement threshold.
+            for (bool cancel : {false, true}) {
+                const double start = cancel ? 2 : 0;
+                for (unsigned click = 1; click <= level; ++click) {
+                    assert(engine.process({mask}, 0, start + (click - 1) * .05).effects.empty());
+                    if (click < level)
+                        assert(engine.process({0}, 0, start + (click - 1) * .05 + .01).effects.empty());
+                }
+                const double time = start + (level - 1) * .05;
+                assert(engine.process({mask, 7, -7}, 0, time + .01).effects.empty());
+                auto result = engine.process({mask, 1, 0}, 0, time + .02);
+                effect(result, ActionType::mission_control_spaces, Phase::begin);
+                assert(result.effects[0].button == button && result.effects[0].x == 8 && result.effects[0].y == -7);
+                result = engine.process({mask, -3, 4}, 0, time + .03);
+                effect(result, ActionType::mission_control_spaces, Phase::change);
+                assert(result.effects[0].button == button && result.effects[0].x == -3 && result.effects[0].y == 4);
+                result = cancel ? engine.cancel(time + .04) : engine.process({0}, 0, time + .04);
+                effect(result, ActionType::mission_control_spaces, cancel ? Phase::cancel : Phase::end);
+                assert(result.effects[0].button == button);
+                assert(engine.process({0}, 0, time + .05).effects.empty());
+                assert(engine.tick(time + 1).effects.empty() && engine.idle());
+            }
+            ++cases;
+        }
+    }
+    assert(cases == 387);
+    std::cout << "supported binding matrix: " << cases << " combinations, 9 additional drag cancellation checks\n";
+}
 static void benchmark() {
     constexpr unsigned reports = 600000;
     uint64_t checksum = 0;
@@ -371,5 +446,6 @@ int main(int argc, char **argv) {
     native_paths(); immediate_and_fallback(); click_sequences(); holds_and_arbitration();
     drags(); ordered_modifiers(); simultaneous_and_context_transitions(); drag_owner_handoff(); config_and_validation();
     native_button_targets(); mmf_unbound_modifier_semantics();
+    supported_binding_matrix();
     std::cout << "button engine tests passed\n";
 }
