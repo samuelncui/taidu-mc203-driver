@@ -50,8 +50,10 @@ The first complete `make check` for the YAML/session implementation passed on
   activation, saving after commit, rejected updates and reconnect recovery.
 - macOS event construction and serialization with intercepted posting: native
   clicks, navigation, keyboard/media events, pinch, continuous Dock gestures and
-  two-axis scrolling. These tests never post to the desktop; symbolic-hotkey
-  setters abort if called and are not exercised by this suite.
+  two-axis scrolling. The seven symbolic actions use an in-memory hotkey API:
+  original enabled/disabled bindings, repeated actions, read/write/enable errors,
+  restoration retries, permission loss and destruction are covered. These tests
+  never post to the desktop or change real hotkey settings.
 - CLI file validation and failure handling, including FIFOs and symlinks.
 - Installer/update/uninstall ownership checks, signed bundle packaging and
   shutdown ordering. These tests substitute service commands; they do not install.
@@ -78,7 +80,7 @@ installation must still verify its readiness.
 | YAML/configuration changes | Parser, CLI, real local IPC with fake sink | New helper deployment pending |
 | Native passthrough/interchange | Full five-button target matrix and lifecycle | New build pending |
 | Click/hold/drag/modifiers | Recognition and arbitration | New build pending |
-| Desktop/navigation/shortcut/media actions | API preflight and intercepted event construction; symbolic-hotkey writes untested | Pending; API availability is insufficient |
+| Desktop/navigation/shortcut/media actions | API preflight, intercepted events and fake hotkey restoration | Pending; API availability is insufficient |
 | Smooth/reverse/modified/app-specific scrolling | Pure math, phases and intercepted wheel/pinch encoding | Pending |
 
 The encoding tests exposed a macOS behavior that a pure math test cannot catch:

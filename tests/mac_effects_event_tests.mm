@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The executable supplies local CGEventPost/TCC/CGS symbols. No real events are
-// posted, no TCC check/prompt is made, and any symbolic-hotkey write aborts.
+// posted, no TCC check/prompt is made, and hotkey writes affect a test map only.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include "../src/mac_effects.hpp"
@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <utility>
 #include <vector>
 #include <unistd.h>
@@ -24,6 +25,22 @@ bool permission = true;
 CGEventFlags live_flags = 0;
 unsigned post_calls = 0, accessibility_calls = 0, preflight_calls = 0;
 unsigned space_queries = 0;
+struct Hotkey {
+    UniChar character, code;
+    uint32_t modifiers;
+    bool enabled;
+    bool operator==(const Hotkey &) const = default;
+};
+std::map<int, Hotkey> hotkeys;
+bool allow_hotkeys = false;
+enum class HotkeyFailure { none, read, write, enable };
+HotkeyFailure hotkey_failure = HotkeyFailure::none;
+bool fail_hotkey(HotkeyFailure operation) {
+    assert(allow_hotkeys);
+    if (hotkey_failure != operation) return false;
+    hotkey_failure = HotkeyFailure::none;
+    return true;
+}
 void clear_events() {
     for (const auto &value : posted) CFRelease(value.event);
     posted.clear();
@@ -63,11 +80,106 @@ CFArrayRef CGSCopySpaces(int connection, int options) {
     ++space_queries;
     return (__bridge_retained CFArrayRef)@[@1, @2, @3, @3];
 }
-CGError CGSSetSymbolicHotKeyValue(int, UniChar, CGKeyCode, uint32_t) { std::abort(); }
-CGError CGSSetSymbolicHotKeyEnabled(int, bool) { std::abort(); }
+CGError CGSGetSymbolicHotKeyValue(int id, UniChar *character, UniChar *code, uint32_t *modifiers) {
+    if (fail_hotkey(HotkeyFailure::read)) return kCGErrorFailure;
+    const auto &value = hotkeys.at(id);
+    *character = value.character; *code = value.code; *modifiers = value.modifiers;
+    return kCGErrorSuccess;
+}
+bool CGSIsSymbolicHotKeyEnabled(int id) {
+    assert(allow_hotkeys);
+    return hotkeys.at(id).enabled;
+}
+CGError CGSSetSymbolicHotKeyValue(int id, UniChar character, CGKeyCode code, uint32_t modifiers) {
+    if (fail_hotkey(HotkeyFailure::write)) return kCGErrorFailure;
+    auto &value = hotkeys.at(id);
+    value.character = character; value.code = code; value.modifiers = modifiers;
+    return kCGErrorSuccess;
+}
+CGError CGSSetSymbolicHotKeyEnabled(int id, bool enabled) {
+    if (fail_hotkey(HotkeyFailure::enable)) return kCGErrorFailure;
+    hotkeys.at(id).enabled = enabled;
+    return kCGErrorSuccess;
+}
 }
 
 namespace {
+void symbolic_hotkeys() {
+    allow_hotkeys = true;
+    const std::pair<ActionType, int> actions[] = {
+        {ActionType::mission_control,32}, {ActionType::application_windows,33},
+        {ActionType::show_desktop,36}, {ActionType::launchpad,160},
+        {ActionType::look_up,70}, {ActionType::space_left,79}, {ActionType::space_right,81}};
+    for (const auto &[type, id] : actions) for (bool enabled : {false,true}) {
+        const Hotkey original{'x',7,0x40000,enabled};
+        hotkeys = {{id,original}};
+        clear_events();
+        MacEffects effects(Config{});
+        const double before = NSProcessInfo.processInfo.systemUptime;
+        assert(effects.execute(action(type)) && posted.size() == 3 && !effects.idle());
+        assert((hotkeys.at(id) == Hotkey{0xffff,UniChar(id+400),0xa00000,true}));
+        for (size_t index : {size_t(0),size_t(1)}) {
+            auto event = captured(index,kCGSessionEventTap,index == 0 ? kCGEventKeyDown : kCGEventKeyUp);
+            assert(CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode) == id+400);
+            assert(CGEventGetFlags(event) == 0xa00000);
+        }
+        captured(2,kCGSessionEventTap,kCGEventNull);
+        assert(effects.tick(before) && !effects.idle());
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime + 1));
+        assert(effects.idle() && hotkeys.at(id) == original);
+    }
+    const Hotkey original{'q',12,0x100000,false};
+    // Repeated actions must retain the user's original binding, rather than
+    // eventually restoring one of our temporary bindings.
+    {
+        hotkeys = {{32,original}}; clear_events();
+        MacEffects effects(Config{});
+        assert(effects.execute(action(ActionType::mission_control)));
+        assert(effects.execute(action(ActionType::mission_control)) && posted.size() == 6);
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime + 1));
+        assert(effects.idle() && hotkeys.at(32) == original);
+    }
+    // Read/bind/enable errors must not post a shortcut or lose saved settings.
+    for (auto failure : {HotkeyFailure::read,HotkeyFailure::write,HotkeyFailure::enable}) {
+        hotkeys = {{32,original}}; clear_events(); hotkey_failure = failure;
+        MacEffects effects(Config{});
+        assert(!effects.execute(action(ActionType::mission_control)));
+        assert(posted.empty() && hotkeys.at(32) == original && effects.idle());
+        assert(!effects.error().empty() && hotkey_failure == HotkeyFailure::none);
+    }
+    // Failed restoration stays pending; later ticks and cancellation retry it.
+    // Restoring settings must still work after event-posting permission is lost.
+    for (auto failure : {HotkeyFailure::write,HotkeyFailure::enable}) {
+        hotkeys = {{32,original}}; clear_events();
+        MacEffects effects(Config{});
+        assert(effects.execute(action(ActionType::mission_control)));
+        hotkey_failure = failure; permission = false;
+        assert(!effects.tick(NSProcessInfo.processInfo.systemUptime + 1));
+        assert(!effects.idle() && hotkeys.at(32) != original);
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime + 2));
+        assert(effects.idle() && hotkeys.at(32) == original);
+        permission = true;
+        assert(effects.execute(action(ActionType::mission_control)));
+        hotkey_failure = failure; permission = false;
+        effects.cancel();
+        assert(!effects.idle());
+        effects.cancel();
+        assert(effects.idle() && hotkeys.at(32) == original);
+        permission = true;
+    }
+    // Destruction restores every outstanding action, not just the latest one.
+    hotkeys = {{32,original},{79,Hotkey{'a',0,0,true}}};
+    const auto originals = hotkeys;
+    {
+        MacEffects effects(Config{});
+        assert(effects.execute(action(ActionType::mission_control)));
+        assert(effects.execute(action(ActionType::space_left)));
+        assert(!effects.idle());
+    }
+    assert(hotkeys == originals);
+    clear_events(); hotkeys.clear(); allow_hotkeys = false;
+}
+
 void navigation_and_zoom() {
     MacEffects effects(Config{});
     for (const auto &value : {std::pair{ActionType::back, 4}, std::pair{ActionType::forward, 8}}) {
@@ -250,12 +362,14 @@ int main() { @autoreleasepool {
     assert(dlsym(RTLD_DEFAULT,"CGEventSourceFlagsState") == reinterpret_cast<void *>(&CGEventSourceFlagsState));
     assert(dlsym(RTLD_DEFAULT,"CGSMainConnectionID") == reinterpret_cast<void *>(&CGSMainConnectionID));
     assert(dlsym(RTLD_DEFAULT,"CGSCopySpaces") == reinterpret_cast<void *>(&CGSCopySpaces));
+    assert(dlsym(RTLD_DEFAULT,"CGSGetSymbolicHotKeyValue") == reinterpret_cast<void *>(&CGSGetSymbolicHotKeyValue));
+    assert(dlsym(RTLD_DEFAULT,"CGSIsSymbolicHotKeyEnabled") == reinterpret_cast<void *>(&CGSIsSymbolicHotKeyEnabled));
     assert(dlsym(RTLD_DEFAULT,"CGSSetSymbolicHotKeyValue") == reinterpret_cast<void *>(&CGSSetSymbolicHotKeyValue));
     assert(dlsym(RTLD_DEFAULT,"CGSSetSymbolicHotKeyEnabled") == reinterpret_cast<void *>(&CGSSetSymbolicHotKeyEnabled));
-    navigation_and_zoom(); continuous_dock(); mouse_keyboard_consumer(); wheel();
+    symbolic_hotkeys(); navigation_and_zoom(); continuous_dock(); mouse_keyboard_consumer(); wheel();
     clear_events(); permission = false;
     { MacEffects effects(Config{}); assert(!effects.execute(action(ActionType::back))); assert(posted.empty()); }
     assert(post_calls > 40 && accessibility_calls > 0 && preflight_calls > 0);
     clear_events();
-    std::puts("MacEffects event construction tests passed (CGEventPost/TCC/Spaces stubs; no real event posting)");
+    std::puts("MacEffects event construction tests passed (CGEventPost/TCC/Spaces/hotkey stubs; no real event posting)");
 } }
