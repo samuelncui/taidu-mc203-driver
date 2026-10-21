@@ -6,6 +6,7 @@
 #include "input_wire.hpp"
 #include "local_channel.hpp"
 #include "mac_effects.hpp"
+#include "pointer_input.hpp"
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -113,30 +114,35 @@ class Session {
     LocalListener listener_;
     LocalChannel receiver_;
     MacEffects effects_{default_config()};
+    PointerInput pointer_{
+        [this](const Effect &effect) { return effects_.execute(effect); },
+        [this](CGEventRef event, double time) { return effects_.scroll_event(event, time); },
+        [this](uint32_t modifiers) { return effects_.modifiers_changed(modifiers); }, clock_};
     Config active_ = default_config();
     std::string active_source_, active_revision_, error_;
     std::optional<Pending> pending_;
     NSDictionary *receiver_status_ = @{@"receiver": @"unavailable", @"enhancements": @"native-forwarding"};
     std::vector<Client> clients_;
     double reconnect_at_ = 0, context_at_ = 0;
-    uint32_t last_modifiers_ = UINT32_MAX, last_ready_ = UINT32_MAX;
-    bool action_failed_ = false, permission_failed_ = false;
+    uint32_t last_ready_ = UINT32_MAX;
+    bool action_failed_ = false, permission_failed_ = false, pointer_configured_ = false;
     double permission_at_ = 0;
     bool permission_ = false;
     std::string checked_revision_, capability_error_;
 
     void disconnected() {
-        effects_.cancel(); receiver_.close();
+        pointer_.stop(); pointer_configured_ = false; effects_.cancel(); receiver_.close();
         active_revision_.clear();
         receiver_status_ = @{@"receiver": @"unavailable", @"enhancements": @"native-forwarding"};
         if (pending_) pending_->sent = pending_->preparing = pending_->prepared = false;
         else if (!active_source_.empty()) pending_.emplace(active_source_);
-        last_modifiers_ = last_ready_ = UINT32_MAX;
+        last_ready_ = UINT32_MAX;
     }
     void effect_failure() {
-        error_ = effects_.error(); effects_.cancel(); action_failed_ = true;
+        error_ = effects_.error().empty() ? pointer_.error() : effects_.error();
+        pointer_.stop(); pointer_configured_ = false; effects_.cancel(); action_failed_ = true;
         permission_failed_ = !accessibility_allowed();
-        ContextWire context{current_modifiers(), 0};
+        ContextWire context{0};
         receiver_.send(MessageType::context, bytes(context));
         last_ready_ = 0;
     }
@@ -153,10 +159,9 @@ class Session {
             pending_->preparing = true;
             break;
         case MessageType::activated:
-            if (!pending_ || message.payload != pending_->revision || !pending_->prepared || !effects_.idle()) {
+            if (!pending_ || message.payload != pending_->revision || !pending_->prepared) {
                 disconnected(); break;
             }
-            effects_.configure(pending_->config);
             active_ = pending_->config; active_source_ = pending_->source; active_revision_ = pending_->revision;
             pending_.reset(); error_.clear(); action_failed_ = permission_failed_ = false;
             try { save_config(active_source_, state_directory_); }
@@ -165,23 +170,6 @@ class Session {
         case MessageType::rejected:
             error_ = message.payload.substr(message.payload.find('\n') + 1);
             pending_.reset(); break;
-        case MessageType::effect: {
-            if (action_failed_) break;
-            Effect value;
-            if (!unpack_effect(message.payload, value)) { disconnected(); break; }
-            if (!effects_.execute(value)) effect_failure();
-            break;
-        }
-        case MessageType::scroll: {
-            if (action_failed_) break;
-            ScrollWire value{};
-            if (!unpack(message.payload, value) || value.vertical < -128 || value.vertical > 127 ||
-                value.horizontal < -128 || value.horizontal > 127 || (value.modifiers & ~31u)) {
-                disconnected(); break;
-            }
-            if (!effects_.scroll(value.vertical, value.horizontal, value.modifiers, clock_())) effect_failure();
-            break;
-        }
         default: disconnected(); break;
         }
     }
@@ -254,13 +242,17 @@ public:
         } else if (errno == ENOENT) pending_.emplace("version: 1\n");
         else error_ = "Cannot inspect saved configuration";
     }
-    ~Session() { effects_.cancel(); receiver_.close(); }
+    ~Session() { pointer_.stop(); effects_.cancel(); receiver_.close(); }
     void poll() {
         const double time = clock_();
         if (time >= permission_at_) {
             permission_at_ = time + .5;
             bool permission = accessibility_allowed();
             if (permission != permission_) checked_revision_.clear();
+            if (!permission && permission_ && pointer_configured_ && needs_event_output(active_)) {
+                effect_failure();
+                error_ = "Accessibility/event-posting permission is unavailable";
+            }
             if (permission && permission_failed_) {
                 action_failed_ = permission_failed_ = false;
                 error_.clear();
@@ -270,7 +262,7 @@ public:
         if (!receiver_.connected() && time >= reconnect_at_) {
             reconnect_at_ = time + 1.0;
             receiver_ = LocalChannel::connect(receiver_path_, receiver_uid_);
-            last_ready_ = last_modifiers_ = UINT32_MAX;
+            last_ready_ = UINT32_MAX;
         }
         if (receiver_.connected()) {
             std::vector<Message> messages;
@@ -280,7 +272,9 @@ public:
                 handle(message);
             }
         }
-        if (!effects_.tick(time) && !action_failed_) effect_failure();
+        // CG callbacks and action handlers take their own timestamps. Tick with
+        // fresh time after input handling so recognition cannot run backwards.
+        if ((!pointer_.tick(clock_()) || !effects_.tick(clock_())) && !action_failed_) effect_failure();
         if (receiver_.connected()) {
             const Config &candidate = pending_ ? pending_->config : active_;
             const std::string &revision = pending_ ? pending_->revision : active_revision_;
@@ -289,17 +283,25 @@ public:
                 capability_error_ = capability_problem(candidate, effects_, false);
             }
             const bool ready = !action_failed_ && capability_error_.empty() &&
-                (!needs_event_output(candidate) || permission_);
+                (!needs_event_output(candidate) || permission_) && pointer_.ready(candidate);
             if (!capability_error_.empty()) error_ = capability_error_;
-            const uint32_t modifiers = current_modifiers();
-            if (modifiers != last_modifiers_ || uint32_t(ready) != last_ready_ || time - context_at_ >= 0.5) {
-                ContextWire context{modifiers, uint32_t(ready)};
+            else if (!ready && !pointer_.error().empty()) error_ = pointer_.error();
+            if (ready && !pending_ && !pointer_configured_ && pointer_.idle()) {
+                pointer_.configure(active_); pointer_configured_ = true;
+            }
+            if (uint32_t(ready) != last_ready_ || time - context_at_ >= 0.5) {
+                ContextWire context{uint32_t(ready)};
                 receiver_.send(MessageType::context, bytes(context));
-                last_modifiers_ = modifiers; last_ready_ = ready; context_at_ = time;
+                last_ready_ = ready; context_at_ = time;
             }
             if (pending_ && !pending_->sent) pending_->sent = receiver_.send(MessageType::configure, pending_->source);
-            if (pending_ && pending_->preparing && !pending_->prepared && ready && effects_.idle())
+            if (pending_ && pending_->preparing && !pending_->prepared && ready && effects_.idle() && pointer_.idle()) {
+                // The receiver is paused at physical idle. Install both local
+                // configurations before acknowledging that it may emit markers.
+                pointer_.configure(pending_->config); pointer_configured_ = true;
+                effects_.configure(pending_->config);
                 pending_->prepared = receiver_.send(MessageType::prepared, pending_->revision);
+            }
             if (!receiver_.connected()) disconnected();
         }
         clients(time);

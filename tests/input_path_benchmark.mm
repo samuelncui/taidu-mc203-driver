@@ -35,7 +35,7 @@ struct Totals {
     int64_t x = 0, y = 0, wheel = 0, pan = 0, weighted_x = 0, weighted_y = 0;
     int64_t weighted_wheel = 0, weighted_pan = 0;
 };
-struct Probe { InputGate gate; Totals totals; };
+struct Probe { InputGate gate{255}; Totals totals; };
 Probe *probe = nullptr;
 // Both paths pay the same sink call boundary; splitting/checksumming is not
 // inlined away from the direct baseline while remaining indirect in the service.
@@ -67,12 +67,12 @@ const char *name(Mode mode) {
     case Mode::no_helper: return "service/no helper";
     case Mode::identity: return "service/native identity";
     case Mode::swap: return "service/native swap";
-    case Mode::defaults: return "service/default click+scroll";
+    case Mode::defaults: return "service/default source markers";
     }
     throw std::runtime_error("unknown benchmark mode");
 }
 constexpr std::string_view native_scroll =
-    "scroll: {smooth: false, reverse: false, horizontal_modifier: false, zoom_modifier: false}\n";
+    "scroll: {smooth: false, reverse: false, horizontal_modifier: false, zoom_modifier: false}\napplications: []\n";
 std::string configuration(Mode mode) {
     if (mode == Mode::defaults) return "version: 1\n";
     const char *mapping = mode == Mode::swap ?
@@ -81,8 +81,7 @@ std::string configuration(Mode mode) {
     return "version: 1\n" + std::string(mapping) + "bindings: []\n" + std::string(native_scroll);
 }
 struct Messages {
-    uint64_t back = 0, forward = 0, scroll = 0, status = 0;
-    int64_t vertical = 0, horizontal = 0;
+    uint64_t status = 0;
 };
 struct Harness {
     std::string directory;
@@ -110,7 +109,7 @@ struct Harness {
             check(helper.connected(), "cannot connect benchmark helper");
             pump();
             check(messages.status >= 1, "helper authentication/status exchange failed");
-            context(0);
+            context();
             check(helper.send(MessageType::configure, configuration(mode)), "configuration send failed");
             pump();
             check(!prepare_revision.empty(), "configuration prepare acknowledgement missing");
@@ -125,8 +124,8 @@ struct Harness {
         helper.close(); service.reset(); probe = nullptr;
         if (!directory.empty() && rmdir(directory.c_str())) std::abort();
     }
-    void context(uint32_t modifiers) {
-        check(helper.send(MessageType::context, bytes(ContextWire{modifiers, 1})), "context send failed");
+    void context() {
+        check(helper.send(MessageType::context, bytes(ContextWire{1})), "context send failed");
     }
     void drain() {
         if (!helper.connected()) return;
@@ -139,24 +138,6 @@ struct Harness {
             case MessageType::activated:
                 check(message.payload == prepare_revision, "activation revision mismatch");
                 activated = true; break;
-            case MessageType::effect: {
-                Effect value;
-                check(unpack_effect(message.payload, value) && value.phase == Phase::once,
-                      "invalid effect framing/phase");
-                if (value.action.type == ActionType::back && value.button == Button::rear_side) ++messages.back;
-                else if (value.action.type == ActionType::forward && value.button == Button::front_side) ++messages.forward;
-                else check(false, "unexpected desktop action");
-                break;
-            }
-            case MessageType::scroll: {
-                ScrollWire value{};
-                check(unpack(message.payload, value), "invalid scroll framing");
-                check((value.vertical == 1 && value.horizontal == 0) ||
-                      (value.vertical == -1 && value.horizontal == 1), "unexpected scroll contents");
-                ++messages.scroll;
-                messages.vertical += value.vertical; messages.horizontal += value.horizontal;
-                break;
-            }
             default: check(false, "unexpected helper message");
             }
         }
@@ -181,7 +162,8 @@ std::vector<Raw> stream(bool large) {
     return result;
 }
 uint8_t expected_buttons(uint8_t physical, Mode mode) {
-    if (mode == Mode::defaults) return physical & uint8_t(~(8u | 16u));
+    if (mode == Mode::defaults) return uint8_t((physical & ~(8u | 16u)) |
+        ((physical & (8u | 16u)) << 3));
     if (mode == Mode::swap) return uint8_t((physical & ~(4u | 16u)) |
         ((physical & 4u) << 2) | ((physical & 16u) >> 2));
     return physical;
@@ -199,25 +181,18 @@ void validate(const Harness &h, Mode mode, bool large, const Totals *baseline) {
         const uint64_t weights = fragments * (2 * i * fragments + fragments + 1) / 2;
         button_checksum += expected_buttons(buttons[phase], mode) * weights;
         // +/-1 wheel/pan steps occur in the last fragment of a balanced split.
-        if (mode != Mode::defaults) {
-            if (phase == 2) wheel_checksum += int64_t((i + 1) * fragments);
-            if (phase == 7) {
-                wheel_checksum -= int64_t((i + 1) * fragments);
-                pan_checksum += int64_t((i + 1) * fragments);
-            }
+        if (phase == 2) wheel_checksum += int64_t((i + 1) * fragments);
+        if (phase == 7) {
+            wheel_checksum -= int64_t((i + 1) * fragments);
+            pan_checksum += int64_t((i + 1) * fragments);
         }
     }
     check(t.buttons == button_checksum, "native button checksum mismatch");
-    check(t.wheel == 0 && t.pan == (mode == Mode::defaults ? 0 : int64_t(cycles)) &&
+    check(t.wheel == 0 && t.pan == int64_t(cycles) &&
           t.weighted_wheel == wheel_checksum && t.weighted_pan == pan_checksum,
           "native wheel/pan checksum mismatch");
     if (baseline) check(t.weighted_x == baseline->weighted_x && t.weighted_y == baseline->weighted_y,
                         "movement fragments differ from the direct path");
-    check(h.messages.back == (mode == Mode::defaults ? cycles : 0) &&
-          h.messages.forward == (mode == Mode::defaults ? cycles : 0) &&
-          h.messages.scroll == (mode == Mode::defaults ? 2 * cycles : 0), "helper message count mismatch");
-    check(h.messages.vertical == 0 && h.messages.horizontal == (mode == Mode::defaults ? int64_t(cycles) : 0),
-          "helper scroll displacement mismatch");
 }
 struct Sample { double nanoseconds; Totals output; Messages messages; };
 Sample measure(Mode mode, bool large, const std::vector<Raw> &input, const Totals *baseline) {
@@ -231,7 +206,7 @@ Sample measure(Mode mode, bool large, const std::vector<Raw> &input, const Total
         }
         manual_time = 1000 + double(i + 1) / 1000;
         if (harness.helper.connected() && i % 500 == 0)
-            harness.context((i / 500) & 1 ? command : shift);
+            harness.context();
         check(harness.service->report(raw.data(), raw.size()), "input-service report failed");
         // Match a 1 kHz synthetic report stream with a 125 Hz control/helper
         // pump. Context refreshes, status serialization and draining are timed.
@@ -253,7 +228,7 @@ int main() {
                 << "excludes setup/configuration, USB, Karabiner, real console/clock queries, desktop effects,\n"
                 << "OS event delivery and application delivery. Scheduling noise remains in wall time.\n"
                 << "This is not end-to-end input latency.\n";
-            std::cout << "movement,case,ns/report,vs-direct,fragments,effects,scroll-messages\n";
+            std::cout << "movement,case,ns/report,vs-direct,fragments,status-messages\n";
             for (bool large : {false, true}) {
                 const auto input = stream(large);
                 Totals baseline;
@@ -270,10 +245,10 @@ int main() {
                     std::cout << (large ? "signed16-extremes" : "ordinary") << ',' << name(mode) << ','
                         << std::fixed << std::setprecision(2) << median.nanoseconds / reports << ','
                         << median.nanoseconds / direct_ns << ',' << median.output.packets << ','
-                        << median.messages.back + median.messages.forward << ',' << median.messages.scroll << '\n';
+                        << median.messages.status << '\n';
                 }
             }
-            std::cout << "All report counts, displacement totals, fragment checksums and helper message counts passed.\n";
+            std::cout << "All report counts, displacement totals and native/marker fragment checksums passed; IPC carried control messages only.\n";
         } catch (const std::exception &error) {
             std::cerr << "benchmark failed: " << error.what() << '\n'; return 1;
         }

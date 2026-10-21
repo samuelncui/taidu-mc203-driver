@@ -14,7 +14,8 @@ extern "C" {
 int native_mouse_open(double timeout_seconds);
 int native_mouse_ready(void);
 
-// Exact eight-byte MC203SE layout, buttons 1..5, signed16 XY, signed8 wheel/pan.
+// Exact eight-byte internal layout, native buttons 1..5 plus helper markers
+// 6..8, signed16 XY, signed8 wheel/pan. Physical reports are validated upstream.
 // Splits each axis into the minimum number of balanced [-127,127] reports.
 // Initial held-button frames are accepted but discarded until all buttons up.
 // 1 means discarded or submitted, NOT OS delivery. 0 is a permanent session

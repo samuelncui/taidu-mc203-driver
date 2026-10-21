@@ -21,16 +21,18 @@ namespace {
 double manual_time = 1000;
 uid_t manual_authority = 0;
 std::vector<std::array<uint8_t, 8>> *captured = nullptr;
+bool output_available = true;
 double clock_now() { return manual_time; }
 uid_t authority_now() { return manual_authority; }
 bool sink(const uint8_t *data, size_t size) {
     assert(captured && size == 8);
+    if (!output_available) return false;
     std::array<uint8_t, 8> packet;
     std::copy_n(data, size, packet.begin());
     captured->push_back(packet);
     return true;
 }
-constexpr std::string_view native_config = "version: 1\nbindings: []\n";
+constexpr std::string_view native_config = "version: 1\nbindings: []\nscroll: {smooth: false, reverse: false, horizontal_modifier: false, zoom_modifier: false}\napplications: []\n";
 constexpr std::string_view click_config =
     "version: 1\nbindings: [{button: middle, trigger: click, action: back}]\n";
 constexpr std::string_view drag_config =
@@ -47,6 +49,7 @@ struct Harness {
     Harness() {
         manual_time = 1000;
         manual_authority = getuid();
+        output_available = true;
         assert(manual_authority != 0); // Tests run as the ordinary current user.
         char name[] = "/tmp/mc203se-service-XXXXXX";
         const char *created = mkdtemp(name);
@@ -90,8 +93,8 @@ struct Harness {
         messages.erase(found);
         return result;
     }
-    void context(uint32_t modifiers = 0, bool ready = true) {
-        assert(helper.send(MessageType::context, bytes(ContextWire{modifiers, ready ? 1u : 0u})));
+    void context(bool ready = true) {
+        assert(helper.send(MessageType::context, bytes(ContextWire{ready ? 1u : 0u})));
         pump();
     }
     std::string propose(std::string_view yaml) {
@@ -118,11 +121,9 @@ struct Harness {
     void buttons(uint8_t expected) const {
         assert(!packets.empty() && packets.back()[0] == expected);
     }
-    Effect effect(ActionType action, Phase phase = Phase::once) {
-        Effect value;
-        assert(unpack_effect(take(MessageType::effect).payload, value));
-        assert(value.action.type == action && value.phase == phase);
-        return value;
+    void control_only() {
+        read();
+        for (const auto &message : messages) assert(message.type == MessageType::status);
     }
 };
 
@@ -136,9 +137,14 @@ void native_without_helper() {
         assert(p[4] == uint8_t(-32000) && p[5] == uint8_t(-32000 >> 8));
         assert(p[6] == uint8_t(-2) && p[7] == 3);
     }
-    const uint8_t invalid[] = {32, 0, 0, 0, 0, 0, 0, 0};
     const auto before = h.packets.size();
-    assert(!h.service->report(invalid, sizeof(invalid)) && h.packets.size() == before);
+    for (uint8_t bits : {uint8_t(32),uint8_t(64),uint8_t(128),uint8_t(255)}) {
+        const uint8_t invalid[] = {bits, 0, 0, 0, 0, 0, 0, 0};
+        assert(!h.service->report(invalid, sizeof(invalid)) && h.packets.size() == before);
+    }
+    const uint8_t padding[] = {0, 1, 0, 0, 0, 0, 0, 0};
+    assert(!h.service->report(padding, sizeof(padding)) && h.packets.size() == before);
+    assert(!h.service->report(padding, 7) && h.packets.size() == before);
     assert(!h.service->report(nullptr, 0));
 }
 
@@ -155,47 +161,105 @@ void configuration_waits_for_physical_release() {
     assert(!h.has(MessageType::activated));
     h.report(0); h.pump();
     assert(h.take(MessageType::activated).payload == revision);
-    h.report(4); h.buttons(0); h.effect(ActionType::back);
-    h.report(0); assert(!h.has(MessageType::effect));
+    h.report(4); h.buttons(32); h.control_only();
+    h.report(0); h.control_only();
 }
 
-void effects_scroll_and_modifiers() {
+void ordered_markers_motion_and_wheel() {
     Harness h; h.connect();
     h.activate("version: 1\nbindings:\n"
         "- {button: middle, trigger: click, action: back}\n"
         "- {button: middle, trigger: click, modifiers: [command], action: forward}\n");
-    h.context(command);
-    h.report(4, 100, -100, 2, -1); h.buttons(0);
-    h.effect(ActionType::forward);
-    ScrollWire scroll_value{};
-    assert(unpack(h.take(MessageType::scroll).payload, scroll_value));
-    assert(scroll_value.vertical == 2 && scroll_value.horizontal == -1 && scroll_value.modifiers == command);
-    assert(h.packets.back()[6] == 0 && h.packets.back()[7] == 0);
-    h.report(0); h.context(shift);
-    h.report(4); h.effect(ActionType::back); h.report(0);
-    // Only calls through this receiver service generate output/messages.
+    h.context();
+    h.report(4, 100, -100, 2, -1); h.buttons(32);
+    const auto &packet = h.packets.back();
+    assert(packet[2] == 100 && packet[4] == uint8_t(-100));
+    assert(packet[6] == 2 && packet[7] == uint8_t(-1));
+    h.control_only();
+    h.report(0); h.context();
+    h.report(4); h.buttons(32); h.report(0);
     const auto count = h.packets.size();
-    h.messages.clear(); h.pump(.01);
-    assert(h.packets.size() == count && !h.has(MessageType::effect) && !h.has(MessageType::scroll));
+    h.messages.clear(); h.pump(.3);
+    assert(h.packets.size() == count);
+    h.control_only();
+}
+
+void marker_sources_and_native_collisions() {
+    {
+        Harness h; h.connect();
+        h.activate("version: 1\nbuttons: {front_side: {mode: button, target: middle}}\nbindings: [{button: middle, trigger: click, action: back}]\n");
+        h.report(20); h.buttons(36); // Native middle target plus distinct marker 6.
+        const auto count = h.packets.size();
+        h.helper.close(); h.pump();
+        assert(h.packets.size() == count + 1); h.buttons(4);
+        h.report(20); h.buttons(4); // Marker release preserves the colliding native target.
+        h.report(16); h.buttons(4);
+        h.report(0); h.buttons(0); h.control_only();
+    }
+    {
+        Harness h; h.connect();
+        h.activate("version: 1\nbindings: [{button: front_side, trigger: click, held: [{button: middle}, {button: rear_side}], action: back}]\n");
+        h.report(28, -32768, 32767, -128, 127); h.buttons(224);
+        h.report(12); h.buttons(96);
+        h.report(8); h.buttons(64);
+        h.report(0); h.buttons(0); h.control_only();
+    }
+    {
+        Harness h; h.connect();
+        h.activate("version: 1\nbuttons: {middle: {mode: remap}}\nbindings: []\n");
+        h.report(28); h.buttons(28); // Empty bindings leave unclaimed remap sources native.
+        h.report(0); h.control_only();
+    }
+}
+
+void context_version_and_ready_gate_markers() {
+    {
+        Harness h; h.connect();
+        const uint32_t malformed_context[] = {1};
+        assert(h.helper.send(MessageType::configure, click_config));
+        assert(h.helper.send(MessageType::context,
+            std::string_view(reinterpret_cast<const char *>(malformed_context), sizeof(malformed_context))));
+        h.pump();
+        assert(!h.helper.connected() && !h.has(MessageType::prepare) && !h.has(MessageType::activated));
+        h.report(4); h.buttons(4);
+    }
+    for (const auto invalid : {ContextWire{1, 1}, ContextWire{2, 2}}) {
+        Harness h; h.connect();
+        assert(h.helper.send(MessageType::context, bytes(invalid)));
+        h.pump(); assert(!h.helper.connected());
+        h.report(4); h.buttons(4);
+    }
+    {
+        Harness h; h.connect(); h.context(false);
+        const auto revision = h.propose(click_config);
+        assert(!h.has(MessageType::prepare));
+        h.report(4); h.buttons(4); h.report(0);
+        h.context(); assert(h.take(MessageType::prepare).payload == revision);
+        h.report(4); h.buttons(4); // Prepared exchange alone cannot emit markers.
+        h.report(0);
+        assert(h.helper.send(MessageType::prepared, revision)); h.pump();
+        assert(h.take(MessageType::activated).payload == revision);
+        h.report(4); h.buttons(32); h.control_only();
+    }
 }
 
 void disabled_scroll_enhancements_keep_native_wheel() {
     Harness h; h.connect();
-    h.activate("version: 1\nbindings: []\nscroll: {smooth: false, reverse: false, horizontal_modifier: false, zoom_modifier: false}\n");
-    h.context(command | shift);
+    h.activate(native_config);
+    h.context();
     h.report(4, 19, -23, 3, -2); h.buttons(4);
     const auto &packet = h.packets.back();
     assert(packet[6] == 3 && packet[7] == uint8_t(-2));
-    assert(!h.has(MessageType::effect) && !h.has(MessageType::scroll));
+    h.control_only();
     h.report(0);
 }
 
 void invalid_update_keeps_active_and_busy_pending() {
     Harness h; h.connect(); h.activate(click_config);
-    const auto invalid = h.propose("version: 1\nscroll: {speed: 99}\n");
+    const auto invalid = h.propose("version: 1\nscroll: {pixels_per_step: 999}\n");
     assert(h.take(MessageType::rejected).payload.starts_with(invalid + "\n"));
     assert(!h.has(MessageType::prepare));
-    h.report(4); h.effect(ActionType::back); h.report(0);
+    h.report(4); h.buttons(32); h.control_only(); h.report(0);
     // One in-flight proposal remains authoritative; a conflicting proposal is
     // rejected explicitly rather than invalidating a prepare acknowledgement.
     h.report(1);
@@ -208,14 +272,16 @@ void invalid_update_keeps_active_and_busy_pending() {
     assert(h.take(MessageType::prepare).payload == first);
     assert(h.helper.send(MessageType::prepared, first)); h.pump();
     assert(h.take(MessageType::activated).payload == first);
-    h.report(4); h.buttons(4); assert(!h.has(MessageType::effect)); h.report(0);
+    h.report(4); h.buttons(4); h.control_only(); h.report(0);
 }
 
 void disconnect_during_gesture() {
     Harness h; h.connect(); h.activate(drag_config);
-    h.report(5); h.buttons(1); // Native left plus pending consuming middle.
-    h.report(5, 20); h.effect(ActionType::mission_control_spaces, Phase::begin);
+    h.report(5); h.buttons(33); // Native left plus marker for consuming middle.
+    h.report(5, 20); h.buttons(33); h.control_only();
+    const auto count = h.packets.size();
     h.helper.close(); h.pump();
+    assert(h.packets.size() == count + 1); h.buttons(1); // Immediate marker release.
     h.report(5, 8, -9, 1); h.buttons(1);
     assert(h.packets.back()[6] == 1); // Future wheel falls back to native.
     h.report(1); h.buttons(1);
@@ -247,17 +313,41 @@ void native_swap_and_collisions_survive_disconnect() {
     }
 }
 
+void stop_immediately_clears_markers() {
+    Harness h; h.connect(); h.activate(click_config);
+    h.report(5, 7, -8, 1, -1); h.buttons(33);
+    const auto count = h.packets.size();
+    h.service->stop(); h.read();
+    assert(h.packets.size() == count + 1); h.buttons(1);
+    for (size_t i = 1; i < 8; ++i) assert(h.packets.back()[i] == 0);
+    h.report(5); h.buttons(1);
+    h.report(0); h.report(4); h.buttons(4);
+    h.control_only();
+}
+
 void permission_loss_and_regrant() {
     Harness h; h.connect(); h.activate(drag_config);
-    h.report(5); h.report(5, 20); h.effect(ActionType::mission_control_spaces, Phase::begin);
-    h.context(0, false);
-    h.effect(ActionType::mission_control_spaces, Phase::cancel);
+    h.report(5); h.report(5, 20); h.buttons(33);
+    const auto count = h.packets.size();
+    h.context(false);
+    assert(h.packets.size() == count + 1); h.buttons(1); h.control_only();
     h.report(5); h.buttons(1);
-    h.context(0, true); h.report(5, 2); h.buttons(1);
+    h.context(true); h.report(5, 2); h.buttons(1);
     h.report(1); h.buttons(1);
     h.report(0); h.buttons(0); h.pump();
-    h.report(4); h.buttons(0);
-    h.report(0); h.effect(ActionType::back);
+    h.report(4); h.buttons(32);
+    h.report(0); h.control_only();
+}
+void marker_cleanup_output_failure_is_terminal() {
+    Harness h; h.connect(); h.activate(click_config);
+    h.report(5); h.buttons(33);
+    output_available = false;
+    h.helper.close();
+    assert(!h.service->poll());
+    const uint8_t release[] = {0, 0, 0, 0, 0, 0, 0, 0};
+    assert(!h.service->report(release,sizeof(release)));
+    output_available = true;
+    assert(!h.service->poll());
 }
 
 void native_mapping_belongs_to_console_user() {
@@ -304,10 +394,11 @@ void native_mapping_belongs_to_console_user() {
 void timeout_and_console_authority() {
     {
         Harness h; h.connect(); h.activate(click_config);
-        h.report(1); h.buttons(1);
+        h.report(5); h.buttons(33);
+        const auto count = h.packets.size();
         h.pump(2.1);
-        assert(!h.helper.connected());
-        h.report(1); h.buttons(1); h.report(0); h.buttons(0);
+        assert(!h.helper.connected() && h.packets.size() == count + 1); h.buttons(1);
+        h.report(5); h.buttons(1); h.report(0); h.buttons(0);
         h.report(4); h.buttons(4); h.report(0);
     }
     {
@@ -326,10 +417,13 @@ void timeout_and_console_authority() {
 int main() {
     @autoreleasepool {
         native_without_helper(); configuration_waits_for_physical_release();
-        effects_scroll_and_modifiers(); disabled_scroll_enhancements_keep_native_wheel();
+        ordered_markers_motion_and_wheel(); marker_sources_and_native_collisions();
+        context_version_and_ready_gate_markers(); disabled_scroll_enhancements_keep_native_wheel();
         invalid_update_keeps_active_and_busy_pending();
         disconnect_during_gesture(); native_swap_and_collisions_survive_disconnect();
-        permission_loss_and_regrant(); native_mapping_belongs_to_console_user(); timeout_and_console_authority();
+        stop_immediately_clears_markers(); permission_loss_and_regrant();
+        marker_cleanup_output_failure_is_terminal();
+        native_mapping_belongs_to_console_user(); timeout_and_console_authority();
     }
     std::cout << "input service tests passed (real local IPC; fake pointer sink; no event injection)\n";
 }

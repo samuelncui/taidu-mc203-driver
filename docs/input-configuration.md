@@ -1,14 +1,13 @@
 # Physical controls and configurable input
 
-Status: implementation and offline verification, 2026-10-21. The source now
-includes YAML loading, button recognition, native button interchange, desktop
-actions and enhanced scrolling. The installed adapter has not yet been upgraded
-to this version. Complete acceptance still requires real macOS/application
-verification. The user-selected target is Mac Mouse Fix **2.2.5** input features
-plus explicit native passthrough and button interchange. Configuration uses a
-file and CLI, with no settings UI.
+Status: unreleased source implementation with partial physical acceptance.
+Prior installed-build checks cover YAML changes, default input and front-side/
+middle interchange. The new ordered pointer-tap and scroll paths still require
+physical acceptance; see the [acceptance matrix](validation.md). The target is
+Mac Mouse Fix **2.2.5** input features plus explicit native passthrough and button
+interchange. Configuration uses a file and CLI, with no settings UI.
 
-The installed reference is Mac Mouse Fix 2.2.5, build 7631, source
+The upstream reference is Mac Mouse Fix 2.2.5, build 7631, source
 `c4340078240f19e3ad457de8289179c5a7c096ed`. The 3.1.0 differences below use
 `603646cdb5200eb9d0db0afdb5967c7ec41c5de0`. They are reference material outside
 the selected scope, not additional acceptance requirements or 2.x behavior.
@@ -28,9 +27,9 @@ mapping; a deliberately changed hardware mapping is not the same profile.
 | `front_side` | Side button nearer the mouse front/wheel | Button 5, mask `0x10` | Vendor profile and physical diagram |
 | `dpi` | Speed/DPI switch | Sixth vendor action slot: `21 55 00 00` | Default action is DPI Loop +; remapping the physical key is unverified |
 
-The two side usages have balanced real HID press/release observations, but that
-capture did not label physical order. The diagram supplies their physical
-identity; verify it once during acceptance instead of making each user guess.
+The two side usages have balanced real HID press/release observations. The
+physical order from the vendor diagram was subsequently confirmed during v0.2
+acceptance: rear-side Back and front-side Forward both worked in the browser.
 The requested defaults are `front_side` → forward and `rear_side` → back.
 Both reference MMF versions exclude the main left/right buttons from remapping;
 preserving their ordinary behavior is consistent with parity.
@@ -96,13 +95,13 @@ The installer was extracted as data using 7-Zip. Tauri assets were decoded with
 Brotli from the embedded executable. No vendor executable was run. Temporary
 extracts and the downloaded extractor were deleted after inspection.
 
-## Complete 2.2.5 input parity
+## 2.2.5 input feature target
 
 Every row is required for the baseline. Concrete implementations and offline
 tests exist; desktop/application behavior has not yet been accepted. Menus,
 configuration and consumers were inspected together; commented-out entries are
 not treated as features. The tests distinguish pure recognition/math, real local
-IPC with a fake pointer sink, and actual operating-system behavior.
+control IPC and pointer-event fixtures, and actual operating-system behavior.
 
 | Category | Required behavior | Acceptance detail |
 | --- | --- | --- |
@@ -116,10 +115,10 @@ IPC with a fake pointer sink, and actual operating-system behavior.
 | Keyboard output | Custom key plus modifiers | Respect keyboard layout and live modifier state; balanced release on completion/cancellation. |
 | Apple function keys | Brightness down/up, previous track, play/pause, next track, mute, volume down/up | All eight actions, including the alternative menu choices. |
 | Continuous drag | Mission Control & Spaces | Up/down control Mission Control/Application Windows; left/right control Spaces, with continuous begin/change/end/cancel semantics. |
-| Global wheel | Smooth on/off, reverse direction, speed | Match the seven-step UI scale (`pxPerStep` 20–80), ordinary wheel behavior and motion continuity. |
+| Global wheel | Smooth on/off, reverse direction, speed | Use direct `pixels_per_step` 20–80 (default 40), ordinary wheel behavior and display-frame smoothing. |
 | Wheel modifiers | Shift → horizontal scroll; Command → pinch zoom | Work through both smooth and rough paths, including modifier changes and cancellation. |
 | Application overrides | Per-bundle-ID smooth, horizontal-modifier and zoom-modifier enablement | Select the application under the pointer, not automatically the foreground app; exact match and default fallback. |
-| Native paths | Unmapped buttons, main left/right, appropriate continuous/phase-bearing or horizontal scroll | Avoid double scrolling/injection and preserve other mice and the trackpad. |
+| Native paths | Unmapped buttons, main left/right, continuous scroll and unrelated senders | Avoid double scrolling/injection and preserve other mice and the trackpad. |
 
 Source anchors at the fixed 2.2.5 revision:
 
@@ -133,6 +132,58 @@ internal unless exposing one serves a real requirement. Dead settings and
 placeholder effects must not become accepted YAML that does nothing. In 2.2.5,
 arbitrary click-and-scroll bindings, Scroll & Navigate drag, fake middle drag,
 arbitrary macros and keyboard-only drag are not public supported features.
+
+## Scroll configuration and gesture units
+
+```yaml
+version: 1
+scroll:
+  smooth: true
+  reverse: true # Invert the system wheel direction / 反转系统滚轮方向
+  # Base pixels per detent; smaller is slower. Smooth mode only.
+  # 每格基础像素；越小越慢，仅用于平滑滚动。
+  pixels_per_step: 40
+  horizontal_modifier: true # Shift → horizontal / 横向
+  zoom_modifier: true # Command → pinch / 双指缩放
+```
+
+`pixels_per_step` accepts any integer from **20 to 80**, with **40** as the MMF
+2.2.5 default. It is the base pixel buffer added per incoming wheel event in
+smooth mode, using the event's direction rather than its accelerated magnitude.
+Consecutive-event acceleration and the inertia tail add travel, so it is not a
+fixed final pixel distance per physical detent. With `smooth: false` this setting
+does not scale the wheel: the original system event retains its acceleration and
+fractional deltas, with configured direction/axis changes. `reverse: true`
+inverts the already system-processed wheel direction, including natural scrolling.
+
+默认开启平滑、反向滚动、Shift 横向和 Command 缩放。`pixels_per_step` 为 20–80 的整数，
+默认 40；它只控制平滑路径的每格基础像素，加速与惯性会增加实际距离，不是每格最终位移。
+关闭平滑时保留系统加速与小数滚动量，此设置不缩放普通滚轮事件。
+
+Default application overrides follow the effective MMF 2.2.5 defaults:
+Photoshop (`com.adobe.Photoshop`), Photoshop Elements
+(`com.adobe.PhotoshopElements`) and Reader (`com.adobe.Reader`) disable smoothing,
+Shift horizontal and Command zoom; Preview (`com.apple.Preview`) disables only
+smoothing. An omitted `applications` list retains them; a supplied list replaces
+them and `applications: []` removes them. Overrides select the exact bundle ID
+under the pointer; an unknown application uses global settings. They can override
+only `smooth`, `horizontal_modifier` and `zoom_modifier`.
+
+Smoothing advances once per measured display frame: a 90 ms integer-buffer
+phase followed by Euler friction with coefficient 2.3 and depth 1. Ordinary
+smooth wheel events have both scroll and momentum phase fields set to zero;
+Command pinch has begin/change/end/cancel phases. Command takes precedence over
+Shift; pressing it discards buffered scrolling, while releasing it ends pinch
+and lets remaining animation scroll normally. Detailed arithmetic and source
+anchors are in [effects provenance](../compat/mac-mouse-fix/effects-provenance.md).
+
+Drag recognition uses ordered macOS pointer deltas from this virtual sender,
+after system processing, rather than raw receiver counts. Activation requires
+`max(abs(total_x), abs(total_y)) > 7`; exactly 7 does not activate. That event
+selects the dominant axis (horizontal on a tie); the following nonzero movement
+begins Dock motion without applying the threshold offset. Pointer movement
+continues during the gesture. 实际阈值是系统处理后的指针位移严格大于 7；跨阈值事件
+只选择方向，下一次非零移动才开始 Dock 手势，不把阈值前的位移补入动画。
 
 ## Project extension: explicit native passthrough
 
@@ -154,8 +205,8 @@ Whether middle-drag has an application effect remains up to the application.
 
 This is distinct from the 2.2.5 **Middle Click** action, which generates a click
 after a trigger is recognized. Explicit passthrough overrides a button's built-in
-action default; absent mappings also retain ordinary input. Reject configuration
-that claims the same input for both passthrough and a consuming click/hold/drag
+action default; unclaimed inputs can retain ordinary input through tap rewriting.
+Reject configuration that claims the same input for both passthrough and a consuming click/hold/drag
 rule: a later gesture cannot retract an already-delivered native button-down.
 The policy also applies to `front_side` and `rear_side`; native side-button output
 does not itself guarantee application Back/Forward behavior. Hardware DPI stays
@@ -212,7 +263,9 @@ behavior must be tested against the target macOS, not inferred from compilation.
 Use one versioned YAML file in the current user's application-support directory.
 The device profile resolves `front_side`, `rear_side`, `middle` and `dpi`;
 unsupported `dpi` remapping returns a capability error until the experiment
-above establishes support. Preserving hardware DPI remains the default.
+above establishes support. Preserving hardware DPI remains the default. The
+project is unreleased and retains no old configuration or internal-protocol
+compatibility path.
 
 Represent bindings as fixed records of trigger, keyboard/ordered-button
 preconditions and semantic action. A simple `button: action` dictionary alone
@@ -234,9 +287,11 @@ commits only with buttons released. Ordinary native input continues during this
 exchange. Applying a configuration does not restart USB acquisition.
 
 The existing root capture path owns device validation and ordinary forwarding.
-A user-session action module owns desktop actions, modifiers, application
-selection and Accessibility permission. No synchronous file access, YAML parse,
-application query or cross-process wait belongs in the USB callback. Continuous
+A user-session exact-sender `CGHID` tap owns ordered recognition of remap-source
+markers (HID buttons 6/7/8), pointer-space gestures and wheel input. The session
+also owns desktop actions, modifiers, application selection and Accessibility
+permission. The local receiver/session socket carries control and status only.
+No synchronous file access, YAML parse, application query or cross-process wait belongs in the USB callback. Continuous
 gesture output may require asynchronous updates, but ordinary reports do not
 require a round trip. Keep root's control channel limited to validated policy
 and bounded messages from the authorized user session.
@@ -279,7 +334,9 @@ must fail capability validation.
 [different license](https://github.com/noah-nuebling/mac-mouse-fix/blob/603646cdb5200eb9d0db0afdb5967c7ec41c5de0/License).
 Choosing functional parity does not authorize relabeling copied 3.x code as MIT.
 Gesture execution also uses nonpublic CGS/CGEvent details, so release-specific
-compatibility is part of acceptance. The implemented smoothing uses the same
-seven speed positions and action families, with a continuous exponential
-friction model; bit-identical trajectories are not claimed. Development and
-offline tests have changed no mouse settings, installed binary or running service.
+compatibility is part of acceptance. The implementation follows MMF 2.2.5's
+integer-buffer/display-frame arithmetic and zero-phase wheel output. Horizontal input, native button mappings and source
+isolation are project integration choices; source alignment does not establish
+identical physical feel or application behavior. Offline tests do not
+alter mouse settings, install binaries or change running services. Real deployment
+and physical acceptance are recorded separately in [validation](validation.md).

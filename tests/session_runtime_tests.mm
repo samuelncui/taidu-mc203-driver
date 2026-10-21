@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Compile the real Session poll/IPC logic, replacing only its external effect
-// implementation. Never link mac_effects.mm or invoke the renamed CLI entry.
+// and pointer boundary implementations. Use the real scroll engine; never post to the desktop or
+// invoke the renamed CLI entry.
 #define main mc203se_unused_cli_main
 #include "../src/session_main.mm"
 #undef main
+#include "../src/scroll_engine.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -13,18 +15,29 @@
 
 namespace session_test {
 double time = 1000;
+double clock_step = 0;
 bool permission = true, fail_action = false;
 uint32_t modifiers = 0;
 unsigned prompts = 0, capability_calls = 0, configurations = 0, cancellations = 0;
 std::vector<Effect> executions;
+std::vector<ScrollOutput> scroll_output;
 std::string unavailable_key;
-bool prompt_requested = false;
-double clock() { return time; }
+bool prompt_requested = false, pointer_available = true, pointer_busy = false;
+unsigned pointer_configurations = 0;
+std::function<void(const Effect &)> effect_ingress;
+std::function<void(CGEventRef)> wheel_ingress;
+std::function<void(double, double)> display_frame;
+double clock() { time += clock_step; return time; }
 void reset() {
-    time = 1000;
+    time = 1000; clock_step = 0;
     permission = true; fail_action = false; modifiers = 0;
     prompts = capability_calls = configurations = cancellations = 0;
-    executions.clear(); unavailable_key.clear(); prompt_requested = false;
+    executions.clear(); scroll_output.clear(); unavailable_key.clear(); prompt_requested = false;
+    pointer_available = true; pointer_busy = false; pointer_configurations = 0;
+    effect_ingress = {}; wheel_ingress = {}; display_frame = {};
+}
+void record_scroll(const std::vector<ScrollOutput> &output) {
+    scroll_output.insert(scroll_output.end(), output.begin(), output.end());
 }
 } // namespace session_test
 
@@ -39,12 +52,22 @@ extern "C" Boolean AXIsProcessTrustedWithOptions(CFDictionaryRef options) {
 
 namespace mc203se::input {
 bool accessibility_allowed() { return session_test::permission; }
-uint32_t current_modifiers() { return session_test::modifiers; }
 std::string application_under_pointer() { return "test.application"; }
-struct MacEffects::Impl { bool busy = false; std::string error; };
-MacEffects::MacEffects(const Config &) : impl_(std::make_unique<Impl>()) {}
+struct MacEffects::Impl {
+    bool busy = false;
+    std::string error;
+    ScrollEngine scrolling;
+    explicit Impl(const Config &config) : scrolling(config) {}
+};
+MacEffects::MacEffects(const Config &config) : impl_(std::make_unique<Impl>(config)) {
+    session_test::display_frame = [this](double time, double period) {
+        session_test::record_scroll(impl_->scrolling.tick(time,session_test::modifiers,period));
+    };
+}
 MacEffects::~MacEffects() = default;
-void MacEffects::configure(const Config &) { assert(idle()); ++session_test::configurations; }
+void MacEffects::configure(const Config &config) {
+    assert(idle()); ++session_test::configurations; impl_->scrolling.configure(config);
+}
 std::vector<Capability> MacEffects::capabilities() const {
     ++session_test::capability_calls;
     std::vector<Capability> result;
@@ -65,24 +88,64 @@ bool MacEffects::execute(const Effect &effect) {
         impl_->busy = effect.phase != Phase::end && effect.phase != Phase::cancel;
     return true;
 }
-bool MacEffects::scroll(int, int, uint32_t, double time) {
+bool MacEffects::scroll_event(CGEventRef event, double time) {
     assert(time == session_test::time);
-    impl_->busy = true;
+    session_test::record_scroll(impl_->scrolling.scroll(
+        int(CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis1)),
+        int(CGEventGetIntegerValueField(event,kCGScrollWheelEventDeltaAxis2)),session_test::modifiers,time));
     return true;
+}
+bool MacEffects::modifiers_changed(uint32_t modifiers) {
+    session_test::record_scroll(impl_->scrolling.modifiers_changed(modifiers)); return true;
 }
 bool MacEffects::tick(double time) {
-    assert(time == session_test::time);
-    if (impl_->busy && !session_test::permission) { impl_->error = "fake permission lost"; return false; }
+    assert(time <= session_test::time);
+    if (!idle() && !session_test::permission) { impl_->error = "fake permission lost"; return false; }
+    session_test::record_scroll(impl_->scrolling.modifiers_changed(session_test::modifiers));
     return true;
 }
-void MacEffects::cancel() { impl_->busy = false; ++session_test::cancellations; }
-bool MacEffects::idle() const { return !impl_->busy; }
+void MacEffects::cancel() {
+    impl_->busy = false; impl_->scrolling.cancel(); ++session_test::cancellations;
+}
+bool MacEffects::idle() const { return !impl_->busy && impl_->scrolling.idle(); }
 const std::string &MacEffects::error() const { return impl_->error; }
+// Fake only the OS pointer boundary here; pointer_input_tests exercises its
+// real ingress/recognizer independently with an inert tap and registry.
+struct PointerInput::Impl {
+    EffectSink effect; WheelSink wheel; ModifierSink modifiers; Clock clock;
+    bool configured = false, failed = false;
+    std::string error;
+};
+PointerInput::PointerInput(EffectSink effect, WheelSink wheel, ModifierSink modifiers, Clock clock)
+    : impl_(std::make_unique<Impl>(Impl{std::move(effect),std::move(wheel),std::move(modifiers),clock,false,false,{}})) {
+    session_test::effect_ingress = [this](const Effect &value) {
+        if (!impl_->configured || impl_->failed) return;
+        if (!impl_->effect(value)) { impl_->failed = true; impl_->error = "fake pointer action failure"; }
+    };
+    session_test::wheel_ingress = [this](CGEventRef value) { (void)process(value,12345,impl_->clock()); };
+}
+PointerInput::~PointerInput() = default;
+bool PointerInput::ready(const Config &config) {
+    return !needs_event_output(config) || (!impl_->failed && session_test::pointer_available && session_test::permission);
+}
+void PointerInput::configure(const Config &) {
+    assert(idle()); impl_->configured = true; impl_->failed = false;
+    ++session_test::pointer_configurations;
+}
+bool PointerInput::tick(double time) { assert(time <= session_test::time); return !impl_->failed; }
+void PointerInput::stop() { impl_->configured = false; impl_->failed = false; session_test::pointer_busy = false; }
+bool PointerInput::idle() const { return !session_test::pointer_busy; }
+const std::string &PointerInput::error() const { return impl_->error; }
+CGEventRef PointerInput::process(CGEventRef event,uint64_t sender,double time) {
+    if (!impl_->configured || !sender || impl_->failed) return event;
+    if (!impl_->wheel(event,time)) { impl_->failed = true; impl_->error = "fake pointer wheel failure"; }
+    return nullptr;
+}
 } // namespace mc203se::input
 
 namespace {
 constexpr std::string_view native_source =
-    "version: 1\nbindings: []\nscroll: {smooth: false, reverse: false, horizontal_modifier: false, zoom_modifier: false}\n";
+    "version: 1\nbindings: []\nscroll: {smooth: false, reverse: false, horizontal_modifier: false, zoom_modifier: false}\napplications: []\n";
 constexpr std::string_view drag_source =
     "version: 1\nbindings: [{button: middle, trigger: drag, action: mission_control_spaces}]\n";
 
@@ -154,15 +217,22 @@ struct Harness {
         pump();
     }
     void effect(ActionType type, Phase phase = Phase::once) {
-        const auto wire = pack_effect({{type, {}, 0}, phase, Button::middle, 12, 0});
-        send(MessageType::effect, bytes(wire));
+        assert(session_test::effect_ingress);
+        session_test::effect_ingress({{type,{},0},phase,Button::middle,12,0});
+        pump();
     }
     std::string activate() {
         const auto source = take(MessageType::configure).payload;
         const auto revision = config_revision(source);
+        const unsigned pointer_before = session_test::pointer_configurations;
+        const unsigned effects_before = session_test::configurations;
         send(MessageType::prepare, revision);
         assert(take(MessageType::prepared).payload == revision);
+        assert(session_test::pointer_configurations == pointer_before + 1);
+        assert(session_test::configurations == effects_before + 1);
         send(MessageType::activated, revision);
+        assert(session_test::pointer_configurations == pointer_before + 1);
+        assert(session_test::configurations == effects_before + 1);
         assert(read_config(state + "/config.yaml") == source);
         return revision;
     }
@@ -189,7 +259,7 @@ void permission_loss_during_gesture_then_grant() {
     session_test::permission = false;
     h.pump(.6);
     assert(h.latest_context().ready == 0 && session_test::cancellations > 0);
-    assert([h.request(MessageType::client_status)[@"error"] isEqualToString:@"fake permission lost"]);
+    assert([h.request(MessageType::client_status)[@"error"] isEqualToString:@"Accessibility/event-posting permission is unavailable"]);
     session_test::permission = true;
     h.pump(.6);
     assert(h.latest_context().ready == 1);
@@ -223,6 +293,12 @@ void nonpermission_failure_requires_apply() {
 
 void actor_handles_permission_and_capability_requests() {
     Harness h(native_source); h.activate();
+    assert(h.latest_context().ready == 1);
+    session_test::modifiers = command;
+    h.pump(.1); assert(!h.has(MessageType::context));
+    h.pump(.41);
+    const auto heartbeat = h.latest_context();
+    assert(heartbeat.ready == 1 && heartbeat.version == 2);
     assert(session_test::prompts == 0);
     session_test::permission = false;
     const unsigned previous_capabilities = session_test::capability_calls;
@@ -246,12 +322,16 @@ void prepare_waits_for_effect_idle_and_activation_saves() {
     h.pump();
     const auto proposal = h.take(MessageType::configure).payload;
     const auto next_revision = config_revision(proposal);
+    const unsigned pointer_before = session_test::pointer_configurations;
+    const unsigned effects_before = session_test::configurations;
     h.send(MessageType::prepare, next_revision);
     assert(!h.has(MessageType::prepared));
+    assert(session_test::pointer_configurations == pointer_before && session_test::configurations == effects_before);
     assert(h.active_revision() == old_revision);
     assert(read_config(h.state + "/config.yaml") == drag_source);
     h.effect(ActionType::mission_control_spaces, Phase::end);
     assert(h.take(MessageType::prepared).payload == next_revision);
+    assert(session_test::pointer_configurations == pointer_before + 1 && session_test::configurations == effects_before + 1);
     // Acknowledging prepare still must not expose or save the pending config.
     assert(h.active_revision() == old_revision);
     h.send(MessageType::activated, next_revision);
@@ -262,7 +342,7 @@ void prepare_waits_for_effect_idle_and_activation_saves() {
 
 void invalid_updates_preserve_active_configuration() {
     Harness h; const auto revision = h.activate();
-    for (const std::string_view source : {"version: 1\nunknown: true\n", "version: 1\nscroll: {speed: 99}\n"}) {
+    for (const std::string_view source : {"version: 1\nunknown: true\n", "version: 1\nscroll: {pixels_per_step: 999}\n"}) {
         NSDictionary *reply = h.request(MessageType::client_apply, source);
         assert(![reply[@"ok"] boolValue] && !h.has(MessageType::configure));
         assert(h.active_revision() == revision && read_config(h.state + "/config.yaml") == drag_source);
@@ -322,6 +402,58 @@ void native_apply_replaces_initial_configuration_waiting_for_permission() {
     h.activate();
     assert(read_config(h.state + "/config.yaml") == native_source && session_test::prompts == 0);
 }
+
+void ordered_wheel_input_and_display_frames_use_monotonic_time() {
+    for (bool smooth : {true, false}) for (uint32_t modifiers : {0u, uint32_t(shift), uint32_t(command)}) {
+        const std::string source = std::string("version: 1\nbindings: []\napplications: []\nscroll: {smooth: ") +
+            (smooth ? "true" : "false") + ", reverse: false, horizontal_modifier: true, zoom_modifier: true}\n";
+        Harness h(source); h.activate();
+        session_test::modifiers = modifiers;
+        session_test::clock_step = .000001;
+        auto wheel = CGEventCreateScrollWheelEvent(nullptr,kCGScrollEventUnitLine,2,1,0);
+        assert(wheel);
+        // The source timestamp is taken at actual CG ingress, and animation
+        // advances only on subsequent display frames. Poll clocks may advance
+        // between these boundaries without cancelling the new animation.
+        session_test::wheel_ingress(wheel);
+        session_test::wheel_ingress(wheel);
+        CFRelease(wheel);
+        for (unsigned frame = 0; frame < 90; ++frame) {
+            h.pump(1.0 / 120);
+            session_test::display_frame(session_test::clock(),1.0 / 120);
+        }
+        const auto &output = session_test::scroll_output;
+        assert(std::any_of(output.begin(),output.end(),[=](const ScrollOutput &value) {
+            return modifiers == shift ? value.horizontal != 0 : value.vertical != 0;
+        }));
+        for (const auto &value : output) {
+            assert(value.kind == (modifiers == command ? ScrollKind::pinch : ScrollKind::wheel));
+            assert(value.phase != Phase::cancel);
+            if (value.kind == ScrollKind::wheel) assert(value.phase == Phase::once);
+        }
+    }
+}
+void prepare_waits_for_pointer_idle_and_failed_source_is_not_ready() {
+    Harness h; h.activate(); h.latest_context();
+    session_test::pointer_busy = true;
+    assert([h.request(MessageType::client_apply,native_source)[@"ok"] boolValue]); h.pump();
+    auto revision = config_revision(h.take(MessageType::configure).payload);
+    h.send(MessageType::prepare,revision);
+    const unsigned configured = session_test::pointer_configurations;
+    assert(!h.has(MessageType::prepared));
+    session_test::pointer_busy = false; h.pump();
+    assert(h.take(MessageType::prepared).payload == revision);
+    assert(session_test::pointer_configurations == configured + 1); // Before ack.
+    h.send(MessageType::activated,revision);
+    assert(h.active_revision() == revision);
+    assert([h.request(MessageType::client_apply,drag_source)[@"ok"] boolValue]); h.pump();
+    session_test::pointer_available = false; h.pump(.6);
+    assert(h.latest_context().ready == 0);
+    revision = config_revision(h.take(MessageType::configure).payload);
+    h.send(MessageType::prepare,revision); assert(!h.has(MessageType::prepared));
+    session_test::pointer_available = true; h.pump(.6);
+    assert(h.latest_context().ready == 1 && h.take(MessageType::prepared).payload == revision);
+}
 } // namespace
 
 int main() {
@@ -333,6 +465,8 @@ int main() {
         invalid_updates_preserve_active_configuration();
         reconnect_reproposes_active_and_startup_error_can_recover();
         native_apply_replaces_initial_configuration_waiting_for_permission();
-        std::puts("session runtime tests passed (actual poll/IPC; fake effects, permission and clock)");
+        ordered_wheel_input_and_display_frames_use_monotonic_time();
+        prepare_waits_for_pointer_idle_and_failed_source_is_not_ready();
+        std::puts("session runtime tests passed (actual poll/IPC/scroll; fake CG boundary, output, permission and clock)");
     }
 }

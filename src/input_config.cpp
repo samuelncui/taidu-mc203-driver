@@ -285,10 +285,10 @@ Binding binding(const Node &node, const std::string &path) {
 
 void scroll(const Node &node, ScrollConfig &result) {
     const std::string path = "$.scroll";
-    mapping(node, path, {"smooth", "reverse", "speed", "horizontal_modifier", "zoom_modifier"});
+    mapping(node, path, {"smooth", "reverse", "pixels_per_step", "horizontal_modifier", "zoom_modifier"});
     if (const Node *v = field(node, "smooth")) result.smooth = boolean(*v, path + ".smooth");
     if (const Node *v = field(node, "reverse")) result.reverse = boolean(*v, path + ".reverse");
-    if (const Node *v = field(node, "speed")) result.speed = number(*v, path + ".speed", 1, 7);
+    if (const Node *v = field(node, "pixels_per_step")) result.pixels_per_step = number(*v, path + ".pixels_per_step", 20, 80);
     if (const Node *v = field(node, "horizontal_modifier")) result.horizontal_modifier = boolean(*v, path + ".horizontal_modifier");
     if (const Node *v = field(node, "zoom_modifier")) result.zoom_modifier = boolean(*v, path + ".zoom_modifier");
 }
@@ -297,6 +297,13 @@ void scroll(const Node &node, ScrollConfig &result) {
 
 Config default_config() {
     Config result;
+    // Effective application defaults in MMF 2.2.5. Its inert "uuu" bundle-ID
+    // placeholders are intentionally not turned into overrides for real apps.
+    result.applications = {
+        {"com.adobe.Photoshop", false, false, false},
+        {"com.adobe.PhotoshopElements", false, false, false},
+        {"com.adobe.Reader", false, false, false},
+        {"com.apple.Preview", false, true, true}};
     for (auto [physical, effect] : {std::pair{Button::rear_side, ActionType::back},
                                    std::pair{Button::front_side, ActionType::forward}}) {
         Binding entry;
@@ -371,6 +378,7 @@ Config parse_config(std::string_view yaml) {
     }
     if (const Node *v = field(root, "scroll")) scroll(*v, result.scroll);
     if (const Node *apps = field(root, "applications")) {
+        result.applications.clear();
         sequence(*apps, "$.applications", config_max_applications);
         std::set<std::string> bundles;
         for (size_t i = 0; i < apps->children.size(); ++i) {
