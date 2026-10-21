@@ -216,6 +216,26 @@ The click-only `look_up` revision
 was active without runtime errors. The user confirmed that middle click opened
 the system lookup window for the word under the pointer.
 
+The click-only `smart_zoom` revision
+`7ccccc61fa0f29dd1ae5299ea3af1cb356bed0ab4f6a004aed9730ebc2fd27ed`
+was active without runtime errors. In Safari, the user confirmed that the first
+middle click zoomed into the text and the second restored the original zoom.
+
+The click-only `launchpad` revision
+`d58201c02485875115d776a3318733abf3d75c995d2a30f242edd11de851dff4`
+was active without runtime errors. The user confirmed that middle click opened
+the application launcher and Escape returned to the previous interface.
+
+With that same active revision, the user confirmed that the physical rear side
+button navigated back and the front side button navigated forward within one
+browser tab. These accept both navigation actions from actual TAIDU input.
+
+With revision
+`11990f973095c29649ff6e79e05ac0f121c8b3c9edfcb172dec51492250707ab`
+active without runtime errors, the user confirmed that the physical front side
+button switched to the right-hand desktop and the rear side button returned to
+the left-hand desktop. Both discrete Space actions are accepted.
+
 ## Earlier installed-build acceptance
 
 The earlier checked artifacts installed on 2026-10-21 had SHA-256:
@@ -279,12 +299,27 @@ its own input transformations; it does not claim native MMF device integration.
 | Remapped short middle click | Repaired click-only configuration accepted by the user; simultaneous HID/CG trace confirms balanced generated middle output from the installed helper |
 | Continuous middle drag | New pointer-space path needs user confirmation of tracking/feel |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
-| Other desktop/shortcut/media actions | Mission Control, Application Windows, Show Desktop and Look Up accepted from physical middle input; Application Windows had an unexplained initial no-effect result; Back, Forward and Command-A reached the browser through the output probe; remaining actions need manual acceptance |
+| Other desktop/shortcut/media actions | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from physical side buttons; Application Windows had an unexplained initial no-effect result; Command-A reached the browser through the output probe; remaining actions need manual acceptance |
 | Display add/remove, sleep/wake, long sessions | Not established by physical acceptance |
 | Performance | Process-cost benchmark only; no end-to-end latency measurement |
 
-Live acceptance runs each distinct action once, rather than repeating the
-automated combination matrix. After action-output acceptance, a short physical
-check establishes the USB/virtual-device/tap path. Each failure must be recorded
-against the exact installed build and active YAML; previous successful basic
-button tests need not be repeated in full.
+Live acceptance separates three dimensions instead of testing their Cartesian
+product:
+
+- Action output: accept each of the 22 action types once through physical input.
+  Opposite directions or paired actions may share one round.
+- Trigger recognition: keep one middle-button configuration with distinct,
+  already accepted actions bound concurrently to single/double/triple click,
+  hold and drag. Verify that each gesture selects only its intended action;
+  release or cancellation must not add a click. Add one keyboard-modifier case
+  and one ordered held-button chord, checking release restores ordinary input.
+  Automated tests cover timing boundaries and arbitration; do not repeat every
+  trigger with every output action manually.
+- Button identity and forwarding: use one representative native button swap to
+  check down/up, sustained hold and drag, plus an unrelated-mouse isolation
+  check. Do not repeat all output actions on every physical button.
+
+The action count does not include these trigger/identity checks or lifecycle
+acceptance. Each failure must be recorded against the exact installed build and
+active YAML; previous successful checks need not be repeated unless affected by
+a change.
