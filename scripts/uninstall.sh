@@ -130,20 +130,12 @@ root_directory "$prefix"
 root_file "$state_file"
 state_lines=$(wc -l < "$state_file" | tr -d ' ')
 state_format=$(sed -n '1p' "$state_file")
-state_agent_owned=no
-case "$state_format:$state_lines" in
-    format=1:2) ;;
-    format=2:3)
-        [ "$(sed -n '3p' "$state_file")" = agent_bundle_owned=yes ] || fail "Invalid agent ownership in $state_file"
-        state_agent_owned=yes
-        ;;
-    *) fail "Unsupported or invalid install receipt: $state_file" ;;
-esac
+[ "$state_format:$state_lines" = format=2:3 ] || fail "Unsupported or invalid install receipt: $state_file"
+[ "$(sed -n '3p' "$state_file")" = agent_bundle_owned=yes ] || fail "Invalid agent ownership in $state_file"
 state_daemon_owned=$(sed -n '2p' "$state_file")
 case "$state_daemon_owned" in daemon_job_owned=yes|daemon_job_owned=no) ;; *) fail "Invalid daemon ownership in $state_file";; esac
 for bundle in "$agent_app" "$agent_new"; do
     if path_exists "$bundle"; then
-        [ "$state_agent_owned" = yes ] || fail "Session bundle ownership is unknown; preserving $bundle"
         agent_bundle_paths "$bundle" root
     fi
 done

@@ -80,19 +80,12 @@ check_job_plist() {
 }
 read_state() {
     state_daemon_owned=
-    state_agent_owned=no
     path_exists "$state_file" || return 1
     root_file "$state_file"
     state_lines=$(wc -l < "$state_file" | tr -d ' ')
     state_format=$(sed -n '1p' "$state_file")
-    case "$state_format:$state_lines" in
-        format=1:2) ;;
-        format=2:3)
-            [ "$(sed -n '3p' "$state_file")" = agent_bundle_owned=yes ] || fail "Invalid agent ownership in $state_file"
-            state_agent_owned=yes
-            ;;
-        *) fail "Unsupported or invalid install receipt: $state_file" ;;
-    esac
+    [ "$state_format:$state_lines" = format=2:3 ] || fail "Unsupported or invalid install receipt: $state_file"
+    [ "$(sed -n '3p' "$state_file")" = agent_bundle_owned=yes ] || fail "Invalid agent ownership in $state_file"
     state_daemon_owned=$(sed -n '2p' "$state_file")
     case "$state_daemon_owned" in daemon_job_owned=yes|daemon_job_owned=no) ;; *) fail "Invalid daemon ownership in $state_file";; esac
     return 0
@@ -210,7 +203,6 @@ check_job_plist "$adapter_source" org.mc203se.adapter "$binary" yes
 check_job_plist "$daemon_source" org.mc203se.karabiner-daemon "$daemon" no
 
 state_present=no
-state_agent_owned=no
 if path_exists "$state_file"; then
     read_state
     state_present=yes
@@ -218,7 +210,6 @@ fi
 if [ "$state_present" = yes ]; then
     [ "$(stat -f %u "$state_file")" = 0 ] || fail "Install receipt is not root-owned."
     if path_exists "$agent_app"; then
-        [ "$state_agent_owned" = yes ] || fail "Unowned session bundle already exists: $agent_app"
         agent_bundle_check "$agent_app" root
     fi
     if path_exists "$binary"; then root_file "$binary"; fi
