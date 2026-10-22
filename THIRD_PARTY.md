@@ -19,7 +19,7 @@ package and is not affiliated with its maintainers.
 
 The runtime's MIT-derived action and scrolling strategies have their notice in
 [`effects-MIT.txt`](compat/mac-mouse-fix/effects-MIT.txt) and detailed
-[provenance](compat/mac-mouse-fix/effects-provenance.md). The separately marked
+[provenance](.agents/mmf-provenance.md). The separately marked
 GPL `TouchSimulator.m` implementation is not included.
 
 `deps/libyaml` contains an unmodified parser subset of libyaml 0.2.5, under MIT.

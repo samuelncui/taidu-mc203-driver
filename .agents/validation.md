@@ -1,0 +1,41 @@
+# Validation and remaining acceptance
+
+The project is unreleased. Distinguish schema support, offline behavior, OS output and observed application behavior. The most recent recorded runtime acceptance is **0.2.8 / build 10**, implementation `4b0def7`; its full local `make -j4 check` gate passed on 2026-10-22. This is historical implementation evidence, not a claim that every later documentation worktree ran the full gate. The 0.2.8 fix corrected the 0.2.7 native CG-first/HID-late callback history failure. The installed candidate retained the existing Accessibility grant and active configuration. After a fresh 2.4 GHz receiver insertion, the user accepted basic input, rear-side Mission Control click and rear-side Mission Control/Spaces drag. These are short physical checks, not long-session proof.
+
+The shipped [default policy](../config/default.yaml) uses receiver motion, rear-side Back and front-side Forward. The user's tested active policy is separate: `system_pointer`, `pointer_scale: 0.95`, rear-side click Mission Control, rear-side drag Mission Control/Spaces, middle native passthrough and front-side Forward. Do not describe that active policy as the shipped default.
+
+## Repeatable evidence
+
+`make -j4 check` builds with warnings as errors and runs the maintained C++/Objective-C++ and Python suites, Clang analysis, shell syntax and plist checks. It does not open the receiver, install services, request permission or post input. The 0.2.8 gate covered report splitting and transport bounds; configuration combinations and balanced native mappings; source attribution, raw/CG ordering and pending-edge cleanup; authenticated IPC, prepare/commit and recovery; MMF-derived scroll/effect output; and inert installer/signature rollback fixtures. The regressions for CG-first native history and installation publication failed before their respective fixes. The default gate skips the optional native Keychain signing smoke described in [development](development.md).
+
+Physical acceptance on this MC203SE in 2.4 GHz mode covers ordinary five-button input, hold/drag, double-click, wheel, one native front/middle swap, representative enhanced scrolling and modifier behavior, representative desktop/navigation/media actions, and system-pointer continuous gestures in both axes. Rear-side gesture and click acceptance was repeated on 0.2.8. Earlier action observations are reused where their implementation has not changed; they do not mean every trigger/action pair was physically tested. Event dispatch alone is not application behavior.
+
+Responsiveness checks covered removal of synchronous tap-state polling from the input thread; a later read-only sample did not show that stack, and a short physical check felt normal. The source-attribution regression reproduces the former native CG-first/HID-late cache failure with 40 inert clicks and passes after the fix. Neither an inert regression nor the sample measures USB-to-application latency or proves every intermittent stall is gone. Extended use remains unverified.
+
+`make benchmark` covers production service, local IPC and native report splitting into a fake sink. It excludes USB, the official daemon, CG processing and application delivery. Read-only probes in `tools/` can inspect bounded virtual-HID/button and gesture evidence; `live-action-probe` is opt-in and posts real output. Keep personal captures and raw input logs private. Diagnostic results should name the build, command, mode, input source and observable boundary.
+
+## Documentation review
+
+On 2026-10-23, separate new, empty-context agents reviewed the complete user and
+developer reading paths. The user review covered both READMEs, all `docs/`
+guides, every shipped YAML example and shared entrypoints/notices. The developer
+review covered CONTRIBUTING, all `.agents/` documents, legal/provenance notices
+and the reusable review skill, with implementation spot checks. Its signing
+wording finding was corrected: identity continuity and publication hash checks
+are different checks. The integrated review status was then updated here.
+
+Documentation-only verification checked 116 local links/fragments, validated
+14 complete YAML examples through the existing offline CLI, and syntax-checked
+27 shell snippets without executing them. The shared `audience-doc-review` skill
+passed structural validation and an isolated end-to-end trial with two fresh
+reviewers. Documentation delivery is complete; the trial and these checks do
+not replace runtime acceptance. This change did not rerun the full build gate
+or modify the installed services, permissions or active configuration.
+
+## Work before release
+
+1. **Stability and lifecycle:** observe extended use, sleep/wake, login with an already-connected receiver and display changes. Check basic input, effects, recovery/replug needs, stuck buttons and permission continuity. The receiver currently waits for a fresh insertion when it missed early ownership; automatic late recovery is not implemented.
+2. **Orthogonal input acceptance:** on a selected button, check click multiplicity, hold/drag, one keyboard modifier, an ordered mouse chord, independently configured directions and cancellation. Verify intended output and absence of duplicate action, then restore the active policy. Check button and wheel isolation with another pointing device; held-interval global movement is the documented `system_pointer` exception.
+3. **Release gate:** run remote CI and check the macOS/hardware targets proposed for release. Local checks do not certify remote CI, notarization or untested targets.
+
+DPI-key remapping, wired adaptation and firmware repair are optional research, not current release requirements. The supported profile is 2.4 GHz; Bluetooth is outside it. See [device profile](device-profile.md) for the limits of the protocol and DPI evidence.
