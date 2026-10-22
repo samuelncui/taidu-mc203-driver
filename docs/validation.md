@@ -354,9 +354,16 @@ receiver  db88e49474458312045c94b01ee6a8c096a305fedd45c6cc711eeb224cc9f9df
 session   63260dfa87d7d327dd9d98ac830d25c97fbbe8613c412539a17c53ff586a28e7
 ```
 
-This verifies construction and lifecycle behavior, not desktop gesture feel.
-At this checkpoint production remains0.2.5 with normal middle passthrough;
-0.2.6 physical acceptance is pending.
+These exact artifacts were installed from commit `f0d058b` through the existing
+administrative session. Installed hashes and the certificate-pinned requirement
+match the candidate. Accessibility remained granted without a toggle or reset.
+The system-pointer example is active at revision
+`bd296fd55946303a8ee50950db223632a0dd63e67f96ce751aa5c1e69e1b7b27`;
+the receiver is waiting for the requested reinsert. The previous checked0.2.5
+artifacts and normal-middle configuration are preserved for rollback.
+
+This verifies construction, lifecycle and installation, not desktop gesture
+feel. Receiver startup and0.2.6 physical gesture acceptance remain pending.
 
 ## Process-cost benchmark
 
