@@ -204,11 +204,11 @@ struct MacEffects::Impl {
     Phase dock_end_phase = Phase::end;
     double dock_repeat_at = 0;
     int drag_axis = 0;
-    unsigned full_swipe_counts = 1200;
+    GestureConfig gestures;
     double drag_origin = 0, drag_last = 0, drag_scale = 0, drag_pending = 0;
     explicit Impl(const Config &config)
         : scrolling(config), application_overrides(!config.applications.empty()),
-            full_swipe_counts(config.gestures.full_swipe_counts) {}
+            gestures(config.gestures) {}
     ~Impl() {
         if (observing_displays) CGDisplayRemoveReconfigurationCallback(display_reconfigured, this);
         if (display_link) { CVDisplayLinkStop(display_link); CVDisplayLinkRelease(display_link); }
@@ -447,7 +447,7 @@ void MacEffects::configure(const Config &config) {
     std::lock_guard lock(impl_->scroll_mutex);
     impl_->scrolling.configure(config);
     impl_->application_overrides = !config.applications.empty();
-    impl_->full_swipe_counts = config.gestures.full_swipe_counts;
+    impl_->gestures = config.gestures;
 }
 const std::string &MacEffects::error() const { return impl_->error; }
 bool MacEffects::idle() const {
@@ -500,12 +500,21 @@ bool MacEffects::execute(const Effect &effect) {
             const auto count = unique.count;
             CFRelease(spaces);
             if (!count) return s.fail("Spaces enumeration returned no Spaces");
-            s.drag_scale = (count <= 1 ? 2.0 : 1.0 + 1.0 / (count - 1)) / s.full_swipe_counts;
+            double distance = s.gestures.full_swipe_counts, gain = 1;
+            if (s.gestures.motion_source == GestureMotion::system_pointer) {
+                const double width = NSScreen.mainScreen.frame.size.width;
+                if (width <= 0) return s.fail("Cannot read the main screen width for system-pointer gestures");
+                // MMF 2.2.5 normalizes both axes by main-screen width + 63.
+                // Apply the configured system-pointer ratio exactly once.
+                distance = width + 63;
+                gain = s.gestures.pointer_scale;
+            }
+            s.drag_scale = (count <= 1 ? 2.0 : 1.0 + 1.0 / (count - 1)) * gain / distance;
             if (s.dragging && s.drag_started && !s.dock(0, Phase::cancel)) return false;
             s.dragging = true; s.drag_started = false;
             s.drag_axis = std::abs(effect.x) >= std::abs(effect.y) ? 1 : 2;
             s.drag_origin = s.drag_last = s.drag_pending = 0;
-            // Crossing the configured raw-count threshold selects the axis.
+            // Crossing the configured input threshold selects the axis.
             // Dock motion starts on the following event, without that offset.
             return true;
         }
@@ -528,9 +537,9 @@ bool MacEffects::execute(const Effect &effect) {
         if (!effect.x && !effect.y) return true;
         const double delta = (s.drag_axis == 1 ? -effect.x : effect.y) * s.drag_scale;
         if (delta == 0) return true;
-        // Recognition sees every authenticated raw report. Publish their sum
+        // Recognition sees every delivered input sample. Publish their sum
         // once per session tick, rather than flooding the CG stream with two
-        // synthetic events per USB report. Keep the last raw delta for exit
+        // synthetic events per USB report. Keep the last input delta for exit
         // velocity so batching changes cadence, not completion sensitivity.
         s.drag_pending += delta;
         s.drag_last = delta;

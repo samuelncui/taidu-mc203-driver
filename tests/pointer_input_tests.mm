@@ -513,6 +513,411 @@ void stalled_marker_queues_fail_explicitly() {
         p.stop(); assert(p.idle() && posted.empty());
     }
 }
+Config system_config() {
+    auto c=drag_config();
+    c.gestures.motion_source=GestureMotion::system_pointer;
+    return c;
+}
+void system_motion_is_global_only_during_verified_target_hold() {
+    auto p=input(); auto c=system_config(); assert(p.ready(c)); p.configure(c);
+    const auto unchanged=[&](CGEventType type,uint64_t stamp,uint64_t sender,int x,int y=0) {
+        auto value=cg(type,stamp,5,sender,x,y);
+        assert(value && CGEventGetType(value)==type && CGEventGetIntegerValueField(value,kCGMouseEventButtonNumber)==5);
+        assert(CGEventGetIntegerValueField(value,kCGMouseEventDeltaX)==x && CGEventGetIntegerValueField(value,kCGMouseEventDeltaY)==y);
+        release(value);
+    };
+    for (auto type : {kCGEventMouseMoved,kCGEventLeftMouseDragged,kCGEventRightMouseDragged,kCGEventOtherMouseDragged})
+        unchanged(type,16000,999,100);
+    assert(effects.empty() && p.idle());
+    packet(p,16001,4); marker(true,16001);
+    unchanged(kCGEventOtherMouseDragged,16002,0,4);
+    unchanged(kCGEventMouseMoved,16003,999,3);
+    assert(effects.empty()); // Exactly seven processed pointer units is not activation.
+    unchanged(kCGEventRightMouseDragged,16004,999,1);
+    assert(effects.size()==1 && effects[0].phase==Phase::begin && effects[0].x==8);
+    unchanged(kCGEventLeftMouseDragged,16005,0,10,-4);
+    assert(effects.size()==2 && effects.back().phase==Phase::change && effects.back().x==10 && effects.back().y==-4);
+    // Scaling is applied once by the effects layer, not rounded in this ingress.
+    packet(p,16006); marker(false,16006);
+    assert(effects.size()==3 && effects.back().phase==Phase::end && p.idle());
+    for (auto type : {kCGEventMouseMoved,kCGEventOtherMouseDragged}) unchanged(type,16007,0,100);
+    assert(effects.size()==3 && p.idle() && posted.empty());
+}
+void system_buttons_and_wheel_keep_source_isolation() {
+    auto p=input(); auto c=system_config(); c.scroll.smooth=true;
+    assert(p.ready(c)); p.configure(c);
+    foreign_value(16998);
+    auto foreign_down=cg(kCGEventOtherMouseDown,16998);
+    assert(foreign_down && CGEventGetIntegerValueField(foreign_down,kCGMouseEventButtonNumber)==5); release(foreign_down);
+    release(cg(kCGEventMouseMoved,16999,0,999,100));
+    assert(effects.empty() && p.idle());
+    packet(p,17000,4); marker(true,17000);
+    for (auto sender : {uint64_t(0),uint64_t(999)}) {
+        auto up=cg(kCGEventOtherMouseUp,17001,5,sender);
+        assert(up && CGEventGetType(up)==kCGEventOtherMouseUp && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber)==5);
+        release(up);
+        auto wheel=event(kCGEventScrollWheel); CGEventSetIntegerValueField(wheel,kCGScrollWheelEventDeltaAxis1,1);
+        assert(dispatch(wheel,sender)==wheel && wheel_calls==0); CFRelease(wheel);
+    }
+    assert(!p.idle() && effects.empty());
+    auto wheel=event(kCGEventScrollWheel); CGEventSetIntegerValueField(wheel,kCGScrollWheelEventDeltaAxis1,1);
+    assert(!dispatch(wheel,target) && wheel_calls==1); CFRelease(wheel);
+    // Foreign marker presses cannot add another physical recognition button.
+    foreign_value(17002,6,true);
+    auto down=cg(kCGEventOtherMouseDown,17002,6);
+    assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber)==6); release(down);
+    release(cg(kCGEventMouseMoved,17003,0,999,8));
+    assert(effects.size()==1 && effects.back().button==Button::middle && effects.back().phase==Phase::begin);
+    packet(p,17004); marker(false,17004);
+    assert(effects.size()==2 && effects.back().phase==Phase::end && p.idle());
+}
+void system_all_remap_markers_own_their_release() {
+    for (auto button : {Button::middle,Button::rear_side,Button::front_side}) {
+        auto p=input(); auto c=system_config();
+        c.bindings={{button,Trigger::drag,1,0,{}, {ActionType::mission_control_spaces,{},0}}};
+        assert(p.ready(c)); p.configure(c);
+        const int marker_number=int(button)+2;
+        packet(p,17500,button_mask(button)); marker(true,17500,marker_number);
+        release(cg(kCGEventMouseMoved,17501,0,999,0,-8));
+        assert(effects.size()==1 && effects.back().button==button && effects.back().phase==Phase::begin);
+        packet(p,17502); marker(false,17502,marker_number);
+        assert(effects.size()==2 && effects.back().phase==Phase::end && p.idle());
+    }
+}
+void system_raw_edges_block_configuration_until_cg_delivery() {
+    auto p=input(); auto c=system_config(); assert(p.ready(c)); p.configure(c);
+    packet(p,17700,4); packet(p,17701);
+    assert(!p.idle() && effects.empty());
+    bool refused=false; try { p.configure(c); } catch (const std::logic_error &) { refused=true; }
+    assert(refused);
+    marker(true,17700); assert(!p.idle());
+    marker(false,17701); assert(p.idle() && effects.size()==1);
+}
+void system_recognition_has_one_cg_ordering_owner() {
+    auto p=input(); auto c=system_config(); assert(p.ready(c)); p.configure(c);
+    packet(p,18000,4,300,300);
+    assert(effects.empty() && !p.idle()); // Raw edges require CG acknowledgement; motion cannot arm the engine.
+    marker(true,18000);
+    packet(p,18001,4,300,300); assert(effects.empty());
+    release(cg(kCGEventMouseMoved,18002,0,0,8));
+    assert(effects.size()==1 && effects.back().phase==Phase::begin);
+    packet(p,18003,0,300,300); // Raw release arrives before its CG counterpart.
+    assert(effects.size()==1 && !p.idle());
+    release(cg(kCGEventOtherMouseDragged,18004,5,999,20));
+    assert(effects.size()==2 && effects.back().phase==Phase::change && effects.back().x==20);
+    marker(false,18003);
+    assert(effects.size()==3 && effects.back().phase==Phase::end && p.idle());
+    release(cg(kCGEventMouseMoved,18005,0,999,1000));
+    packet(p,18006,4,300,300); packet(p,18007);
+    assert(effects.size()==3 && !p.idle());
+    marker(true,18006); marker(false,18007);
+    assert(effects.size()==4 && p.idle());
+    // Every old marker was acknowledged before an idle source switch.
+    c.gestures.motion_source=GestureMotion::receiver; p.configure(c); effects.clear();
+    packet(p,18008,4,8); marker(true,18008);
+    assert(effects.size()==1 && effects.back().phase==Phase::begin);
+    packet(p,18009); marker(false,18009); assert(p.idle());
+}
+void system_fallback_holds_and_shutdown_are_balanced() {
+    for (bool native_held : {false,true}) {
+        auto p=input(); auto c=system_config();
+        c.bindings={{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
+        assert(p.ready(c)); p.configure(c);
+        if (native_held) release(cg(kCGEventOtherMouseDown,19000,2,target));
+        packet(p,19001,4);
+        auto down=cg(kCGEventOtherMouseDown,19001);
+        if (native_held) assert(!down);
+        else { assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber)==2); release(down); }
+        auto foreign=cg(kCGEventOtherMouseDragged,19002,5,999,20);
+        assert(foreign && CGEventGetType(foreign)==kCGEventOtherMouseDragged && CGEventGetIntegerValueField(foreign,kCGMouseEventButtonNumber)==5);
+        release(foreign);
+        auto target_drag=cg(kCGEventOtherMouseDragged,19003,5,target,20);
+        assert(target_drag && CGEventGetType(target_drag)==kCGEventOtherMouseDragged && CGEventGetIntegerValueField(target_drag,kCGMouseEventButtonNumber)==2);
+        release(target_drag); assert(effects.empty());
+        p.stop();
+        assert(p.idle() && released_buttons.size()==(native_held ? 0u : 1u));
+        if (!native_held) assert(released_buttons[0]==2);
+    }
+    auto p=input(); auto c=system_config();
+    c.bindings={{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
+    assert(p.ready(c)); p.configure(c);
+    packet(p,19010,4); auto down=cg(kCGEventOtherMouseDown,19010);
+    assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber)==2); release(down);
+    packet(p,19011); auto up=cg(kCGEventOtherMouseUp,19011);
+    assert(up && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber)==2); release(up);
+    assert(p.idle() && posted.empty() && effects.empty());
+}
+void system_partial_release_preserves_other_held_marker() {
+    for (bool gesture_first : {false,true}) {
+        auto p=input(); auto c=system_config();
+        c.bindings.push_back({Button::rear_side,Trigger::click,1,command,{}, {ActionType::back,{},0}});
+        assert(p.ready(c)); p.configure(c);
+        packet(p,19500,8); auto rear_down=cg(kCGEventOtherMouseDown,19500,6);
+        assert(rear_down && CGEventGetIntegerValueField(rear_down,kCGMouseEventButtonNumber)==3); release(rear_down);
+        packet(p,19501,12); marker(true,19501);
+        release(cg(kCGEventMouseMoved,19502,0,999,8));
+        assert(effects.size()==1 && effects.back().phase==Phase::begin);
+        if (gesture_first) {
+            packet(p,19503,8); marker(false,19503);
+            assert(effects.size()==2 && effects.back().phase==Phase::end && !p.idle());
+            release(cg(kCGEventMouseMoved,19504,0,999,100));
+            assert(effects.size()==2); // The remaining fallback cannot revive the middle gesture.
+            packet(p,19505); auto rear_up=cg(kCGEventOtherMouseUp,19505,6);
+            assert(rear_up && CGEventGetIntegerValueField(rear_up,kCGMouseEventButtonNumber)==3); release(rear_up);
+        } else {
+            packet(p,19503,4); auto rear_up=cg(kCGEventOtherMouseUp,19503,6);
+            assert(rear_up && CGEventGetIntegerValueField(rear_up,kCGMouseEventButtonNumber)==3); release(rear_up);
+            release(cg(kCGEventMouseMoved,19504,0,999,10));
+            assert(effects.size()==2 && effects.back().phase==Phase::change && effects.back().x==10);
+            packet(p,19505); marker(false,19505);
+            assert(effects.size()==3 && effects.back().phase==Phase::end);
+        }
+        assert(p.idle() && posted.empty());
+        p.stop(); assert(posted.empty());
+    }
+}
+void system_cg_first_replays_order_and_original_times() {
+    for (bool change_flags : {false,true}) {
+        initial_flags=0;
+        auto p=input(); auto c=system_config();
+        c.bindings.push_back({Button::middle,Trigger::drag,1,command,{}, {ActionType::mission_control_spaces,{},0}});
+        assert(p.ready(c)); p.configure(c);
+        time_now+=.01; assert(!cg(kCGEventOtherMouseDown,19600,5,target));
+        time_now+=.01; release(cg(kCGEventMouseMoved,19601,0,999,8));
+        if (change_flags) { time_now+=.01; flags(kCGEventFlagMaskCommand); }
+        time_now+=.01; assert(!cg(kCGEventOtherMouseUp,19602,5,target));
+        // Logical CG release closes movement immediately, even while raw
+        // authorization is pending. Neither tick nor flags can overtake it.
+        time_now+=1; release(cg(kCGEventMouseMoved,19603,0,999,100));
+        assert(p.tick(time_now) && effects.empty() && !p.idle());
+        packet(p,19600,4,300,300);
+        assert(effects.size()==(change_flags ? 2u : 1u));
+        assert(effects[0].phase==Phase::begin && effects[0].x==8);
+        if (change_flags) assert(effects[1].phase==Phase::cancel);
+        packet(p,19602);
+        assert(effects.size()==2 && effects.back().phase==(change_flags ? Phase::cancel : Phase::end));
+        assert(p.idle() && p.tick(time_now) && posted.empty());
+    }
+}
+void system_forced_release_waits_for_physical_release_or_stop() {
+    for (unsigned mode=0;mode<3;++mode) {
+        auto p=input(); auto c=system_config();
+        if (mode==0) c.bindings[0].action.type=ActionType::original_click;
+        if (mode==1) c.bindings={{Button::middle,Trigger::drag,1,0,{}, {ActionType::back,{},0},Direction::right}};
+        assert(p.ready(c)); p.configure(c);
+        packet(p,19700,4); marker(true,19700);
+        if (mode) release(cg(kCGEventMouseMoved,19701,0,999,8));
+        assert(effects.size()==(mode==2 ? 1u : 0u));
+        time_now+=.01; assert(!cg(kCGEventOtherMouseUp,19702,5,target));
+        time_now+=1; flags(0); release(cg(kCGEventMouseMoved,19703,0,999,100));
+        assert(p.tick(time_now) && !p.idle());
+        assert(effects.size()==(mode==2 ? 1u : 0u));
+        p.stop();
+        assert(p.idle() && effects.size()==(mode==2 ? 2u : 0u));
+        if (mode==2) assert(effects.back().phase==Phase::cancel);
+        p.stop(); assert(effects.size()==(mode==2 ? 2u : 0u));
+    }
+}
+void system_queued_fallback_preserves_native_release_order() {
+    for (bool native_held : {false,true}) for (bool native_first : {false,true}) {
+        auto p=input(); auto c=system_config();
+        c.bindings={{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
+        assert(p.ready(c)); p.configure(c);
+        if (native_held) {
+            packet(p,19750,0,0,0,4);
+            release(cg(kCGEventOtherMouseDown,19750,2,target));
+        }
+        assert(!cg(kCGEventOtherMouseDown,19751,5,target));
+        packet(p,19751,4,0,0,native_held ? 4 : 0);
+        assert(posted.size()==(native_held ? 0u : 1u));
+        if (!native_held) assert(posted[0].type==kCGEventOtherMouseDown && posted[0].button==2 && posted[0].stamp==19751);
+        const auto native_up=[&] {
+            auto up=cg(kCGEventOtherMouseUp,19752,2,target);
+            if (native_first) assert(!up); else release(up);
+        };
+        if (native_held && native_first) native_up();
+        assert(!cg(kCGEventOtherMouseUp,19753,5,target));
+        packet(p,19753,0,0,0,(native_held && !native_first) ? 4 : 0);
+        if (native_held && !native_first) {
+            native_up(); packet(p,19754);
+        }
+        assert(posted.size()==(!native_held ? 2u : native_first ? 1u : 0u));
+        if (!posted.empty()) assert(posted.back().type==kCGEventOtherMouseUp && posted.back().button==2 && posted.back().stamp==19753);
+        assert(p.idle() && effects.empty());
+    }
+    // An unauthorised forced up is dropped on stop; only the owned native
+    // fallback gets a balancing release.
+    auto p=input(); auto c=system_config();
+    c.bindings={{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
+    assert(p.ready(c)); p.configure(c);
+    assert(!cg(kCGEventOtherMouseDown,19760,5,target)); packet(p,19760,4);
+    assert(posted.size()==1);
+    assert(!cg(kCGEventOtherMouseUp,19761,5,target));
+    p.stop(); assert(posted.size()==2 && released_buttons.size()==1 && p.idle() && effects.empty());
+    p.stop(); assert(posted.size()==2);
+}
+void system_blocked_native_edges_preserve_fallback_union() {
+    for (bool native_up_first : {false,true}) {
+        auto p=input(); auto c=system_config();
+        c.bindings={{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
+        assert(p.ready(c)); p.configure(c);
+        if (native_up_first) {
+            release(cg(kCGEventOtherMouseDown,19770,2,target));
+            assert(!cg(kCGEventOtherMouseDown,19771,5,target));
+            assert(!cg(kCGEventOtherMouseUp,19772,2,target));
+        } else {
+            packet(p,19770,4); auto down=cg(kCGEventOtherMouseDown,19770);
+            assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber)==2); release(down);
+            assert(!cg(kCGEventOtherMouseUp,19771,5,target));
+            assert(!cg(kCGEventOtherMouseDown,19772,2,target));
+        }
+        // Left/right and foreign buttons never wait for the remap queue.
+        for (int button : {0,1}) {
+            release(cg(kCGEventOtherMouseDown,19773,button,target));
+            release(cg(kCGEventOtherMouseUp,19774,button,target));
+        }
+        release(cg(kCGEventOtherMouseDown,19775,2,999));
+        release(cg(kCGEventOtherMouseUp,19776,2,999));
+        packet(p,19771,native_up_first ? 4 : 0);
+        assert(effects.empty());
+        if (native_up_first) {
+            assert(posted.empty()); // The original native down spans the fallback hold.
+            packet(p,19777); auto up=cg(kCGEventOtherMouseUp,19777);
+            assert(up && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber)==2); release(up);
+        } else {
+            assert(posted.size()==2 && posted[0].type==kCGEventOtherMouseUp && posted[0].stamp==19771);
+            assert(posted[1].type==kCGEventOtherMouseDown && posted[1].stamp==19772);
+            release(cg(kCGEventOtherMouseUp,19777,2,target));
+        }
+        assert(p.idle() && effects.empty());
+    }
+}
+void system_stop_and_overflow_drain_only_native_edges() {
+    for (unsigned mode=0;mode<3;++mode) {
+        auto p=input(); auto c=system_config();
+        assert(p.ready(c)); p.configure(c);
+        release(cg(kCGEventOtherMouseDown,19780,2,target));
+        assert(!cg(kCGEventOtherMouseDown,19781,5,target));
+        if (mode==2) {
+            // Overflow on the native up must drain the old native down/up
+            // order before returning this current event.
+            assert(!cg(kCGEventOtherMouseDown,19782,3,target));
+            for (unsigned i=0;i<62;++i) flags(0);
+            release(cg(kCGEventOtherMouseUp,19783,2,target));
+            assert(!p.tick(time_now) && !p.error().empty());
+            release(cg(kCGEventOtherMouseUp,19784,3,target));
+            assert(posted.size()==1 && posted[0].type==kCGEventOtherMouseDown && posted[0].button==3);
+        } else {
+            assert(!cg(kCGEventOtherMouseUp,19782,2,target));
+            if (mode==1) { const std::string bad(7,'\0'); p.target_report(bad); assert(!p.tick(time_now)); }
+        }
+        p.stop();
+        assert(p.idle() && effects.empty());
+        if (mode!=2) assert(posted.size()==1 && posted[0].type==kCGEventOtherMouseUp && posted[0].button==2 && posted[0].stamp==19782);
+        const auto count=posted.size(); p.stop(); assert(posted.size()==count);
+    }
+    // An older queued down cannot be replayed after the native up that caused overflow.
+    auto p=input(); auto c=system_config(); assert(p.ready(c)); p.configure(c);
+    assert(!cg(kCGEventOtherMouseDown,19785,5,target));
+    assert(!cg(kCGEventOtherMouseDown,19786,2,target));
+    for (unsigned i=0;i<62;++i) flags(0);
+    release(cg(kCGEventOtherMouseUp,19787,2,target));
+    assert(!p.tick(time_now) && effects.empty());
+    assert(posted.size()==1 && posted[0].type==kCGEventOtherMouseDown && posted[0].stamp==19786);
+    p.stop(); assert(p.idle() && posted.size()==1 && effects.empty());
+}
+void system_raw_credits_allow_different_button_delivery_order() {
+    for (bool middle_first : {false,true}) {
+        auto p=input(); auto c=system_config();
+        c.bindings.push_back({Button::rear_side,Trigger::click,1,command,{}, {ActionType::back,{},0}});
+        assert(p.ready(c)); p.configure(c);
+        // One raw frame orders physical bits middle, rear; CG delivers rear first.
+        packet(p,19800,12);
+        auto rear_down=cg(kCGEventOtherMouseDown,19800,6);
+        assert(rear_down && CGEventGetIntegerValueField(rear_down,kCGMouseEventButtonNumber)==3); release(rear_down);
+        marker(true,19800);
+        release(cg(kCGEventMouseMoved,19801,0,999,8));
+        assert(effects.size()==1 && effects[0].phase==Phase::begin);
+        packet(p,19802);
+        const auto rear_up=[&] {
+            auto up=cg(kCGEventOtherMouseUp,19802,6);
+            assert(up && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber)==3); release(up);
+        };
+        if (middle_first) { marker(false,19802); assert(!p.idle()); rear_up(); }
+        else { rear_up(); assert(!p.idle()); marker(false,19802); }
+        assert(p.idle() && effects.size()==2 && effects.back().phase==Phase::end && posted.empty());
+    }
+}
+void system_queues_fail_and_cancel_explicitly() {
+    for (unsigned queue=0;queue<3;++queue) {
+        auto p=input(); auto c=system_config(); assert(p.ready(c)); p.configure(c);
+        packet(p,19900,4); marker(true,19900);
+        release(cg(kCGEventMouseMoved,19901,0,999,8));
+        assert(effects.size()==1 && effects[0].phase==Phase::begin);
+        if (queue==0) {
+            // A forced CG up has no physical raw authorization. Further CG
+            // transitions cannot consume credits in the opposite direction.
+            for (uint64_t i=0;i<65;++i)
+                assert(!cg((i%2) ? kCGEventOtherMouseDown : kCGEventOtherMouseUp,19902+i,5,target));
+        } else if (queue==1) {
+            assert(!cg(kCGEventOtherMouseUp,19902,5,target));
+            for (unsigned i=0;i<64;++i) flags(0);
+        } else {
+            // Raw decisions are independently bounded while CG delivery stalls.
+            for (uint64_t i=0;i<65;++i) packet(p,19902+i,(i%2) ? 4 : 0);
+        }
+        assert(!p.tick(time_now) && !p.error().empty() && effects.size()==1);
+        p.stop(); assert(p.idle() && effects.size()==2 && effects.back().phase==Phase::cancel);
+    }
+    // Movement snapshots share the same bound without retaining whole CG events.
+    auto p=input(); auto c=system_config(); assert(p.ready(c)); p.configure(c);
+    assert(!cg(kCGEventOtherMouseDown,19990,5,target));
+    for (unsigned i=0;i<64;++i) release(cg(kCGEventMouseMoved,19991+i,0,999,1));
+    assert(!p.tick(time_now) && !p.error().empty() && effects.empty());
+    p.stop(); assert(p.idle() && effects.empty());
+}
+void system_stop_and_identity_conflict_cancel_once() {
+    for (bool conflict : {false,true}) {
+        auto p=input(); auto c=system_config(); assert(p.ready(c)); p.configure(c);
+        packet(p,20000,4); marker(true,20000);
+        release(cg(kCGEventMouseMoved,20001,0,999,8));
+        assert(effects.size()==1 && effects.back().phase==Phase::begin);
+        if (conflict) {
+            foreign_value(20002,5,false,0); foreign_value(20002,5,false,1);
+            auto up=cg(kCGEventOtherMouseUp,20002);
+            assert(up && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber)==5); release(up);
+            assert(!p.tick(time_now) && !p.error().empty());
+        } else {
+            bool refused=false; try { p.configure(c); } catch (const std::logic_error &) { refused=true; }
+            assert(refused);
+        }
+        p.stop(); assert(effects.size()==2 && effects.back().phase==Phase::cancel && p.idle());
+        p.stop(); assert(effects.size()==2);
+    }
+    {
+        // An ambiguous release also invalidates a CG hold awaiting its first
+        // raw authorization; later reports must never activate that stale hold.
+        auto p=input(); auto c=system_config(); assert(p.ready(c)); p.configure(c);
+        assert(!cg(kCGEventOtherMouseDown,20010,5,target));
+        foreign_value(20011,5,false,0); foreign_value(20011,5,false,1);
+        release(cg(kCGEventOtherMouseUp,20011));
+        packet(p,20010,4);
+        assert(!p.tick(time_now) && !p.error().empty() && effects.empty());
+        p.stop(); assert(p.idle() && effects.empty());
+    }
+    {
+        auto p=input(); auto c=system_config(); assert(p.ready(c)); p.configure(c);
+        packet(p,20020,4); packet(p,20021);
+        foreign_value(20020,5,true,1);
+        release(cg(kCGEventOtherMouseDown,20020));
+        assert(!p.tick(time_now) && !p.error().empty() && effects.empty());
+        p.stop(); assert(p.idle() && effects.empty());
+    }
+    // System mode validates receiver input even though its movement is ignored.
+    auto p=input(); auto c=system_config(); assert(p.ready(c)); p.configure(c);
+    const std::string bad(7,'\0'); p.target_report(bad);
+    assert(!p.tick(time_now) && !p.error().empty() && effects.empty());
+}
 }
 int main() { @autoreleasepool {
     source_and_readiness(); complete_reports_own_gestures(); raw_layout_release_and_modifiers();
@@ -522,6 +927,17 @@ int main() { @autoreleasepool {
     exact_hid_selection_and_aliases(); anonymous_buttons_need_exact_unambiguous_evidence();
     axis_bursts_cannot_strand_a_fallback_release(); fallback_motion_repair_requires_its_own_identity();
     stalled_marker_queues_fail_explicitly();
+    system_motion_is_global_only_during_verified_target_hold(); system_buttons_and_wheel_keep_source_isolation();
+    system_all_remap_markers_own_their_release();
+    system_raw_edges_block_configuration_until_cg_delivery();
+    system_recognition_has_one_cg_ordering_owner(); system_fallback_holds_and_shutdown_are_balanced();
+    system_partial_release_preserves_other_held_marker();
+    system_cg_first_replays_order_and_original_times();
+    system_forced_release_waits_for_physical_release_or_stop();
+    system_queued_fallback_preserves_native_release_order();
+    system_blocked_native_edges_preserve_fallback_union(); system_stop_and_overflow_drain_only_native_edges();
+    system_raw_credits_allow_different_button_delivery_order(); system_queues_fail_and_cancel_explicitly();
+    system_stop_and_identity_conflict_cancel_once();
     assert(manager_opens==manager_closes && !manager_scheduled);
     for (auto device : hid_devices) if (device) CFRelease(device);
     std::puts("pointer input tests passed (receiver frames, inert CG/HID callbacks, intercepted posting)");

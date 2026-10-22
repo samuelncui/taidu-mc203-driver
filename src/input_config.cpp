@@ -5,7 +5,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <locale>
 #include <set>
+#include <sstream>
 #include <utility>
 
 namespace mc203se::input {
@@ -159,6 +162,18 @@ unsigned number(const Node &node, const std::string &path, unsigned min, unsigne
     return result;
 }
 
+double pointer_scale(const Node &node, const std::string &path) {
+    const auto &value = scalar(node, path);
+    double result = 0;
+    std::istringstream input(value);
+    input.imbue(std::locale::classic());
+    input >> std::noskipws >> result;
+    if (value.find_first_not_of("0123456789.eE+-") != std::string::npos || !input || !input.eof() ||
+        !std::isfinite(result) || result <= 0 || result > 10)
+        fail(node, path, "expected a finite decimal in 0 < pointer_scale <= 10");
+    return result;
+}
+
 Button button(const Node &node, const std::string &path) {
     const auto &value = scalar(node, path);
     const std::array<std::string_view, 6> names = {"left", "right", "middle", "rear_side", "front_side", "dpi"};
@@ -309,9 +324,17 @@ void scroll(const Node &node, ScrollConfig &result) {
 
 void gestures(const Node &node, GestureConfig &result) {
     const std::string path = "$.gestures";
-    mapping(node, path, {"activation_counts", "full_swipe_counts"});
+    mapping(node, path, {"motion_source", "activation_counts", "full_swipe_counts", "activation_pixels", "pointer_scale"});
+    if (const Node *v = field(node, "motion_source")) {
+        const auto &name = scalar(*v, path + ".motion_source");
+        if (name == "receiver") result.motion_source = GestureMotion::receiver;
+        else if (name == "system_pointer") result.motion_source = GestureMotion::system_pointer;
+        else fail(*v, path + ".motion_source", "expected receiver or system_pointer");
+    }
     if (const Node *v = field(node, "activation_counts")) result.activation_counts = number(*v, path + ".activation_counts", 1, 10000);
     if (const Node *v = field(node, "full_swipe_counts")) result.full_swipe_counts = number(*v, path + ".full_swipe_counts", 50, 1000000);
+    if (const Node *v = field(node, "activation_pixels")) result.activation_pixels = number(*v, path + ".activation_pixels", 1, 10000);
+    if (const Node *v = field(node, "pointer_scale")) result.pointer_scale = pointer_scale(*v, path + ".pointer_scale");
     if (result.activation_counts >= result.full_swipe_counts)
         fail(node, path, "activation_counts must be less than full_swipe_counts");
 }

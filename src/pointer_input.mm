@@ -11,6 +11,7 @@
 #include <dlfcn.h>
 #include <algorithm>
 #include <deque>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -105,13 +106,22 @@ struct PointerInput::Impl {
     PointerSource sources;
     struct MarkerDecision { unsigned number; bool down, forward; };
     struct MarkerEvent { PointerSource::Key key; CGEventRef event; };
+    struct SystemInput {
+        Frame frame;
+        uint32_t flags;
+        double time;
+        CGEventRef event = nullptr;
+        unsigned number = 0;
+        bool down = false;
+    };
     std::deque<MarkerDecision> decisions;
     std::deque<MarkerEvent> marker_events;
+    std::deque<SystemInput> system_inputs;
     std::array<Observation, unsigned(Family::count)> observed{};
     CopyHID copy_hid = reinterpret_cast<CopyHID>(dlsym(RTLD_DEFAULT, "CGEventCopyIOHIDEvent"));
     SenderID sender_id = reinterpret_cast<SenderID>(dlsym(RTLD_DEFAULT, "IOHIDEventGetSenderID"));
     uint64_t sender = 0;
-    uint8_t held = 0, report_native = 0, native = 0, fallback = 0;
+    uint8_t held = 0, cg_held = 0, report_markers = 0, report_native = 0, native = 0, fallback = 0;
     uint32_t flags = 0;
     double sender_check_at = 0;
     bool failed = false, configured = false;
@@ -119,6 +129,7 @@ struct PointerInput::Impl {
     Impl(EffectSink effect_sink, WheelSink wheel_sink, ModifierSink modifier_sink, Clock time)
         : effects(std::move(effect_sink)), wheel(std::move(wheel_sink)),
           changed(std::move(modifier_sink)), clock(time) {}
+    bool system_pointer() const { return config.gestures.motion_source == GestureMotion::system_pointer; }
     CGEventRef process(CGEventRef event, Attribution attribution, double time);
     void observation(CGEventRef event, Observation state) {
         const auto set = [&](Family family) {
@@ -152,7 +163,8 @@ struct PointerInput::Impl {
     }
     void clear_markers() {
         for (const auto &entry : marker_events) CFRelease(entry.event);
-        marker_events.clear(); decisions.clear();
+        for (const auto &entry : system_inputs) if (entry.event) CFRelease(entry.event);
+        marker_events.clear(); system_inputs.clear(); decisions.clear();
     }
     void flush_markers() {
         while (!failed && !marker_events.empty()) {
@@ -175,6 +187,72 @@ struct PointerInput::Impl {
             CFRelease(entry.event);
         }
     }
+    // Raw reports authorize physical edges; only CG arrival order determines
+    // recognition, including motion, modifier context and callback time.
+    auto marker_credit(unsigned number) {
+        return std::find_if(decisions.begin(),decisions.end(),
+            [&](const MarkerDecision &value) { return value.number == number; });
+    }
+    CGEventRef process_native(CGEventRef event, unsigned number, bool down) {
+        const uint8_t bit = uint8_t(1u << number), before = native | fallback;
+        if (down) native |= bit; else native &= uint8_t(~bit);
+        return ((before ^ (native | fallback)) & bit) ? event : nullptr;
+    }
+    // Stopping discards pending recognition, but selected native transitions
+    // still belong to applications. Drain them before balancing fallback holds.
+    void drain_native_inputs() {
+        for (const auto &input : system_inputs) {
+            if (!input.event) continue;
+            if (input.number < 5) {
+                if (const auto event = process_native(input.event,input.number,input.down))
+                    CGEventPost(kCGSessionEventTap,event);
+            }
+            CFRelease(input.event);
+        }
+        system_inputs.clear();
+    }
+    CGEventRef process_system(const SystemInput &input) {
+        if (input.event && input.number < 5) return process_native(input.event,input.number,input.down);
+        const uint8_t before = native | fallback;
+        held = input.frame.buttons;
+        if (!deliver(engine.process(input.frame,input.flags,input.time),input.time)) return nullptr;
+        if (!input.event) return nullptr;
+        fallback = engine.native_buttons();
+        const unsigned physical = input.number - 3;
+        if (!((before ^ (native | fallback)) & (1u << physical))) return nullptr;
+        CGEventSetIntegerValueField(input.event,kCGMouseEventButtonNumber,physical);
+        CGEventSetType(input.event,input.down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp);
+        return input.event;
+    }
+    bool queue_system(SystemInput input) {
+        if (system_inputs.size() == 64) return fail("System pointer report delivery stalled; restart enhancements");
+        if (input.event) {
+            input.event = CGEventCreateCopy(input.event);
+            if (!input.event) return fail("Cannot retain target marker event");
+        }
+        try { system_inputs.push_back(input); }
+        catch (const std::exception &) {
+            if (input.event) CFRelease(input.event);
+            return fail("Cannot retain ordered pointer input");
+        }
+        return true;
+    }
+    void flush_system() {
+        while (!failed && !system_inputs.empty()) {
+            const auto input = system_inputs.front();
+            if (input.event && input.number >= 5) {
+                const auto credit = marker_credit(input.number);
+                if (credit == decisions.end() || credit->down != input.down) return;
+                decisions.erase(credit);
+            }
+            system_inputs.pop_front();
+            // Release the retained marker even if recognition/effect delivery throws.
+            try {
+                if (const auto event = process_system(input)) CGEventPost(kCGSessionEventTap,event);
+            } catch (...) { if (input.event) CFRelease(input.event); throw; }
+            if (input.event) CFRelease(input.event);
+        }
+    }
     void target_report(std::string_view payload) {
         auto &s = *this;
         if (s.failed || !s.configured) return;
@@ -184,11 +262,25 @@ struct PointerInput::Impl {
             s.diagnostic = "Invalid report from authenticated receiver";
             s.fail("Target report stream failed; restart enhancements"); return;
         }
+        s.report_native = value.native;
         try {
+            if (s.system_pointer()) {
+                const uint8_t markers = value.markers & remap_sources(s.config);
+                for (unsigned physical = 2; physical < 5; ++physical) {
+                    const uint8_t bit = uint8_t(1u << physical);
+                    if (!((s.report_markers ^ markers) & bit)) continue;
+                    if (s.decisions.size() == 64) {
+                        s.fail("Target marker delivery stalled; restart enhancements"); return;
+                    }
+                    s.decisions.push_back({physical + 3,(markers & bit) != 0,false});
+                }
+                s.report_markers = markers;
+                s.flush_system();
+                return;
+            }
             const double time = s.clock();
             const uint8_t before = s.held, before_native = s.engine.native_buttons();
             s.held = value.markers & remap_sources(s.config);
-            s.report_native = value.native;
             const auto result = s.engine.process({s.held,value.x,value.y},s.flags,time);
             const uint8_t after_native = s.engine.native_buttons();
             for (unsigned physical = 2; physical < 5; ++physical) {
@@ -395,21 +487,23 @@ bool PointerInput::tick(double time) {
     auto &s = *impl_;
     if (s.failed) return false;
     if (!s.validate_sender(time)) return false;
+    if (s.system_pointer() && !s.system_inputs.empty()) return true;
     return s.deliver(s.engine.tick(time),time);
 }
 void PointerInput::stop() {
     auto &s = *impl_;
+    s.drain_native_inputs();
     s.release_fallback();
     s.close_tap();
     const double time = s.clock();
     (void)s.deliver(s.engine.cancel(time),time);
     (void)s.engine.process({}, 0, s.clock());
-    s.held = s.report_native = s.native = s.fallback = 0; s.flags = 0;
+    s.held = s.cg_held = s.report_markers = s.report_native = s.native = s.fallback = 0; s.flags = 0;
     s.failed = false; s.configured = false;
 }
 bool PointerInput::idle() const {
-    return !impl_->held && !impl_->report_native && !impl_->native && !impl_->fallback &&
-        impl_->decisions.empty() && impl_->marker_events.empty() && impl_->engine.idle();
+    return !impl_->held && !impl_->cg_held && !impl_->report_markers && !impl_->report_native && !impl_->native && !impl_->fallback &&
+        impl_->decisions.empty() && impl_->marker_events.empty() && impl_->system_inputs.empty() && impl_->engine.idle();
 }
 const std::string &PointerInput::error() const { return impl_->error; }
 const std::string &PointerInput::diagnostic() const { return impl_->diagnostic; }
@@ -424,9 +518,31 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
     if (type == kCGEventFlagsChanged) {
         if (s.failed) return event;
         s.flags = modifiers(CGEventGetFlags(event));
-        if (!s.changed(s.flags) || !s.deliver(s.engine.process({s.held}, s.flags, time),time))
+        if (!s.changed(s.flags)) { s.fail("Cannot update pointer modifiers"); return event; }
+        if (s.system_pointer() && !s.system_inputs.empty())
+            (void)s.queue_system({{s.cg_held},s.flags,time});
+        else if (!s.deliver(s.engine.process({s.held}, s.flags, time),time))
             s.fail("Cannot update pointer modifiers");
         return event;
+    }
+    if (s.system_pointer() && movement(type)) {
+        // Explicit global-motion mode: movement from any mouse may contribute
+        // only while a source-verified TAIDU remap marker is held. This does not
+        // attribute the movement to TAIDU or authorize rewriting another mouse.
+        if (!s.failed && s.cg_held) {
+            const auto x = CGEventGetIntegerValueField(event,kCGMouseEventDeltaX);
+            const auto y = CGEventGetIntegerValueField(event,kCGMouseEventDeltaY);
+            if (x < std::numeric_limits<int>::min() || x > std::numeric_limits<int>::max() ||
+                y < std::numeric_limits<int>::min() || y > std::numeric_limits<int>::max()) {
+                s.fail("System pointer movement exceeds supported range");
+            } else {
+                s.observation(event,Observation::observed);
+                const SystemInput input{{s.cg_held,int(x),int(y)},s.flags,time};
+                if (s.system_inputs.empty()) (void)s.process_system(input);
+                else (void)s.queue_system(input);
+            }
+        }
+        if (attribution.origin != Origin::target) return event;
     }
     if (attribution.origin == Origin::unknown && attribution.match.target_seen &&
         attribution.match.state == PointerSource::State::ambiguous &&
@@ -436,7 +552,8 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
         // An ambiguous release cannot be rewritten or left as a live owned
         // hold. Session failure closes the tap and balances only our fallback
         // output; the unknown event itself remains untouched.
-        if ((down(type) || up(type)) && (s.native || s.fallback || !s.marker_events.empty()))
+        if ((down(type) || up(type)) && (s.native || s.fallback || !s.marker_events.empty() ||
+            (s.system_pointer() && (s.cg_held || !s.decisions.empty() || !s.system_inputs.empty() || !s.engine.idle()))))
             s.fail("Target button identity conflict; restart enhancements");
     }
     if (attribution.origin != Origin::target) return event;
@@ -448,11 +565,13 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
     if (down(type) || up(type)) {
         const auto number = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
         if (number >= 0 && number < 5) {
-            const uint8_t bit = uint8_t(1u << number);
-            const uint8_t before = s.native | s.fallback;
-            if (down(type)) s.native |= bit; else s.native &= uint8_t(~bit);
-            if (!((before ^ (s.native | s.fallback)) & bit)) return nullptr;
-            return event;
+            if (s.system_pointer() && number >= 2 && !s.system_inputs.empty()) {
+                if (!s.failed && s.queue_system({{},s.flags,time,event,unsigned(number),down(type)})) return nullptr;
+                // A failed enqueue must not let this newest native up overtake
+                // an older retained down. Drain output before handling it live.
+                s.drain_native_inputs();
+            }
+            return s.process_native(event,unsigned(number),down(type));
         }
         if (number < 5 || number > 7) return event;
         const auto physical = unsigned(number - 3);
@@ -460,6 +579,19 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
         if (!(remap_sources(s.config) & bit)) return event;
         if (s.failed) return nullptr; // Keep already-owned marker transitions private.
         if (attribution.match.state == PointerSource::State::consumed) return nullptr;
+        if (s.system_pointer()) {
+            if (bool(s.cg_held & bit) == down(type)) return nullptr;
+            if (down(type)) s.cg_held |= bit; else s.cg_held &= uint8_t(~bit);
+            const SystemInput input{{s.cg_held},s.flags,time,event,unsigned(number),down(type)};
+            const auto credit = s.marker_credit(unsigned(number));
+            if (s.system_inputs.empty() && credit != s.decisions.end() && credit->down == down(type)) {
+                s.decisions.erase(credit);
+                return s.process_system(input);
+            }
+            (void)s.queue_system(input);
+            s.flush_system();
+            return nullptr;
+        }
         if (s.marker_events.size() == 64) {
             s.fail("Target marker report delivery stalled; restart enhancements"); return nullptr;
         }
@@ -472,8 +604,8 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
         return nullptr;
     }
     if (movement(type)) {
-        // Recognition is driven only by complete target reports. In particular,
-        // a coalesced/anonymous global delta cannot add distance to a gesture.
+        // Receiver mode recognizes only complete target reports; system mode
+        // has already consumed its selected global delta above.
         // The HID state contains private markers but not rewritten fallback
         // holds. Preserve existing native drags (including another device's
         // hold); repair marker drags and movement while a fallback is held.

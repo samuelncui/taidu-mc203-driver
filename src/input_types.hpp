@@ -56,10 +56,15 @@ struct ScrollConfig {
     bool horizontal_modifier = true;
     bool zoom_modifier = true;
 };
+enum class GestureMotion { receiver, system_pointer };
 struct GestureConfig {
+    GestureMotion motion_source = GestureMotion::receiver;
     // Receiver raw X/Y counts, before macOS pointer processing.
     unsigned activation_counts = 50;
     unsigned full_swipe_counts = 1200;
+    // Opt-in system pointer pixels; global motion while a TAIDU modifier is held.
+    unsigned activation_pixels = 7;
+    double pointer_scale = .95;
 };
 struct AppOverride {
     std::string bundle_id;

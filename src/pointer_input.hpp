@@ -8,9 +8,11 @@
 #include <string_view>
 
 namespace mc203se::input {
-// Complete receiver frames own button/gesture recognition. The CG tap only
-// routes source-verified private markers, fallback holds and wheel events.
-// The receiver carries consuming physical sources 3..5 as HID buttons 6..8.
+// Receiver mode recognizes complete frames; system-pointer mode recognizes
+// raw-authorized CG markers plus ordered global movement during a verified
+// TAIDU marker hold. Pending marker edges prevent configuration changes.
+// Buttons/wheel retain source isolation in both modes. Physical sources 3..5
+// travel as private HID buttons 6..8.
 class PointerInput {
 public:
     enum class Family { buttons, movement, dragged, vertical_wheel, horizontal_wheel, count };

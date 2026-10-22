@@ -201,6 +201,30 @@ void target_reports_use_mapped_buttons_and_marker_motion() {
     h.telemetry_only(false);
 }
 
+void system_pointer_reports_only_baseline_and_button_edges() {
+    Harness h; h.connect();
+    h.activate(std::string(drag_config) + "gestures: {motion_source: system_pointer}\n");
+    const auto before = h.packets.size();
+    h.report(0); assert(h.target() == h.packets.back()); // Baseline is required even at idle.
+    h.report(4); assert(h.target() == h.packets.back()); h.buttons(32);
+    for (unsigned i = 0; i < 1000; ++i) {
+        const int x = int(i) - 500, y = 500 - int(i);
+        const int wheel = i % 2 ? 127 : -128, pan = i % 2 ? -128 : 127;
+        h.report(4, x, y, wheel, pan);
+        const TargetReportWire native = {32, 0, uint8_t(x), uint8_t(x >> 8),
+            uint8_t(y), uint8_t(y >> 8), uint8_t(wheel), uint8_t(pan)};
+        assert(h.packets.back() == native);
+        assert(h.packets.size() == before + 3 + i); // Every complete HID frame is forwarded.
+        assert(!h.has(MessageType::target_report));
+    }
+    h.report(5, 10, -20); assert(h.target() == h.packets.back()); h.buttons(33);
+    h.report(5, 20, -30); assert(!h.has(MessageType::target_report));
+    h.report(4, 30, -40); assert(h.target() == h.packets.back()); h.buttons(32);
+    h.report(0); assert(h.target() == h.packets.back()); h.buttons(0);
+    assert(h.packets.size() == before + 1006);
+    h.telemetry_only(false);
+}
+
 void target_reports_share_configuration_ordering() {
     Harness h; h.connect(); h.context();
     const auto first = h.propose(click_config);
@@ -580,6 +604,7 @@ int main() {
         native_without_helper(); configuration_waits_for_physical_release();
         target_reports_preserve_bytes_and_skip_ordinary_motion();
         target_reports_use_mapped_buttons_and_marker_motion();
+        system_pointer_reports_only_baseline_and_button_edges();
         target_reports_share_configuration_ordering();
         target_send_failure_recomputes_before_native_output();
         target_queue_exhaustion_preserves_native_holds();

@@ -62,7 +62,7 @@ Horizontal input, source isolation and checked overflow failure are project
 integration choices. Arithmetic alignment does not claim identical physical
 trajectories or application interpretation.
 
-## Raw device drag and event boundary
+## Gesture sources and event boundary
 
 MMF 2.2.5's active `ModifiedDrag.m` path reads CG pointer deltas with a strict
 `>7` threshold. Its inactive raw-input branch sets 50 but asserts on setup;
@@ -98,7 +98,30 @@ horizontal pointer tracking, which uses accelerated pointer deltas divided by
 the main screen width plus 63. Neither a speed adjustment nor matching event
 fields by itself establishes physical parity.
 
-The receiver sends its fixed remap markers 6/7/8 with signed 16-bit X/Y over the
+The optional `system_pointer` mode uses that upstream CG delta path, strict
+pixel activation (default >7), and main-screen width + 63 normalization on both
+axes. `pointer_scale` multiplies this normalization once; default 0.95 reduces
+MMF's continuous-gesture input by 5%. Screen width and Spaces are sampled at
+activation, not on every update. Dock's vertical animation is not a linear
+pixel-for-pixel guarantee.
+
+The system-mode recognizer receives only source-verified TAIDU marker button
+transitions, then accepts global CG movement while those buttons are held. That
+deliberately permits another mouse/trackpad to contribute to an eligible gesture.
+It does not claim that global motion came from TAIDU. Foreign/unknown motion
+events themselves stay unchanged; button and wheel transformation retain their
+source gates. Press, motion and release share CG ordering. Raw reports authorize
+physical marker transitions and track native idle state; raw X/Y never enters
+this recognizer. If a CG marker arrives first, bounded CG input snapshots wait
+for its physical edge while retaining callback order/time. Tick cannot advance
+past blocked input. Outstanding edges prevent configuration switching. A forced
+release without a physical edge stays pending and shutdown cancels recognition.
+Target native buttons 2–4 also wait behind blocked input so fallback holds
+cannot reorder their transitions. Cleanup drains native output before releasing
+fallback holds, without completing pending remap actions. Left/right and foreign
+buttons remain immediate.
+
+In receiver mode, the receiver sends fixed remap markers 6/7/8 with signed 16-bit X/Y over the
 existing UID-authenticated connection, before virtual-HID motion splitting.
 That stream alone drives recognition. The CG tap only
 handles source-verified marker delivery/fallback and wheel replacement. It never
@@ -129,8 +152,9 @@ acceptance for each action family. Compilation and pure tests never post events,
 change hotkeys, request permissions, install software or alter the receiver.
 
 Application overrides use Accessibility hit-testing at the pointer; failure
-returns unknown and falls back to global defaults. The tap inspects pointer
-events but transforms only its exact virtual sender; modifier changes update
-session context. Other utilities sharing that same virtual service cannot be
+returns unknown and falls back to global defaults. Button/wheel rewriting is
+limited to the selected virtual sender; global gesture motion is the explicit
+system-mode exception described above. Modifier changes update session context.
+Other utilities sharing that same virtual service cannot be
 distinguished as separate physical sources. The unreleased current source still
 requires physical gesture/scroll acceptance; see [validation](../../docs/validation.md).

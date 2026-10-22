@@ -15,6 +15,9 @@ bindings:
 # Smaller values are more sensitive; these settings do not change cursor or scroll speed.
 # 手势距离单位是接收器原始计数；数值越小越灵敏，不改变普通光标或滚动速度。
 gestures:
+  # receiver keeps source-specific raw motion; system_pointer is an opt-in global path.
+  # receiver 保留设备专属原始位移；system_pointer 为可选的全局系统位移路径。
+  motion_source: receiver
   # Project activation threshold. MMF 2.2.5's inactive raw branch also used 50;
   # this does not make these counts equivalent to MMF's processed pointer units.
   # 本项目激活阈值；MMF 未启用的 raw 分支也使用 50，但两者不代表相同的指针距离。
@@ -22,6 +25,10 @@ gestures:
   # Starting raw distance for a full horizontal swipe; tune for the mouse's DPI.
   # 完整横向滑动的初始计数距离，需按鼠标 DPI 调整。
   full_swipe_counts: 1200
+  # Only system_pointer: >7 pixels activates; scale 1 is MMF gain, 0.95 reduces input 5% (0 < scale <= 10).
+  # 仅 system_pointer：超过 7 像素激活；1 为 MMF 增益，0.95 将输入降低 5%（范围大于 0 且不超过 10）。
+  activation_pixels: 7
+  pointer_scale: 0.95
 # Base pixels per detent; 40 is the MMF default. Only used with smooth: true.
 # 每格基础像素；40 为 MMF 默认值，仅在 smooth: true 时生效。
 # Smaller values scroll slower. Consecutive acceleration and inertia add travel.

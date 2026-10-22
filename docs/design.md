@@ -82,7 +82,8 @@ middle/rear/front sources on fixed HID buttons 6/7/8, preserving them with motio
 and wheel in the virtual-HID stream. Ordinary pointer input requires no helper
 round trip. The existing authenticated socket also carries selected complete
 receiver frames to the session: the first active baseline, button changes, and
-X/Y while a remap marker is held. Unchanged ordinary movement, wheel and native
+X/Y while a remap marker is held in receiver mode. System-pointer mode sends
+only baseline/button changes. Unchanged ordinary movement, wheel and native
 button dragging add no messages. Sends are one-way and nonblocking; native
 output never waits for a helper acknowledgement.
 
@@ -97,7 +98,8 @@ activation and outside a prepare barrier. Its user-facing CLI socket cannot
 inject input. The decoder requires eight bytes and a zero reserved second byte;
 HID markers 6/7/8 become physical middle/rear/front in the recognizer.
 
-**Receiver frames are the only button/gesture recognition stream.**
+**Each motion mode has one recognition ordering owner.**
+In the default receiver mode, receiver frames own button/gesture recognition.
 Each report supplies marker state and X/Y together. Report order determines
 press, motion and release; CG movement cannot add distance, release a button or
 turn missing movement into a click. No one-to-one HID/CG motion relation is
@@ -110,7 +112,25 @@ suppressed until release, and existing native holds retain their release path.
 Gesture distance uses raw counts, with `gestures.activation_counts` and
 `gestures.full_swipe_counts`. It depends on DPI and is independent of macOS
 pointer acceleration; this is an explicitly accepted departure from MMF 2.2.5's
-active pointer-unit path. Native pointer motion and the existing wheel path are
+active pointer-unit path.
+
+The optional `system_pointer` mode instead recognizes source-verified CG marker
+press/releases and global CG deltas in that same event stream. Movement is
+accepted only while a TAIDU remapped marker is held, allowing another mouse or
+trackpad to contribute to an eligible gesture. Foreign button/wheel events keep
+their source gates; foreign/unknown movement events themselves remain unchanged.
+Raw receiver frames authorize physical marker edges and track native idle state;
+raw X/Y never enters this recognizer. A CG marker arriving first blocks later
+CG recognition snapshots until its physical edge arrives. Snapshots retain
+callback time/order, and tick cannot advance past blocked input. Pending raw/CG
+edges prevent configuration switching. Forced marker releases have no physical
+edge and cannot complete actions before shutdown cancels recognition. Session
+cancels input before sending Context0; disconnect also stops input. Pixel
+activation defaults to strict >7; continuous output uses
+MMF's Spaces factor / (main-screen width +63), multiplied once by configurable
+`pointer_scale` (default0.95). Display dimensions are sampled at activation.
+
+Native pointer motion and the existing wheel path are
 unchanged. Keyboard modifiers bootstrap from current flags when the tap opens;
 subsequent changes use delivered `flagsChanged` events on the same session loop.
 Report and display callbacks never resample global keyboard state. This does
@@ -128,7 +148,7 @@ consume a pending target button record. Other, ambiguous and unmatched CG
 input passes unchanged. Wheel transformation requires its own direct sender;
 X/Y evidence never authorizes a wheel.
 
-A report decides whether each private button transition represents an unclaimed
+In receiver mode, a report decides whether each private button transition represents an unclaimed
 native fallback. Up to 64 such decisions and 64 positively attributed CG marker
 copies can wait for their counterpart in either callback order. The bridge pairs
 transitions by physical button and direction, preserving each button's sequence;
@@ -139,8 +159,14 @@ Consumed transitions stay private. Overflow fails explicitly; pending releases
 are never evicted silently. Shutdown releases only delivered fallback holds not
 also held by this virtual device's native input, then drops queued copies.
 This small bridge concerns button transitions, not gesture distance or motion.
+System mode decides fallback from the raw-authorized CG transition, without a
+second recognition edge. If recognition is blocked, target native buttons 2–4
+queue in that same CG order to preserve the native/fallback union. Left/right
+and foreign buttons stay immediate. Stop/error drains queued native output
+before balancing fallback holds; pending remap actions are cancelled.
 
-CG motion is used only for fallback drag-type repair. Anonymous motion must have
+Outside the explicit system-mode held interval, CG motion is used only for
+fallback drag-type repair. Anonymous motion must have
 both exact target evidence and the noncoalesced flag; a matching timestamp alone
 cannot establish the source of every contribution to a coalesced delta.
 Unattributed motion is left untouched. Native passthrough/button modes retain
@@ -148,8 +174,9 @@ real HID holds; fallback drags through an unattributed system event are not a
 substitute for those native modes.
 
 Status separates configuration activation from buttons, movement, dragged input
-and both wheel axes. Button/motion observations come from the target report
-stream; wheel observations come from attributed CG input. Observed input is not
+and both wheel axes. Button/motion observations come from the selected recognition
+stream; system-mode motion observations include the accepted global input.
+Wheel observations come from attributed CG input. Observed input is not
 a guarantee of future complete delivery. Diagnostics report actual stream or
 routing faults. Readiness needs permission, live observers/tap and a unique target,
 not manual movement. Service identity is rechecked every 0.5 seconds. CG routing

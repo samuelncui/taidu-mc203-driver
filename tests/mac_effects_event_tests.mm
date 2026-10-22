@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreVideo/CoreVideo.h>
+#import <objc/runtime.h>
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include "../src/mac_effects.hpp"
 #include <cassert>
@@ -24,6 +25,13 @@
 #include <unistd.h>
 
 using namespace mc203se::input;
+static double test_screen_width = 2000;
+@interface TestMainScreen : NSObject
+@end
+@implementation TestMainScreen
+- (NSRect)frame { return NSMakeRect(0,0,test_screen_width,1000); }
+@end
+static NSScreen *test_main_screen(id, SEL) { return (NSScreen *)[TestMainScreen new]; }
 namespace {
 struct FakeDisplay {
     CVDisplayLinkOutputCallback callback = nullptr;
@@ -545,6 +553,49 @@ void dock_axis_and_completion_edges() {
     clear_events();
 }
 
+void system_pointer_scale() {
+    // Replace only this process's read-only main-screen query. No real display,
+    // pointer movement or event posting participates in these numeric checks.
+    Method method=class_getClassMethod(NSScreen.class,@selector(mainScreen));
+    assert(method);
+    const IMP original=method_setImplementation(method,reinterpret_cast<IMP>(test_main_screen));
+    for (double scale : {.5,.95,1.0}) for (bool horizontal : {false,true}) {
+        Config config;
+        config.gestures.motion_source=GestureMotion::system_pointer;
+        config.gestures.pointer_scale=scale;
+        config.gestures.full_swipe_counts=300; // Raw distance must have no effect here.
+        MacEffects effects(config);
+        clear_events();
+        assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,
+                                      horizontal ? 8 : 0,horizontal ? 0 : 8)));
+        for (unsigned i=0;i<100;++i)
+            assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,
+                                          horizontal ? 1 : 0,horizontal ? 0 : 1)));
+        assert(posted.empty() && effects.tick(NSProcessInfo.processInfo.systemUptime));
+        assert(posted.size()==2 && integer(posted[0].event,132)==1);
+        // Three unique Spaces => factor1.5; both axes use width2000+63,
+        // as in pinned MMF. The gain is applied once, after activation.
+        const double expected=(horizontal ? -1 : 1)*100*1.5*scale/2063;
+        assert(std::abs(number(posted[0].event,124)-expected)<1e-7);
+        assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
+        assert(posted.size()==4 && integer(posted[2].event,132)==4);
+        assert(std::abs(number(posted[2].event,129)-expected)<1e-7);
+        effects.cancel();
+    }
+    clear_events();
+    test_screen_width=0;
+    {
+        Config config;
+        config.gestures.motion_source=GestureMotion::system_pointer;
+        MacEffects effects(config);
+        assert(!effects.execute(action(ActionType::mission_control_spaces,Phase::begin,8,0)));
+        assert(!effects.error().empty() && effects.idle() && posted.empty());
+    }
+    test_screen_width=2000;
+    method_setImplementation(method,original);
+    clear_events();
+}
+
 void high_rate_output_does_not_query_permissions() {
     Config config; config.scroll.smooth = true; config.scroll.reverse = false;
     MacEffects effects(config);
@@ -872,6 +923,7 @@ int main() { @autoreleasepool {
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRemoveReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRemoveReconfigurationCallback));
     symbolic_hotkeys(); navigation_and_zoom(); raw_dock_updates_are_coalesced();
     continuous_dock(); dock_axis_and_completion_edges();
+    system_pointer_scale();
     high_rate_output_does_not_query_permissions();
     mouse_keyboard_consumer(); wheel(); display_cadence_and_failure();
     ordered_scroll_modifiers(); display_topology_and_callback_shutdown();
