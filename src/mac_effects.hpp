@@ -2,7 +2,6 @@
 #pragma once
 #include "input_types.hpp"
 #include <ApplicationServices/ApplicationServices.h>
-#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -21,13 +20,10 @@ std::string application_under_pointer();
 // link shutdown and delayed restoration. Modifier changes follow delivered
 // wheel/flagsChanged events; display callbacks do not sample global key state.
 // Construction/capability queries do not post events or request TCC.
+// macOS enforces event-posting permission; only capabilities() queries access.
 class MacEffects {
 public:
-    // The session supplies its periodically refreshed atomic permission state;
-    // input/display callbacks must not query TCC for every update. Standalone
-    // callers may use the direct check, or provide their own thread-safe state.
-    using PermissionSource = std::function<bool()>;
-    explicit MacEffects(const Config &config, PermissionSource permissions = accessibility_allowed);
+    explicit MacEffects(const Config &config);
     ~MacEffects();
     MacEffects(const MacEffects &) = delete;
     MacEffects &operator=(const MacEffects &) = delete;

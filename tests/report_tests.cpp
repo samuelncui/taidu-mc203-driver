@@ -41,11 +41,11 @@ int main() {
   mc203se::InputGate gate;
   mc203se::SplitReport split;
   auto input = frame(31, -32768, 32767, -128, 127);
-  check(gate.convert(input.data(), input.size(), split) == mc203se::FrameResult::waiting_for_release,
-        "initial held input discarded even at full motion range");
-  check(!gate.armed && !gate.failed, "held input waits without failing");
+  check(gate.convert(input.data(), input.size(), split) == mc203se::FrameResult::send,
+        "conversion accepts held input without a second startup release gate");
+  verify(split, 31, -32768, 32767, -128, 127, 259);
   input = frame(0, 0, 0);
-  check(gate.convert(input.data(), input.size(), split) == mc203se::FrameResult::send, "zero arms gate");
+  check(gate.convert(input.data(), input.size(), split) == mc203se::FrameResult::send, "zero input accepted");
   for (unsigned buttons = 0; buttons < 32; ++buttons) {
     input = frame(buttons, -32768, 32767, -128, -128);
     check(gate.convert(input.data(), input.size(), split) == mc203se::FrameResult::send, "all five buttons valid");
@@ -78,10 +78,9 @@ int main() {
         "balanced 128 motion regression");
   mc203se::InputGate output_gate{255};
   input = frame(224, 0, 0);
-  check(output_gate.convert(input.data(), 8, split) == mc203se::FrameResult::waiting_for_release,
-        "marker holds also wait for initial release");
-  input = frame(0, 0, 0);
-  check(output_gate.convert(input.data(), 8, split) == mc203se::FrameResult::send, "internal output gate arms");
+  check(output_gate.convert(input.data(), 8, split) == mc203se::FrameResult::send,
+        "conversion accepts initial marker holds");
+  verify(split, 224, 0, 0, 0, 0, 1);
   for (unsigned buttons = 32; buttons <= 255; ++buttons) {
     input = frame(buttons, 128, -128, 1, -1);
     check(output_gate.convert(input.data(), 8, split) == mc203se::FrameResult::send, "internal marker masks accepted");

@@ -30,14 +30,13 @@ struct SplitReport {
   }
 };
 
-enum class FrameResult { invalid, waiting_for_release, send };
+enum class FrameResult { invalid, send };
 
 struct InputGate {
   // Physical reports default to five buttons. The internal virtual output
   // additionally carries ordered helper markers in buttons 6..8.
   explicit InputGate(unsigned allowed_buttons = 31) : allowed_buttons(allowed_buttons) {}
   unsigned allowed_buttons;
-  bool armed = false;
   bool failed = false;
   const char *error = nullptr;
 
@@ -46,8 +45,6 @@ struct InputGate {
     if (!bytes || length != 8) return reject("input-must-be-eight-bytes");
     const unsigned buttons = bytes[0] | (unsigned(bytes[1]) << 8);
     if (buttons & ~allowed_buttons) return reject("reserved-button-bits");
-    if (!armed && buttons) return FrameResult::waiting_for_release;
-
     const auto signed16 = [](const uint8_t *p) {
       const int value = p[0] | (int(p[1]) << 8);
       return value >= 32768 ? value - 65536 : value;
@@ -59,7 +56,6 @@ struct InputGate {
     const int largest = std::max({magnitude(output.x), magnitude(output.y),
                                   magnitude(output.wheel), magnitude(output.pan)});
     output.count = unsigned(std::max(1, (largest + 126) / 127));
-    armed = true;
     return FrameResult::send;
   }
 

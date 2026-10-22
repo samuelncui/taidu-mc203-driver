@@ -31,26 +31,24 @@ static void native_paths() {
     ButtonEngine e(Config{});
     for (unsigned mask = 0; mask < 32; ++mask) {
         auto r = e.process({uint8_t(mask), 30000, -32000, -2, 3}, 0, mask * 1.0);
-        assert(r.emit_pointer && r.pointer.buttons == mask);
-        assert(r.pointer.x == 30000 && r.pointer.y == -32000);
-        assert(r.pointer.wheel == -2 && r.pointer.pan == 3 && r.effects.empty());
+        assert(e.native_buttons() == mask && r.effects.empty());
     }
     auto held = e.process({31, 1, 2}, 0, 35);
-    assert(held.pointer.buttons == 31 && held.effects.empty());
+    assert(e.native_buttons() == 31 && held.effects.empty());
     auto cancelled = e.cancel(36);
-    assert(cancelled.emit_pointer && cancelled.pointer.buttons == 0 && e.idle());
-    assert(e.process({31}, 0, 37).pointer.buttons == 0); // Do not re-press cancelled holds.
+    assert(cancelled.effects.empty() && e.native_buttons() == 0 && e.idle());
+    assert(e.process({31}, 0, 37).effects.empty() && e.native_buttons() == 0); // Do not re-press cancelled holds.
     e.process({0}, 0, 38);
-    assert(e.process({31}, 0, 39).pointer.buttons == 31);
-    assert(e.process({0}, 0, 40).pointer.buttons == 0 && e.idle());
+    assert(e.process({31}, 0, 39).effects.empty() && e.native_buttons() == 31);
+    assert(e.process({0}, 0, 40).effects.empty() && e.native_buttons() == 0 && e.idle());
 
     auto c = mapped({rule(Button::middle, Trigger::click, 1, ActionType::back)});
     c.buttons[2] = ButtonMode::passthrough;
     e.configure(c);
-    assert(e.process({4, 42, -31}, 0, 41).pointer.buttons == 4);
+    assert(e.process({4, 42, -31}, 0, 41).effects.empty() && e.native_buttons() == 4);
     assert(e.tick(44).effects.empty());
     auto r = e.process({0, 5, 6}, 0, 45);
-    assert(r.pointer.buttons == 0 && r.effects.empty() && e.idle());
+    assert(e.native_buttons() == 0 && r.effects.empty() && e.idle());
 }
 static void immediate_and_fallback() {
     auto c = mapped({rule(Button::middle, Trigger::click, 1, ActionType::back),
@@ -66,9 +64,9 @@ static void immediate_and_fallback() {
     c.bindings.erase(c.bindings.begin());
     e.configure(c);
     auto r = e.process({4}, shift, 0.7);
-    assert(r.pointer.buttons == 4 && r.effects.empty());
+    assert(e.native_buttons() == 4 && r.effects.empty());
     r = e.process({4, 400, -500}, command, 1.0);
-    assert(r.pointer.buttons == 4 && r.effects.empty()); // Never steal an already native hold.
+    assert(e.native_buttons() == 4 && r.effects.empty()); // Never steal an already native hold.
     assert(e.process({0}, command, 1.1).effects.empty());
 }
 static void click_sequences() {
@@ -146,8 +144,7 @@ static void drags() {
     r = e.process({4, 30000, -32000, 1, 2}, 0, .05);
     effect(r, ActionType::mission_control_spaces, Phase::change);
     assert(r.effects[0].x == 30000 && r.effects[0].y == -32000);
-    assert(r.pointer.buttons == 0 && r.pointer.wheel == 1 && r.pointer.pan == 2);
-    assert(r.pointer.x == 30000 && r.pointer.y == -32000); // 2.2.5 drag keeps pointer unlocked.
+    assert(e.native_buttons() == 0);
     effect(e.process({0}, 0, .06), ActionType::mission_control_spaces, Phase::end);
     assert(e.tick(.5).effects.empty() && e.idle());
     e.process({4}, 0, 1);
@@ -179,7 +176,7 @@ static void ordered_modifiers() {
     effect(e.process({8}, 0, 1), ActionType::forward);
     assert(e.process({12}, 0, 1.01).effects.empty());
     auto unmatched = e.process({28}, 0, 1.02);
-    assert(unmatched.effects.empty() && (unmatched.pointer.buttons & 16));
+    assert(unmatched.effects.empty() && (e.native_buttons() & 16));
     e.cancel(1.1);
     e.process({0}, 0, 1.2);
     // Two clicks on a held modifier remain distinguishable.
@@ -199,8 +196,7 @@ static void simultaneous_and_context_transitions() {
                      rule(Button::front_side, Trigger::click, 1, ActionType::look_up)});
     ButtonEngine e(c);
     auto r = e.process({31, 12000, -13000}, 0, 0);
-    assert(r.effects.size() == 3 && r.pointer.buttons == 3);
-    assert(r.pointer.x == 12000 && r.pointer.y == -13000);
+    assert(r.effects.size() == 3 && e.native_buttons() == 3);
     assert(e.process({0}, 0, .1).effects.empty() && e.idle());
     c.bindings.push_back(rule(Button::rear_side, Trigger::click, 1, ActionType::launchpad,
                               command, {{Button::middle, 1}}));
@@ -248,8 +244,7 @@ static void directional_drags() {
         ButtonEngine e(c);
         assert(e.process({4}, 0, 0).effects.empty());
         auto r = e.process({4, sample.x, sample.y, 1, -2}, 0, .01);
-        assert(r.effects.empty() && r.pointer.x == sample.x && r.pointer.y == sample.y);
-        assert(r.pointer.buttons == 0 && r.pointer.wheel == 1 && r.pointer.pan == -2);
+        assert(r.effects.empty() && e.native_buttons() == 0);
         assert(e.tick(10).effects.empty());
         // Once selected, a larger movement in another direction never retargets.
         assert(e.process({4, -1000, 2000}, 0, 11).effects.empty());
@@ -458,66 +453,11 @@ static void directional_drag_cancellation() {
         assert(e.process({0}, 0, time + .29).effects.empty() && e.idle());
     }
 }
-static void native_button_targets() {
-    for (unsigned source = 0; source < 5; ++source) {
-        for (unsigned target = 0; target < 5; ++target) {
-            Config c;
-            c.buttons[source] = ButtonMode::button;
-            c.targets[source] = static_cast<Button>(target + 1);
-            // Native mode wins even if a caller supplies an invalid conflicting
-            // binding. Configuration validation rejects that combination.
-            c.bindings.push_back(rule(static_cast<Button>(source + 1), Trigger::click,
-                                      1, ActionType::back));
-            ButtonEngine e(c);
-            auto r = e.process({uint8_t(1u << source), 10, -20, 1, -2}, 0, 0);
-            assert(r.emit_pointer && r.pointer.buttons == (1u << target) && r.effects.empty());
-            assert(e.native_buttons() == (1u << source));
-            assert(r.pointer.x == 10 && r.pointer.y == -20 && r.pointer.wheel == 1 && r.pointer.pan == -2);
-            assert(e.tick(10).effects.empty());
-            r = e.process({uint8_t(1u << source), 30000, -32000}, command | shift, 11);
-            assert(r.pointer.buttons == (1u << target) && r.effects.empty());
-            assert(r.pointer.x == 30000 && r.pointer.y == -32000);
-            assert(e.process({0}, 0, 12).pointer.buttons == 0 && e.idle());
-        }
-    }
-    Config c;
-    c.buttons[2] = c.buttons[4] = ButtonMode::button;
-    c.targets[2] = Button::front_side;
-    c.targets[4] = Button::middle;
-    ButtonEngine swap(c);
-    for (unsigned mask = 0; mask < 32; ++mask) {
-        uint8_t expected = uint8_t((mask & ~(4u | 16u)) | ((mask & 4u) << 2) | ((mask & 16u) >> 2));
-        auto r = swap.process({uint8_t(mask), 100, -100}, option, mask);
-        assert(r.pointer.buttons == expected && r.effects.empty());
-        assert(swap.native_buttons() == mask);
-    }
-    auto cancelled = swap.cancel(32);
-    assert(cancelled.emit_pointer && cancelled.pointer.buttons == 0 && swap.idle());
-    assert(swap.native_buttons() == 0);
-    assert(swap.process({31}, 0, 33).pointer.buttons == 0);
-    swap.process({0}, 0, 34);
-    assert(swap.process({4}, 0, 35).pointer.buttons == 16);
-    assert(swap.process({0}, 0, 36).pointer.buttons == 0);
-
-    c = Config{};
-    c.buttons[3] = c.buttons[4] = ButtonMode::button;
-    c.targets[3] = c.targets[4] = Button::middle;
-    ButtonEngine collision(c);
-    assert(collision.process({8}, 0, 0).pointer.buttons == 4);
-    assert(collision.process({24}, 0, .01).pointer.buttons == 4);
-    assert(collision.native_buttons() == 24);
-    assert(collision.process({16}, 0, .02).pointer.buttons == 4);
-    assert(collision.native_buttons() == 16);
-    assert(collision.process({20}, command, .03).pointer.buttons == 4);
-    assert(collision.process({4}, 0, .04).pointer.buttons == 4);
-    assert(collision.process({0}, 0, .05).pointer.buttons == 0);
-    assert(collision.idle() && collision.native_buttons() == 0);
-}
 static void mmf_unbound_modifier_semantics() {
     auto chord = rule(Button::rear_side, Trigger::click, 1, ActionType::forward,
                       0, {{Button::middle, 1}});
     ButtonEngine e(mapped({chord}));
-    assert(e.process({4}, 0, 0).pointer.buttons == 0);
+    assert(e.process({4}, 0, 0).effects.empty() && e.native_buttons() == 0);
     assert(e.tick(1).effects.empty());
     assert(e.process({0}, 0, 1.1).effects.empty() && e.idle());
     // Users choose the standalone original click explicitly. It is generated
@@ -559,13 +499,13 @@ static void supported_binding_matrix() {
                     // native click or an action while the sequence is pending.
                     for (unsigned click = 1; click < level; ++click) {
                         auto down = engine.process({mask}, 0, (click - 1) * .05);
-                        assert(down.effects.empty() && down.pointer.buttons == 0);
+                        assert(down.effects.empty() && engine.native_buttons() == 0);
                         auto up = engine.process({0}, 0, (click - 1) * .05 + .01);
-                        assert(up.effects.empty() && up.pointer.buttons == 0);
+                        assert(up.effects.empty() && engine.native_buttons() == 0);
                     }
                     const double time = (level - 1) * .05;
                     auto result = engine.process({mask}, 0, time);
-                    assert(result.pointer.buttons == 0);
+                    assert(engine.native_buttons() == 0);
                     if (trigger == Trigger::hold) {
                         assert(result.effects.empty());
                         assert(engine.tick(time + .249).effects.empty());
@@ -634,7 +574,7 @@ static void benchmark() {
         auto begin = std::chrono::steady_clock::now();
         for (unsigned i = 0; i < reports; ++i) {
             auto r = engine.process(frame(i), (i & 64) ? command : 0, i * .001);
-            checksum += r.pointer.buttons + uint64_t(r.pointer.x + 32000) + r.effects.size();
+            checksum += engine.native_buttons() + r.effects.size();
         }
         auto elapsed = std::chrono::steady_clock::now() - begin;
         double ns = std::chrono::duration<double, std::nano>(elapsed).count();
@@ -685,7 +625,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--benchmark") { benchmark(); return 0; }
     native_paths(); immediate_and_fallback(); click_sequences(); holds_and_arbitration();
     drags(); ordered_modifiers(); simultaneous_and_context_transitions(); drag_owner_handoff(); config_and_validation();
-    native_button_targets(); mmf_unbound_modifier_semantics();
+    mmf_unbound_modifier_semantics();
     directional_drags(); directional_drag_groups(); directional_drag_cancellation();
     supported_binding_matrix(); raw_gesture_activation_counts();
     std::cout << "button engine tests passed\n";

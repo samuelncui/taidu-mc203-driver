@@ -8,7 +8,7 @@ usable mouse input. This record separates those boundaries.
 
 On Apple silicon, macOS 26.6.2, `make -j4 check` passed on 2026-10-22:
 
-- 43,259,767 report assertions and 562 backend assertions, including signed
+- 43,261,083 report assertions and 562 backend assertions, including signed
   16-bit motion, signed 8-bit wheel/pan, exact physical button validation,
   internal source markers, balanced splitting and preserved displacement.
 - Receiver topology/endpoint state, bounded queues, transport failures,
@@ -36,7 +36,7 @@ On Apple silicon, macOS 26.6.2, `make -j4 check` passed on 2026-10-22:
   hotkey restoration. Display callbacks are stubbed; session polls do not advance
   animation, and two display callbacks produce two frames without a main-loop
   wakeup. Tests never post desktop input or alter real hotkeys.
-- 10 CLI and 21 packaging tests, warnings-as-errors builds, Clang analysis,
+- 10 CLI and 23 packaging tests, warnings-as-errors builds, Clang analysis,
   shell syntax and plist validation. Packaging uses fake service commands.
 
 The directional-action extension passed a new integrated `make -j4 check` on
@@ -177,8 +177,50 @@ receiver  daa95bb9fb93727a006ac4a98f97fe278963e12da0ee9a2d8967b91314ac088d
 session   b07078f3fe1f9a0acc8e5e6fe64cfad5dbdea9b87ec57a993bcbebc396048e35
 ```
 
-Deployment and physical acceptance of 0.2.3 are pending. The failed 0.2.2 result
-is not treated as fixed merely because the bottleneck was removed.
+The 0.2.3 candidate was superseded before deployment by the cleanup below.
+The failed 0.2.2 result is not treated as fixed merely because the bottleneck
+was removed.
+
+## Whole-program cleanup (0.2.4)
+
+The complete review found two functional defects and three redundant paths.
+The effects permission callback/snapshot was also removed entirely: macOS
+enforces output permission; updates, display frames and cancellation attempt
+output without a permission precheck. Session readiness retains its existing
+half-second check to stop consuming input when enhancements are unavailable.
+
+- Reconnect and explicit reapply invalidate capability results, so the same
+  YAML can recover when its printable shortcut becomes available in another
+  keyboard layout. The new real-Session/local-IPC regression failed before the
+  cache fix and passed after it; keyboard layout and output are stubbed.
+- Installation stages app and receiver before committing a fresh receipt.
+  Fake-OS tests run the actual installer and inject app-copy, receiver-copy and
+  publication failures. They reproduce the old defects, then establish cleanup,
+  previous-app preservation and successful retry without changing signing pins.
+  Recovery covers ordinary failures, not power loss or SIGKILL.
+- The recognizer returns only effects; unused pointer synthesis was deleted.
+  Native mappings and shared target holds remain receiver-owned and tested.
+- Only the receiver waits for initial physical button release. The backend
+  converts held frames immediately, and its close owns the final zero report
+  followed by termination. Existing physical startup-gating tests remain.
+
+`make -j4 check build/input-path-benchmark && ./build/input-path-benchmark`
+passed for the final source, including Clang analysis, 23 packaging tests,
+9 signing-policy cases (the opt-in native Keychain case was skipped), and all
+CLI, callback, recognizer and session checks. Read-only review of the complete
+diff found no actionable defects. The intercepted effects test constructed
+1,000 Dock update pairs in 0.422 ms with zero permission queries. The process
+benchmark also passed report, displacement and ordered raw-byte checks; neither
+measurement includes real application delivery or desktop animation.
+
+Checked 0.2.4 build 6 SHA-256:
+
+```text
+receiver  2940a4db23fd6b349ff13797e2ee0ad3f8d84ec4a0ae48c3fd81d4a319c27634
+session   686dc9120ca43a56b5bce54ff4bb875a5c7db4e0d0137903b90da5eea2dc62a6
+```
+
+Deployment and physical gesture acceptance remain pending.
 
 ## Process-cost benchmark
 
@@ -561,7 +603,7 @@ its own input transformations; it does not claim native MMF device integration.
 | --- | --- |
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
 | Remapped short middle click | Both middle_click and original_click on middle accepted; their equivalent output and all original-button selections are automated-tested; no further duplicate physical click test |
-| Continuous middle drag | 0.2.2 failed hand-following at both distances. The 0.2.3 permission-query fix passed checks and review; deployment and physical acceptance are pending |
+| Continuous middle drag | 0.2.2 failed hand-following at both distances. The 0.2.4 cleanup passed checks and review; deployment and physical acceptance are pending |
 | Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; 0.2.2 source is installed but not physically accepted |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |

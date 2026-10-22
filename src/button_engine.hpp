@@ -41,7 +41,7 @@ private:
     };
     Config config_;
     std::array<State, 5> states_{};
-    uint8_t physical_ = 0, ignored_ = 0, output_ = 0;
+    uint8_t physical_ = 0, ignored_ = 0;
     uint32_t modifiers_ = 0;
     uint64_t order_ = 0;
     double now_ = 0;
@@ -60,7 +60,6 @@ private:
     void press(size_t button, EngineResult &result);
     void release(size_t button, EngineResult &result);
     void move(int x, int y, EngineResult &result);
-    void update_output();
     void cancel_drag(size_t button, EngineResult &result);
     void cancel_changed_drags(uint8_t buttons, EngineResult &result);
 };

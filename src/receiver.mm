@@ -443,11 +443,7 @@ static int run(double run_for) {
         state.stop();
         if (reader) reader.active = NO;
         mc203se::log("STATE stopping reason=%s signal=%d cleanupBestEffort=1", reason, stop_signal);
-        if (backend_started) {
-            const uint8_t released[8] = {};
-            native_mouse_report(released, sizeof(released));
-            native_mouse_close();
-        }
+        if (backend_started) native_mouse_close();
         @try { if (reader && ![reader drain]) result = 5; }
         @catch (NSException *exception) { (void)exception; result = 5; mc203se::log("INPUT_DRAIN_FAILED"); }
         BOOL held_any = NO;

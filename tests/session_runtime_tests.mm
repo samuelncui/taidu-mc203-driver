@@ -63,11 +63,10 @@ struct MacEffects::Impl {
     bool busy = false;
     std::string error;
     ScrollEngine scrolling;
-    PermissionSource permissions;
-    explicit Impl(const Config &config, PermissionSource source) : scrolling(config), permissions(std::move(source)) {}
+    explicit Impl(const Config &config) : scrolling(config) {}
 };
-MacEffects::MacEffects(const Config &config, PermissionSource permissions)
-    : impl_(std::make_unique<Impl>(config, std::move(permissions))) {
+MacEffects::MacEffects(const Config &config)
+    : impl_(std::make_unique<Impl>(config)) {
     session_test::display_frame = [this](double time, double period) {
         session_test::record_scroll(impl_->scrolling.tick(time,session_test::modifiers,period));
     };
@@ -89,7 +88,6 @@ std::string MacEffects::action_problem(const Action &action) const {
         "fake unavailable keyboard-layout key" : "";
 }
 bool MacEffects::execute(const Effect &effect) {
-    if (!impl_->permissions()) { impl_->error = "fake permission lost"; return false; }
     if (session_test::fail_action) { impl_->error = "fake action failure"; return false; }
     session_test::executions.push_back(effect);
     if (effect.action.type == ActionType::mission_control_spaces)
@@ -108,7 +106,6 @@ bool MacEffects::modifiers_changed(uint32_t modifiers) {
 }
 bool MacEffects::tick(double time) {
     assert(time <= session_test::time);
-    if (!idle() && !impl_->permissions()) { impl_->error = "fake permission lost"; return false; }
     session_test::record_scroll(impl_->scrolling.modifiers_changed(session_test::modifiers));
     return true;
 }
@@ -172,9 +169,10 @@ struct Harness {
     std::vector<Message> messages;
 
     explicit Harness(std::string_view initial = drag_source, bool permission = true,
-                     uid_t expected_receiver = getuid()) {
+                     uid_t expected_receiver = getuid(), std::string unavailable_key = {}) {
         session_test::reset();
         session_test::permission = permission;
+        session_test::unavailable_key = std::move(unavailable_key);
         char name[] = "/tmp/mc203se-session-XXXXXX";
         const char *created = mkdtemp(name);
         assert(created);
@@ -484,6 +482,33 @@ void native_apply_replaces_initial_configuration_waiting_for_permission() {
     assert(read_config(h.state + "/config.yaml") == native_source && session_test::prompts == 0);
 }
 
+void recovery_rechecks_current_capabilities() {
+    constexpr std::string_view source =
+        "version: 1\nbindings: [{button: middle, trigger: click, action: {type: keyboard_shortcut, key: a}}]\n";
+    for (const bool reapply : {false, true}) {
+        Harness h(source, true, getuid(), "a");
+        assert(h.latest_context().ready == 0);
+        assert(h.take(MessageType::configure).payload == source);
+        // A printable shortcut can become available when the keyboard layout
+        // changes. A retry must check the current environment, even for the
+        // exact same YAML revision.
+        session_test::unavailable_key.clear();
+        if (reapply) {
+            assert([h.request(MessageType::client_apply, source)[@"ok"] boolValue]);
+        } else {
+            h.receiver.close();
+            h.pump();
+        }
+        h.pump(1.1);
+        h.receiver = h.listener->accept(getuid());
+        assert(h.receiver.connected()); h.collect();
+        assert(h.latest_context().ready == 1);
+        h.activate();
+        assert(read_config(h.state + "/config.yaml") == source);
+        assert([h.request(MessageType::client_status)[@"error"] length] == 0);
+    }
+}
+
 void ordered_wheel_input_and_display_frames_use_monotonic_time() {
     for (bool smooth : {true, false}) for (uint32_t modifiers : {0u, uint32_t(shift), uint32_t(command)}) {
         const std::string source = std::string("version: 1\nbindings: []\napplications: []\nscroll: {smooth: ") +
@@ -549,6 +574,7 @@ int main() {
         invalid_updates_preserve_active_configuration();
         reconnect_reproposes_active_and_startup_error_can_recover();
         native_apply_replaces_initial_configuration_waiting_for_permission();
+        recovery_rechecks_current_capabilities();
         ordered_wheel_input_and_display_frames_use_monotonic_time();
         prepare_waits_for_pointer_idle_and_failed_source_is_not_ready();
         std::puts("session runtime tests passed (actual poll/IPC/scroll; fake CG boundary, output, permission and clock)");

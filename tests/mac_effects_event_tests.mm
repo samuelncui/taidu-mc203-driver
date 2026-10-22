@@ -7,7 +7,6 @@
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include "../src/mac_effects.hpp"
 #include <cassert>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -409,12 +408,11 @@ void continuous_dock() {
     assert(effects.idle());
 }
 
-void session_permission_snapshot_covers_high_rate_output() {
-    std::atomic<bool> allowed{true};
-    std::atomic<unsigned> snapshot_reads{0};
+void high_rate_output_does_not_query_permissions() {
     Config config; config.scroll.smooth = true; config.scroll.reverse = false;
-    MacEffects effects(config,[&] { ++snapshot_reads; return allowed.load(); });
+    MacEffects effects(config);
     const auto ax_before=accessibility_calls, preflight_before=preflight_calls;
+    permission=false; // Posting is attempted without a permission preflight; macOS owns enforcement.
     clear_events();
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,-51)));
     const auto start=std::chrono::steady_clock::now();
@@ -423,20 +421,44 @@ void session_permission_snapshot_covers_high_rate_output() {
     const auto duration=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     assert(posted.size()==2000 && integer(posted[0].event,132)==1 && integer(posted.back().event,55)==29);
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
-    assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1)); // Delayed completion uses the same source.
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1));
     assert(effects.idle());
     clear_events();
     assert(wheel_input(effects,1,0,0,10));
-    frame(); // Display callback must use the atomic source, not system queries.
+    frame();
     assert(!posted.empty());
-    allowed=false; const auto count=posted.size();
-    frame(); assert(posted.size()==count);
-    assert(!effects.tick(NSProcessInfo.processInfo.systemUptime));
+    const auto count=posted.size();
+    frame(); assert(posted.size()==count+1);
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
     clear_events();
-    assert(!effects.execute(action(ActionType::back)) && posted.empty());
-    effects.cancel(); assert(effects.idle() && posted.empty());
-    assert(snapshot_reads>1000 && accessibility_calls==ax_before && preflight_calls==preflight_before);
+    assert(effects.execute(action(ActionType::back)) && posted.size()==2);
+    clear_events(); effects.cancel(); assert(effects.idle() && posted.empty());
+    assert(wheel_input(effects,1,0,command,NSProcessInfo.processInfo.systemUptime));
+    frame(); assert(posted.size()==2);
+    effects.cancel();
+    assert(effects.idle() && posted.size()==3 && integer(posted.back().event,132)==8);
+    clear_events();
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,-51)));
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-1)));
+    clear_events(); effects.cancel();
+    assert(effects.idle() && posted.size()==2 && integer(posted[0].event,132)==8);
+    assert(accessibility_calls==ax_before && preflight_calls==preflight_before);
+    permission=true;
     std::printf("1000 Dock updates: %.3f ms; 0 system permission queries (intercepted posting, not desktop latency)\n",duration);
+}
+
+void capability_queries_report_permissions() {
+    allow_hotkeys=true;
+    for (int id : {32,33,36,160,70,79,81}) hotkeys[id]={'x',7,0x40000,true};
+    MacEffects effects(Config{});
+    const auto ax_before=accessibility_calls, preflight_before=preflight_calls;
+    permission=false;
+    for (const auto &capability : effects.capabilities()) assert(!capability.available);
+    assert(accessibility_calls==ax_before+1 && preflight_calls==preflight_before);
+    permission=true;
+    for (const auto &capability : effects.capabilities()) assert(capability.available);
+    assert(accessibility_calls==ax_before+2 && preflight_calls==preflight_before+1);
+    hotkeys.clear(); allow_hotkeys=false;
 }
 
 void wheel() {
@@ -708,12 +730,13 @@ int main() { @autoreleasepool {
     assert(dlsym(RTLD_DEFAULT,"CVDisplayLinkStart") == reinterpret_cast<void *>(&CVDisplayLinkStart));
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRegisterReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRegisterReconfigurationCallback));
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRemoveReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRemoveReconfigurationCallback));
-    symbolic_hotkeys(); navigation_and_zoom(); continuous_dock(); session_permission_snapshot_covers_high_rate_output();
+    symbolic_hotkeys(); navigation_and_zoom(); continuous_dock(); high_rate_output_does_not_query_permissions();
     mouse_keyboard_consumer(); wheel(); display_cadence_and_failure();
     ordered_scroll_modifiers(); display_topology_and_callback_shutdown();
     clear_events(); permission = false;
-    { MacEffects effects(Config{}); assert(!effects.execute(action(ActionType::back))); assert(posted.empty()); }
-    assert(post_calls > 40 && accessibility_calls > 0 && preflight_calls > 0);
+    { MacEffects effects(Config{}); assert(effects.execute(action(ActionType::back))); assert(posted.size()==2); }
+    assert(post_calls > 40 && accessibility_calls == 0 && preflight_calls == 0);
     clear_events();
+    capability_queries_report_permissions();
     std::puts("MacEffects event construction tests passed (CGEventPost/TCC/Spaces/hotkey stubs; no real event posting)");
 } }

@@ -271,17 +271,6 @@ void ButtonEngine::move(int x, int y, EngineResult &result) {
     }
 }
 
-void ButtonEngine::update_output() {
-    output_ = 0;
-    for (size_t i = 0; i < states_.size(); ++i) {
-        if (!states_[i].down || !states_[i].native) continue;
-        Button target = config_.buttons[i] == ButtonMode::button ? config_.targets[i] : button_at(i);
-        // Resolve only the source once. OR keeps a shared target held until
-        // every physical source for it has been released.
-        output_ |= button_mask(target);
-    }
-}
-
 void ButtonEngine::cancel_drag(size_t button, EngineResult &result) {
     auto &state = states_[button];
     if (state.direction == Direction::none) fire(button, state.drag, Phase::cancel, result);
@@ -320,12 +309,6 @@ EngineResult ButtonEngine::process(const Frame &frame, uint32_t modifiers, doubl
     physical_ = buttons;
     cancel_changed_drags(buttons, result);
     move(frame.x, frame.y, result);
-    update_output();
-    // MMF 2.2.5's ModifiedDrag event tap returns a mouse-moved event with its
-    // original location/deltas. Pointer locking is a later-version option.
-    result.pointer = frame;
-    result.pointer.buttons = output_;
-    result.emit_pointer = true;
     return result;
 }
 
@@ -343,10 +326,8 @@ EngineResult ButtonEngine::cancel(double now) {
     for (size_t i = 0; i < states_.size(); ++i) {
         if (states_[i].drag != missing) cancel_drag(i, result);
     }
-    result.emit_pointer = output_ != 0;
-    result.pointer.buttons = 0;
     ignored_ |= physical_;
-    physical_ = output_ = 0;
+    physical_ = 0;
     states_ = {};
     return result;
 }

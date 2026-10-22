@@ -157,7 +157,7 @@ sys.exit(1)
         original = app_fixture(self.directory / "original.app", code="2" * 40)
         initial = self.run_policy(original, old).stdout.rstrip("\n")
         installer = (ROOT / "scripts/install.sh").read_text()
-        block = installer[installer.index('if [ "$signing_previous" = - ]'):installer.index('if path_exists "$agent_app"; then agent_bundle_remove')]
+        block = installer[installer.index('if [ "$signing_previous" = - ]'):installer.index('install -o root -g wheel -m 0755 "$project_dir/build/mc203se-receiver"')]
         marker = self.directory / "removal-allowed"
         cases = [(CERT_A, "2" * 40, CERT_A, True), (CERT_A, "3" * 40, CERT_A, False),
                  (CERT_B, "2" * 40, CERT_A, False), (CERT_A, "2" * 40, CERT_B, False)]

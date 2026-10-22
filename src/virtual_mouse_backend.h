@@ -17,8 +17,8 @@ int native_mouse_ready(void);
 // Exact eight-byte internal layout, native buttons 1..5 plus helper markers
 // 6..8, signed16 XY, signed8 wheel/pan. Physical reports are validated upstream.
 // Splits each axis into the minimum number of balanced [-127,127] reports.
-// Initial held-button frames are accepted but discarded until all buttons up.
-// 1 means discarded or submitted, NOT OS delivery. 0 is a permanent session
+// Startup held-button suppression belongs to the physical receiver boundary.
+// 1 means submitted, NOT OS delivery. 0 is a permanent session
 // failure (including whole-frame backpressure); caller must stop and close.
 int native_mouse_report(const uint8_t *bytes, size_t length);
 

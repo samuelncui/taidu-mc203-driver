@@ -50,7 +50,7 @@ struct State {
   std::optional<bool> activated, driver_connected, mismatched, pointing;
   uint64_t pointing_updates = 0;
   size_t pending = 0, high_water = 0;
-  uint64_t reports = 0, discarded = 0, packets = 0, split_reports = 0;
+  uint64_t reports = 0, packets = 0, split_reports = 0;
   uint64_t daemon_responses = 0, max_enqueue_ns = 0;
   unsigned max_fragments = 0;
   mc203se::InputGate gate{255};
@@ -149,10 +149,6 @@ public:
         state_->fail_locked(state_->gate.error);
         return false;
       }
-      if (result == mc203se::FrameResult::waiting_for_release) {
-        ++state_->discarded;
-        return true;
-      }
       // Reserve the entire frame before submitting any fragment. No partial
       // frame is silently dropped because a queue limit was reached.
       if (!state_->reserve_locked(split.count)) return false;
@@ -206,11 +202,11 @@ public:
     }
     std::lock_guard lock(state_->mutex);
     mc203se::log(
-        "BACKEND summary reports=%llu discardedHeld=%llu packets=%llu splitReports=%llu "
+        "BACKEND summary reports=%llu packets=%llu splitReports=%llu "
         "maxFragments=%u pendingHighWater=%zu daemonResponses=%llu maxEnqueueUs=%.3f "
         "terminateResponse=%d pointingNotReady=%d osDeliveryAck=UNAVAILABLE",
-        (unsigned long long)state_->reports, (unsigned long long)state_->discarded,
-        (unsigned long long)state_->packets, (unsigned long long)state_->split_reports,
+        (unsigned long long)state_->reports, (unsigned long long)state_->packets,
+        (unsigned long long)state_->split_reports,
         state_->max_fragments, state_->high_water, (unsigned long long)state_->daemon_responses,
         double(state_->max_enqueue_ns) / 1000, state_->termination_acked,
         state_->pointing_updates > updates_before && state_->pointing == false);
@@ -317,7 +313,7 @@ public:
     if (!state->condition.wait_until(lock, deadline, [&] { return state->ready || state->failed; }))
       state->fail_locked("pointing-open-timeout");
     mc203se::log("BACKEND open=%s protocol=7 compiledDriver=1.8.0 pendingLimit=%zu "
-                         "initialButtons=wait-for-zero daemonResponse=ENQUEUE_ONLY",
+                         "daemonResponse=ENQUEUE_ONLY",
                  state->ready && !state->failed ? "ready" : "failed", max_pending);
     return state->ready && !state->failed;
   }

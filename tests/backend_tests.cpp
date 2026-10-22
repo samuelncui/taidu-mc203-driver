@@ -60,18 +60,14 @@ int main() {
     check(!state->ready, "initialize enqueue response does not mean pointing ready");
     ready(state);
     check(state->ready, "all handshake status fields gate readiness");
-    check(report(session, frame(31, -32768)), "initial hold discarded without disabling session");
-    check(wire.sent.size() == 1 && state->discarded == 1, "initial hold sends no packet");
-    check(report(session, frame(0)), "first zero arms and submits");
-    wire.respond(1);
-    check(report(session, frame(31, -32768, 32767)), "full-range side/main input submits");
-    check(wire.sent.size() == 261 && state->pending == 259, "worst frame has exactly259 packets");
+    check(report(session, frame(31, -32768, 32767)), "first full-range held input submits immediately");
+    check(wire.sent.size() == 260 && state->pending == 259, "worst frame has exactly259 packets");
     uint32_t buttons = 0;
-    std::memcpy(&buttons, wire.sent[2].bytes.data() + 3, 4);
+    std::memcpy(&buttons, wire.sent[1].bytes.data() + 3, 4);
     check(buttons == 31, "pointing wire mask preserves five buttons");
-    check(wire.sent[2].bytes[0] == 7 && wire.sent[2].bytes[1] == 0, "protocol7 prefix matches official ABI");
-    for (size_t i = 2; i < wire.sent.size(); ++i) wire.respond(i);
-    check(state->pending == 0 && state->daemon_responses == 261, "enqueue responses retire pending budget");
+    check(wire.sent[1].bytes[0] == 7 && wire.sent[1].bytes[1] == 0, "protocol7 prefix matches official ABI");
+    for (size_t i = 1; i < wire.sent.size(); ++i) wire.respond(i);
+    check(state->pending == 0 && state->daemon_responses == 260, "enqueue responses retire pending budget");
     check(report(session, frame(0)), "release after side buttons accepted");
     session.close(std::chrono::milliseconds(0));
     check(wire.command(wire.sent.size() - 1) == Request::virtual_hid_pointing_terminate, "close terminates only pointing");
@@ -85,7 +81,7 @@ int main() {
     auto state = connected();
     Session session(state, wire.sender());
     session.initialize(); wire.respond(0); ready(state);
-    check(report(session, frame(0)), "marker transport arms"); wire.respond(1);
+    check(report(session, frame(0)), "marker transport accepts zero input"); wire.respond(1);
     check(report(session, frame(255, 128)), "internal native and marker buttons submit");
     uint32_t buttons = 0;
     std::memcpy(&buttons, wire.sent[2].bytes.data() + 3, 4);
@@ -99,7 +95,7 @@ int main() {
     auto state = connected();
     Session session(state, wire.sender());
     session.initialize(); wire.respond(0); ready(state);
-    check(report(session, frame(0)), "queue test arms"); wire.respond(1);
+    check(report(session, frame(0)), "queue test accepts zero input"); wire.respond(1);
     check(report(session, frame(1, -32768)), "259 fragment frame fits budget");
     const auto before = wire.sent.size();
     check(!report(session, frame(0, 32767)), "whole next frame rejected when259 slots unavailable");
@@ -124,7 +120,7 @@ int main() {
     auto state = connected();
     Session session(state, wire.sender());
     session.initialize(); wire.respond(0); ready(state);
-    check(report(session, frame(0)), "transport failure test arms");
+    check(report(session, frame(0)), "transport failure test accepts zero input");
     auto callback = std::move(wire.sent[1].complete);
     callback(asio::error::connection_reset, nullptr);
     check(state->failed && !state->ready && !report(session, frame(0)), "request failure permanently disables session");
@@ -214,7 +210,7 @@ int main() {
       wire.sent.push_back({bytes, std::move(callback)});
     });
     session.initialize(); wire.respond(0); ready(state);
-    check(report(session, frame(0)), "concurrency session arms"); wire.respond(1);
+    check(report(session, frame(0)), "concurrency session accepts zero input"); wire.respond(1);
     block = true;
     bool accepted = false;
     std::thread writer([&] { accepted = report(session, frame(1, 128)); });
@@ -237,7 +233,15 @@ int main() {
     auto state = connected();
     Session session(state, wire.sender());
     session.initialize(); wire.respond(0); ready(state);
-    check(report(session, frame(1)) && !state->gate.armed, "fresh session resets held gate");
+    check(report(session, frame(1)), "fresh backend session accepts held input");
+    check(wire.sent.size() == 2, "held input reaches transport without a prior zero");
+    session.close(std::chrono::milliseconds(0));
+    check(wire.sent.size() == 4 && wire.command(2) == Request::post_pointing_input_report &&
+          wire.command(3) == Request::virtual_hid_pointing_terminate,
+          "close alone sends one release before termination");
+    const PointingReport zero;
+    check(std::memcmp(wire.sent[2].bytes.data() + 3, &zero, sizeof(zero)) == 0,
+          "close clears held buttons and movement without a caller release");
   }
   std::cout << "PASS " << checks << " backend checks; fake transport only, no client/device construction.\n";
 }

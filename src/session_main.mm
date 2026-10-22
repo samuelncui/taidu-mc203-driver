@@ -8,7 +8,6 @@
 #include "mac_effects.hpp"
 #include "pointer_input.hpp"
 #include <cerrno>
-#include <atomic>
 #include <cstring>
 #include <fcntl.h>
 #include <fstream>
@@ -114,10 +113,7 @@ class Session {
     double (*const clock_)();
     LocalListener listener_;
     LocalChannel receiver_;
-    // Declare before effects_: display callbacks may read through its lifetime.
-    // Full system checks belong to poll(), not every raw report or display frame.
-    std::atomic<bool> permission_{false};
-    MacEffects effects_{default_config(), [this] { return permission_.load(); }};
+    MacEffects effects_{default_config()};
     PointerInput pointer_{
         [this](const Effect &effect) { return effects_.execute(effect); },
         [this](CGEventRef event, double time) { return effects_.scroll_event(event, time); },
@@ -130,12 +126,14 @@ class Session {
     double reconnect_at_ = 0, context_at_ = 0;
     uint32_t last_ready_ = UINT32_MAX;
     bool action_failed_ = false, permission_failed_ = false, pointer_configured_ = false;
+    bool permission_ = false;
     double permission_at_ = 0;
     std::string checked_revision_, capability_error_;
 
     void disconnected() {
         pointer_.stop(); pointer_configured_ = false; effects_.cancel(); receiver_.close();
         active_revision_.clear();
+        checked_revision_.clear();
         receiver_status_ = @{@"receiver": @"unavailable", @"enhancements": @"native-forwarding"};
         if (pending_) pending_->sent = pending_->preparing = pending_->prepared = false;
         else if (!active_source_.empty()) pending_.emplace(active_source_);
@@ -242,6 +240,7 @@ class Session {
                     if (pending_) disconnected();
                     error_.clear(); action_failed_ = permission_failed_ = false;
                     pending_ = std::move(next);
+                    checked_revision_.clear();
                     reply = @{@"ok": @YES, @"state": @"pending", @"revision": @(pending_->revision.c_str())};
                 } else throw std::runtime_error("Unknown request");
             } catch (const std::exception &error) { reply = @{@"ok": @NO, @"error": @(error.what())}; }

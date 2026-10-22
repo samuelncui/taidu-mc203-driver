@@ -13,6 +13,7 @@ state_file="$prefix/install-state"
 state_tmp="$prefix/install-state.new"
 agent_app="$prefix/MC203SE.app"
 agent_new="$prefix/MC203SE.new.app"
+agent_old="$prefix/MC203SE.previous.app"
 agent_binary="$agent_app/Contents/MacOS/mc203se"
 agent_source="$project_dir/build/MC203SE.app"
 daemon_app='/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app'
@@ -237,6 +238,7 @@ if [ "$state_present" = yes ]; then signing_previous=$agent_app; fi
 signing_snapshot=$(sh "$project_dir/scripts/signing-policy.sh" "$agent_source" "$signing_previous" "$signing_change") ||
     fail "Signing policy preflight failed; installed files and services were left untouched."
 [ ! -e "$agent_new" ] && [ ! -L "$agent_new" ] || fail "Session bundle update temp already exists: $agent_new"
+[ ! -e "$agent_old" ] && [ ! -L "$agent_old" ] || fail "Previous session bundle already exists: $agent_old"
 agent_must_be_stopped
 [ ! -e "$binary_new" ] && [ ! -L "$binary_new" ] || fail "Receiver update temp already exists: $binary_new"
 [ ! -e "$state_tmp" ] && [ ! -L "$state_tmp" ] || fail "Receipt temp already exists: $state_tmp"
@@ -293,8 +295,25 @@ if [ ! -d "$prefix" ]; then install -d -o root -g wheel -m 0755 "$prefix"; fi
 stop_job org.mc203se.adapter 20 || fail "Receiver stop failed; its executable and install receipt were left untouched."
 # Recheck the user-session stop barrier immediately before replacing its bundle.
 agent_must_be_stopped
-# Persist ownership before starting launchd jobs, so a later failed install can be removed.
-write_state "$daemon_owned"
+new_receipt=no
+cleanup_install() {
+    install_result=$?
+    trap - 0 HUP INT TERM
+    if path_exists "$agent_old"; then
+        if path_exists "$agent_app"; then
+            agent_bundle_remove "$agent_old"
+        else
+            mv "$agent_old" "$agent_app" || fail "Cannot restore previous session bundle: $agent_old"
+        fi
+    fi
+    if path_exists "$agent_new"; then agent_bundle_remove "$agent_new"; fi
+    rm -f "$binary_new" "$state_tmp"
+    if [ "$new_receipt" = yes ] && ! path_exists "$agent_app"; then rm -f "$state_file"; fi
+    exit "$install_result"
+}
+trap cleanup_install 0
+trap 'exit 1' HUP INT TERM
+
 install -d -o root -g wheel -m 0755 "$agent_new" "$agent_new/Contents" "$agent_new/Contents/MacOS" "$agent_new/Contents/_CodeSignature"
 install -o root -g wheel -m 0755 "$agent_source/Contents/MacOS/mc203se" "$agent_new/Contents/MacOS/mc203se"
 install -o root -g wheel -m 0644 "$agent_source/Contents/Info.plist" "$agent_new/Contents/Info.plist"
@@ -307,9 +326,13 @@ staged_signing_snapshot=$(sh "$project_dir/scripts/signing-policy.sh" "$agent_ne
     fail "Staged signing policy check failed; the installed app was preserved."
 [ "$staged_signing_snapshot" = "$signing_snapshot" ] ||
     fail "Candidate or installed signing identity/artifact changed during staging; the installed app was preserved."
-if path_exists "$agent_app"; then agent_bundle_remove "$agent_app"; fi
-mv "$agent_new" "$agent_app"
 install -o root -g wheel -m 0755 "$project_dir/build/mc203se-receiver" "$binary_new"
+# Commit ownership only after all copies and signing checks succeed. Cleanup
+# restores the previous app or removes a fresh receipt if publication fails.
+if [ "$state_present" = no ]; then new_receipt=yes; fi
+write_state "$daemon_owned"
+if path_exists "$agent_app"; then mv "$agent_app" "$agent_old"; fi
+mv "$agent_new" "$agent_app"
 mv -f "$binary_new" "$binary"
 install -o root -g wheel -m 0644 "$adapter_source" "$adapter_job"
 

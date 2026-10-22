@@ -191,12 +191,13 @@ continues where possible. Regranting permission recovers a permission failure;
 other action failures require a configuration retry. Private macOS gesture APIs
 still require application acceptance, independent of successful IPC delivery.
 
-The session owns the existing half-second system permission check. Effects read
-its atomic permission snapshot through a supplied source, including display
-callbacks, cancellation and delayed completion; they never query TCC per input
-report or animation frame. The atomic outlives the effects/display callbacks.
-The OS remains the authority for actual event posting. Standalone effects tools
-use the direct check unless they explicitly supply another thread-safe source.
+The session checks permission when enabling configuration and in its existing
+half-second readiness poll, so unavailable enhancements stop consuming input.
+Effects attempt output without permission prechecks; macOS enforces posting.
+Input updates, display callbacks, cancellation and delayed completion neither
+query TCC nor read a permission snapshot. Explicit capability queries still
+report permission. Reapplying configuration or reconnecting invalidates cached
+capability results, including a failure for the same YAML revision.
 
 Installed session apps use a persistent certificate and a designated requirement
 that pins both `org.mc203se.input` and the leaf certificate. Local signing setup
@@ -212,6 +213,9 @@ requires it to satisfy the installed app's complete requirement. It repeats the
 check after staging and compares both identity and code hash before replacement.
 Signing configuration is checked on every bundle build, and a signing failure
 invalidates the output instead of reusing a stale package or falling back.
+App and receiver copies are staged before writing a fresh installation receipt.
+Ordinary staging/publication failures clean owned temporary files and preserve
+the previous app, allowing a normal retry without weakening signing checks.
 
 `--allow-signing-change` explicitly authorizes one identity migration; it cannot
 allow an ad-hoc candidate or bypass signature validation. A receipt without the
@@ -233,6 +237,8 @@ An input/backend fault, unplug or sleep ends the session. Cleanup attempts a
 zero-button report and virtual mouse termination, then aborts/drains USB reads
 and releases the three interfaces. Abrupt power loss or a dead transport cannot
 guarantee an acknowledged release. No old input is replayed into a new session.
+The receiver alone gates initial held physical buttons; the backend converts
+valid frames immediately. Backend close alone owns the final release report.
 
 launchd restarts failed sessions, but the adapter still needs an insertion it
 can capture before native HID initialization. A clean foreground duration or
