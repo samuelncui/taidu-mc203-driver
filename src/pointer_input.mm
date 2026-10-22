@@ -113,11 +113,13 @@ struct PointerInput::Impl {
         CGEventRef event = nullptr;
         unsigned number = 0;
         bool down = false;
+        uint64_t cg_order = 0;
     };
     std::deque<MarkerDecision> decisions;
     std::deque<MarkerEvent> marker_events;
     std::deque<SystemInput> system_inputs;
     std::array<Observation, unsigned(Family::count)> observed{};
+    std::array<uint64_t,5> native_orders{};
     CopyHID copy_hid = reinterpret_cast<CopyHID>(dlsym(RTLD_DEFAULT, "CGEventCopyIOHIDEvent"));
     SenderID sender_id = reinterpret_cast<SenderID>(dlsym(RTLD_DEFAULT, "IOHIDEventGetSenderID"));
     uint64_t sender = 0;
@@ -193,10 +195,19 @@ struct PointerInput::Impl {
         return std::find_if(decisions.begin(),decisions.end(),
             [&](const MarkerDecision &value) { return value.number == number; });
     }
-    CGEventRef process_native(CGEventRef event, unsigned number, bool down) {
-        const uint8_t bit = uint8_t(1u << number), before = native | fallback;
+    bool update_native(unsigned number, bool down, uint64_t order) {
+        if (order && order <= native_orders[number]) return false;
+        if (order) native_orders[number] = order;
+        const uint8_t bit = uint8_t(1u << number);
         if (down) native |= bit; else native &= uint8_t(~bit);
-        return ((before ^ (native | fallback)) & bit) ? event : nullptr;
+        return true;
+    }
+    CGEventRef process_native(CGEventRef event, unsigned number, bool down, uint64_t order) {
+        const uint8_t bit = uint8_t(1u << number), before = native | fallback;
+        if (!update_native(number,down,order)) return nullptr;
+        // A native down may have passed before its identity arrived. Do not
+        // swallow its up unless our fallback still owns the same button.
+        return (((before ^ (native | fallback)) & bit) || (!down && !(fallback & bit))) ? event : nullptr;
     }
     // Stopping discards pending recognition, but selected native transitions
     // still belong to applications. Drain them before balancing fallback holds.
@@ -204,7 +215,7 @@ struct PointerInput::Impl {
         for (const auto &input : system_inputs) {
             if (!input.event) continue;
             if (input.number < 5) {
-                if (const auto event = process_native(input.event,input.number,input.down))
+                if (const auto event = process_native(input.event,input.number,input.down,input.cg_order))
                     CGEventPost(kCGSessionEventTap,event);
             }
             CFRelease(input.event);
@@ -212,7 +223,7 @@ struct PointerInput::Impl {
         system_inputs.clear();
     }
     CGEventRef process_system(const SystemInput &input) {
-        if (input.event && input.number < 5) return process_native(input.event,input.number,input.down);
+        if (input.event && input.number < 5) return process_native(input.event,input.number,input.down,input.cg_order);
         const uint8_t before = native | fallback;
         held = input.frame.buttons;
         if (!deliver(engine.process(input.frame,input.flags,input.time),input.time)) return nullptr;
@@ -314,8 +325,13 @@ struct PointerInput::Impl {
         const unsigned page = IOHIDElementGetUsagePage(element);
         const unsigned usage = IOHIDElementGetUsage(element);
         if (page == 9 && usage >= 1 && usage <= 8) {
-            s.sources.observe(PointerSource::Key::button(IOHIDValueGetTimeStamp(value), usage - 1,
-                IOHIDValueGetIntegerValue(value) != 0), button_device_id(IOHIDElementGetDevice(element)),s.button_device);
+            const bool pressed = IOHIDValueGetIntegerValue(value) != 0;
+            const auto match = s.sources.observe(PointerSource::Key::button(IOHIDValueGetTimeStamp(value), usage - 1,
+                pressed), button_device_id(IOHIDElementGetDevice(element)),s.button_device);
+            // This native edge already passed unchanged. Learn its ownership
+            // without reposting it; older HID aliases cannot undo newer CG input.
+            if (usage <= 5 && match.cg_first && match.source == s.button_device)
+                (void)s.update_native(usage - 1,pressed,match.cg_order);
             s.check_button_evidence();
         } else if (page == 1 && (usage == 0x30 || usage == 0x31) && IOHIDElementIsRelative(element)) {
             const auto stamp = IOHIDValueGetTimeStamp(value);
@@ -390,7 +406,7 @@ struct PointerInput::Impl {
             CFRelease(button_manager);
         }
         clear_markers();
-        button_manager = nullptr; button_device = 0; sources.clear();
+        button_manager = nullptr; button_device = 0; sources.clear(); native_orders = {};
         source = nullptr; tap = nullptr; runloop = nullptr; sender = 0; sender_check_at = 0;
     }
     static CGEventRef callback(CGEventTapProxy, CGEventType type, CGEventRef event, void *context) {
@@ -479,7 +495,7 @@ void PointerInput::configure(const Config &config) {
     auto &s = *impl_;
     if (!idle()) throw std::logic_error("pointer configuration requires idle input");
     s.engine.configure(config); s.config = config; s.failed = false; s.configured = true; s.error.clear(); s.diagnostic.clear();
-    s.sources.clear(); s.clear_markers(); s.observed = {};
+    s.sources.clear(); s.clear_markers(); s.observed = {}; s.native_orders = {};
     if (!needs_tap(config)) s.close_tap();
 }
 bool PointerInput::tick(double time) {
@@ -514,6 +530,18 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
     const auto type = CGEventGetType(event);
     if (attribution.origin == Origin::target && !s.failed) s.observation(event,Observation::observed);
     if (!s.configured) return event;
+    if (attribution.origin == Origin::unknown && (down(type) || up(type)) && !s.system_inputs.empty()) {
+        const auto number = CGEventGetIntegerValueField(event,kCGMouseEventButtonNumber);
+        const bool pending_native = std::any_of(s.system_inputs.begin(),s.system_inputs.end(),
+            [number](const SystemInput &input) { return input.event && input.number < 5 && input.number == number; });
+        if (pending_native) {
+            // This may be a target edge whose identity arrived late. Preserve
+            // native order without retaining or rewriting the anonymous event.
+            s.drain_native_inputs();
+            s.fail("Native button input overtook pending target delivery; restart enhancements");
+            return event;
+        }
+    }
     if (type == kCGEventFlagsChanged) {
         if (s.failed) return event;
         s.flags = modifiers(CGEventGetFlags(event));
@@ -565,12 +593,12 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
         const auto number = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
         if (number >= 0 && number < 5) {
             if (s.system_pointer() && number >= 2 && !s.system_inputs.empty()) {
-                if (!s.failed && s.queue_system({{},s.flags,time,event,unsigned(number),down(type)})) return nullptr;
+                if (!s.failed && s.queue_system({{},s.flags,time,event,unsigned(number),down(type),attribution.match.cg_order})) return nullptr;
                 // A failed enqueue must not let this newest native up overtake
                 // an older retained down. Drain output before handling it live.
                 s.drain_native_inputs();
             }
-            return s.process_native(event,unsigned(number),down(type));
+            return s.process_native(event,unsigned(number),down(type),attribution.match.cg_order);
         }
         if (number < 5 || number > 7) return event;
         const auto physical = unsigned(number - 3);

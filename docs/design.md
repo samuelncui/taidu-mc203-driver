@@ -148,6 +148,14 @@ consume a pending target button record. Other, ambiguous and unmatched CG
 input passes unchanged. Wheel transformation requires its own direct sender;
 X/Y evidence never authorizes a wheel.
 
+A native CG edge may pass before its HID identity callback. The matcher retains
+that exact native key as consumed history, distinguishing missing identity from
+conflicting identities. Late target identity updates native hold bookkeeping in
+CG delivery order without reposting the event or authorizing a later CG alias.
+Older HID aliases cannot undo newer native transitions. Private remap markers
+still require positive identity before consumption; losing genuinely pending
+target evidence still stops enhancements and balances owned output.
+
 In receiver mode, a report decides whether each private button transition represents an unclaimed
 native fallback. Up to 64 such decisions and 64 positively attributed CG marker
 copies can wait for their counterpart in either callback order. The bridge pairs
@@ -164,6 +172,8 @@ second recognition edge. If recognition is blocked, target native buttons 2–4
 queue in that same CG order to preserve the native/fallback union. Left/right
 and foreign buttons stay immediate. Stop/error drains queued native output
 before balancing fallback holds; pending remap actions are cancelled.
+An anonymous same-button native edge cannot overtake retained native output:
+the owned queue is drained and recognition cancelled before that edge passes.
 
 Outside the explicit system-mode held interval, CG motion is used only for
 fallback drag-type repair. Anonymous motion must have

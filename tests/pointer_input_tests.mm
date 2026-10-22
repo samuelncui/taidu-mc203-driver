@@ -236,12 +236,22 @@ CGEventRef cg(CGEventType type,uint64_t stamp,int button=5,uint64_t sender=0,
     return result;
 }
 void marker(bool pressed,uint64_t stamp,int button=5) {
-    assert(!cg(pressed ? kCGEventOtherMouseDown : kCGEventOtherMouseUp,stamp,button));
+    const auto result=cg(pressed ? kCGEventOtherMouseDown : kCGEventOtherMouseUp,stamp,button);
+    if (result) std::fprintf(stderr,"unexpected marker passthrough: stamp=%llu button=%d down=%d\n",
+        (unsigned long long)stamp,button,pressed);
+    assert(!result);
 }
 void flags(CGEventFlags flags) { release(cg(kCGEventFlagsChanged,1,0,0,0,0,flags)); }
 void foreign_value(uint64_t stamp,unsigned button=5,bool pressed=true,unsigned device=1) {
     HIDValue value{{hid_device(device),button+1,9},stamp,pressed ? 1 : 0};
     value_callback(value_context,kIOReturnSuccess,nullptr,reinterpret_cast<IOHIDValueRef>(&value));
+}
+CGEventRef native_edge(unsigned button,bool pressed,uint64_t stamp,uint64_t sender=0) {
+    assert(button<5);
+    const auto type=button==0 ? (pressed ? kCGEventLeftMouseDown : kCGEventLeftMouseUp) :
+        button==1 ? (pressed ? kCGEventRightMouseDown : kCGEventRightMouseUp) :
+        (pressed ? kCGEventOtherMouseDown : kCGEventOtherMouseUp);
+    return cg(type,stamp,int(button),sender);
 }
 void motion_value(uint64_t stamp,unsigned device=0,unsigned usage=0x30,bool relative=true) {
     HIDValue value{{hid_device(device),usage,1,relative},stamp,127};
@@ -516,6 +526,131 @@ void anonymous_buttons_need_exact_unambiguous_evidence() {
     removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device(1));
     pass(12007); // A removed observer invalidates retained identity evidence.
     assert(p.tick(time_now));
+}
+void native_button_history_does_not_disable_remapping() {
+    for (const auto mode : {GestureMotion::receiver,GestureMotion::system_pointer}) {
+        auto p=input(); auto c=drag_config(); c.gestures.motion_source=mode;
+        assert(p.ready(c)); p.configure(c);
+        // Anonymous native CG input can precede its HID identity callback.
+        // Those already-delivered clicks leave unmatched cache entries, not
+        // pending remap output. Expiring them must not disable all gestures.
+        for (uint64_t stamp=30000;stamp<30080;stamp+=2) {
+            release(cg(kCGEventLeftMouseDown,stamp,0));
+            foreign_value(stamp,0,true,0);
+            release(cg(kCGEventLeftMouseUp,stamp+1,0));
+            foreign_value(stamp+1,0,false,0);
+            assert(p.tick(time_now));
+        }
+        assert(p.idle() && effects.empty());
+        packet(p,30100,4); marker(true,30100);
+        packet(p,30101); marker(false,30101);
+        assert(p.idle() && p.tick(time_now) && effects.size()==1 &&
+            effects[0].action.type==ActionType::back && effects[0].phase==Phase::once);
+    }
+}
+void native_callback_orders_preserve_delivered_holds() {
+    for (const auto mode : {GestureMotion::receiver,GestureMotion::system_pointer}) {
+        for (unsigned button=0;button<5;++button) {
+            for (bool down_first : {false,true}) for (bool up_first : {false,true}) {
+                auto p=input(); auto c=drag_config(); c.gestures.motion_source=mode;
+                assert(p.ready(c)); p.configure(c);
+                if (!down_first) foreign_value(30200,button,true,0);
+                release(native_edge(button,true,30200));
+                if (down_first) foreign_value(30200,button,true,0);
+                assert(!p.idle());
+                if (!up_first) foreign_value(30201,button,false,0);
+                release(native_edge(button,false,30201));
+                if (up_first) foreign_value(30201,button,false,0);
+                assert(p.idle() && p.tick(time_now) && effects.empty() && posted.empty());
+            }
+        }
+    }
+}
+void native_late_identity_does_not_replay_or_reorder_input() {
+    auto p=input(); auto c=drag_config(); assert(p.ready(c)); p.configure(c);
+    release(native_edge(0,true,30300));
+    foreign_value(30300,0,true,0);
+    foreign_value(30301,0,false,0); release(native_edge(0,false,30301));
+    foreign_value(30300,0,true,0); // Old HID alias must not resurrect the hold.
+    assert(p.idle() && p.tick(time_now) && posted.empty());
+
+    release(native_edge(1,true,30310));
+    foreign_value(30311,1,false,0); release(native_edge(1,false,30311));
+    foreign_value(30310,1,true,0); // Even a first identity may arrive after a newer CG up.
+    assert(p.idle() && p.tick(time_now) && posted.empty());
+
+    release(native_edge(0,true,30320));
+    foreign_value(30320,0,true,1); foreign_value(30320,0,true,0);
+    assert(p.idle()); // Conflicting late identities cannot claim a native hold.
+    release(native_edge(0,false,30321,999));
+    assert(p.tick(time_now) && effects.empty() && posted.empty());
+}
+void consumed_native_identity_does_not_claim_foreign_replay() {
+    for (const auto mode : {GestureMotion::receiver,GestureMotion::system_pointer}) {
+        auto p=input(); auto c=drag_config(); c.gestures.motion_source=mode;
+        c.bindings={{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
+        assert(p.ready(c)); p.configure(c);
+        foreign_value(30400,2,true,0); release(native_edge(2,true,30400));
+        foreign_value(30401,2,false,0); release(native_edge(2,false,30401));
+        packet(p,30402,4);
+        const bool system=mode==GestureMotion::system_pointer;
+        const auto down=cg(kCGEventOtherMouseDown,30402);
+        if (system) { assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber)==2); release(down); }
+        else assert(!down && posted.size()==1 && posted[0].button==2);
+        // An anonymous foreign event reusing a normally consumed key remains
+        // untouched, even while suppressing an attributed up would protect a fallback.
+        release(native_edge(2,false,30401));
+        assert(posted.size()==(system ? 0u : 1u));
+        packet(p,30403);
+        const auto up=cg(kCGEventOtherMouseUp,30403);
+        if (system) { assert(up && CGEventGetIntegerValueField(up,kCGMouseEventButtonNumber)==2); release(up); }
+        else assert(!up && posted.size()==2 && posted.back().type==kCGEventOtherMouseUp);
+        assert(p.idle() && p.tick(time_now) && effects.empty());
+    }
+}
+void pending_identity_loss_still_balances_owned_output() {
+    for (const auto mode : {GestureMotion::receiver,GestureMotion::system_pointer}) {
+        for (bool marker_loss : {false,true}) {
+            auto p=input(); auto c=drag_config(); c.gestures.motion_source=mode;
+            c.bindings={{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
+            assert(p.ready(c)); p.configure(c);
+            packet(p,30500,4);
+            const bool system=mode==GestureMotion::system_pointer;
+            const auto down=cg(kCGEventOtherMouseDown,30500);
+            if (system) { assert(down && CGEventGetIntegerValueField(down,kCGMouseEventButtonNumber)==2); release(down); }
+            else assert(!down);
+            if (marker_loss) packet(p,30501);
+            else foreign_value(30501,0,false,0);
+            for (uint64_t stamp=30502;stamp<30570;++stamp) foreign_value(stamp);
+            assert(!p.tick(time_now) && p.error()=="Target button identity evidence lost; restart enhancements");
+            p.stop();
+            const auto expected=system ? 1u : 2u;
+            assert(p.idle() && effects.empty() && posted.size()==expected &&
+                posted.back().type==kCGEventOtherMouseUp && posted.back().button==2);
+            p.stop(); assert(posted.size()==expected);
+        }
+    }
+}
+void observer_cache_clear_preserves_native_delivery_order() {
+    auto p=input(); auto c=drag_config(); assert(p.ready(c)); p.configure(c);
+    for (uint64_t stamp=30600;stamp<30606;stamp+=2) {
+        foreign_value(stamp,0,true,0); release(native_edge(0,true,stamp));
+        foreign_value(stamp+1,0,false,0); release(native_edge(0,false,stamp+1));
+        removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device(1));
+        assert(p.idle() && p.tick(time_now));
+    }
+}
+void anonymous_native_edges_cannot_overtake_retained_native_input() {
+    auto p=input(); auto c=drag_config(); c.gestures.motion_source=GestureMotion::system_pointer;
+    assert(p.ready(c)); p.configure(c);
+    assert(!cg(kCGEventOtherMouseDown,30700,5,target)); // Awaiting raw authorization.
+    foreign_value(30701,2,true,0);
+    assert(!native_edge(2,true,30701)); // Retained behind the marker.
+    assert(posted.empty());
+    release(native_edge(2,false,30702));
+    assert(posted.size()==1 && posted[0].type==kCGEventOtherMouseDown && posted[0].button==2);
+    assert(!p.tick(time_now) && !p.error().empty());
+    p.stop(); assert(p.idle() && effects.empty() && posted.size()==1);
 }
 void axis_bursts_cannot_strand_a_fallback_release() {
     for (unsigned device : {0u,1u}) {
@@ -976,6 +1111,13 @@ int main() { @autoreleasepool {
     native_collision_and_shutdown(); failures_stop_without_manufacturing_actions();
     direction_and_hold_are_orthogonal(); wheel_needs_its_own_identity(); modifier_snapshot_and_duplicate_events();
     exact_hid_selection_and_aliases(); anonymous_buttons_need_exact_unambiguous_evidence();
+    native_button_history_does_not_disable_remapping();
+    native_callback_orders_preserve_delivered_holds();
+    native_late_identity_does_not_replay_or_reorder_input();
+    consumed_native_identity_does_not_claim_foreign_replay();
+    pending_identity_loss_still_balances_owned_output();
+    observer_cache_clear_preserves_native_delivery_order();
+    anonymous_native_edges_cannot_overtake_retained_native_input();
     axis_bursts_cannot_strand_a_fallback_release(); fallback_motion_repair_requires_its_own_identity();
     stalled_marker_queues_fail_explicitly();
     system_motion_is_global_only_during_verified_target_hold(); system_buttons_and_wheel_keep_source_isolation();
