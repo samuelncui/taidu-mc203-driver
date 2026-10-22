@@ -220,7 +220,12 @@ receiver  2940a4db23fd6b349ff13797e2ee0ad3f8d84ec4a0ae48c3fd81d4a319c27634
 session   686dc9120ca43a56b5bce54ff4bb875a5c7db4e0d0137903b90da5eea2dc62a6
 ```
 
-Deployment and physical gesture acceptance remain pending.
+These exact artifacts were installed through the existing administrative
+session. Installed hashes and version matched; staged/previous app and receiver
+temporary files were absent after success. The restarted helper reported
+`accessibility: true` without a prompt, toggle or TCC reset. Default configuration
+remained active; receiver status was `needs-replug`. Physical gesture acceptance
+remains pending until fresh insertion and the user's hand-following check.
 
 ## Process-cost benchmark
 
@@ -603,7 +608,7 @@ its own input transformations; it does not claim native MMF device integration.
 | --- | --- |
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
 | Remapped short middle click | Both middle_click and original_click on middle accepted; their equivalent output and all original-button selections are automated-tested; no further duplicate physical click test |
-| Continuous middle drag | 0.2.2 failed hand-following at both distances. The 0.2.4 cleanup passed checks and review; deployment and physical acceptance are pending |
+| Continuous middle drag | 0.2.2 failed hand-following at both distances. 0.2.4 passed checks/review and is installed with retained permission; fresh insertion and physical acceptance are pending |
 | Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; 0.2.2 source is installed but not physically accepted |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |
