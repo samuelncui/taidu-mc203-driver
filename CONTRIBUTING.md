@@ -42,7 +42,8 @@ executing the test programs. Default offline checks skip this opt-in case.
 Add focused, repeatable checks for changed behavior. Cover full press/release
 sequences, cancellation and configuration changes during activity; native button
 mapping must preserve hold/drag, swaps and shared-target release behavior.
-Recognition runs before 16-bit movement is split into virtual-HID reports.
+Receiver mode recognizes pre-split frames; system-pointer mode recognizes
+raw-authorized CG markers and the explicitly accepted global movement stream.
 Keep USB callbacks free of synchronous IPC, parsing, file access and application
 queries. Queue limits and failure handling must stay bounded.
 

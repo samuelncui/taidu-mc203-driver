@@ -10,10 +10,11 @@ Karabiner or Mac Mouse Fix.
 
 This unreleased implementation targets the input features of **Mac Mouse Fix
 2.2.5**, plus explicit native passthrough and native button interchange. The existing USB
-capture/forwarding core has user-confirmed left/right clicks and observed balanced
-HID transitions for all five buttons. The new configuration and recognition
-engines have automated tests; **the new complete-report recognition path still needs physical acceptance**, along with unaccepted desktop actions.
-Build success and an “available” capability are not proof of that acceptance. See
+capture/forwarding core, native button interchange, desktop/media actions and
+enhanced scrolling have physical acceptance. Continuous gestures were accepted
+with system-pointer input at gain 0.95. Automated tests cover configuration,
+recognition and failure paths; interaction combinations and long-running/device
+lifecycle behavior still need physical checks. See
 [validation](docs/validation.md) and the [input feature reference](docs/input-configuration.md).
 
 ## Supported input
@@ -39,7 +40,7 @@ switching, generated mouse clicks, keyboard shortcuts and eight Apple media/syst
 keys; continuous Mission Control & Spaces drag; smooth/reversed scrolling,
 a direct `pixels_per_step` setting (20–80), Shift horizontal scrolling, Command
 pinch zoom, and per-application scroll overrides selected under the pointer. These are the
-implemented families awaiting the acceptance described above; 3.x-only features
+implemented families with the validation boundaries described above; 3.x-only features
 are outside the target.
 
 ## Requirements
@@ -163,7 +164,8 @@ side-button output is button 4/5; its application behavior may differ from the
 Back/Forward actions. Native modes cannot also have consuming bindings or serve
 as held-button modifiers.
 
-`mode: remap` recognizes actions from ordered macOS pointer events.
+`mode: remap` recognizes actions from the ordered input stream selected by
+`gestures.motion_source`.
 `middle_click` and `original_click` generate a click after recognition and do not
 preserve a physical hold. A button used only as a mouse modifier has no standalone action unless one is explicitly mapped,
 as in MMF 2.2.5. Supplying `bindings` replaces all built-in bindings; omitting it
@@ -196,7 +198,9 @@ DPI; they do not claim MMF pointer-unit equivalence. Smaller values increase
 sensitivity. Native pointer and scroll speed keep their existing paths.
 
 The opt-in [system-pointer configuration](config/examples/system-pointer.yaml)
-uses MMF's CG pointer-delta path and screen normalization. `pointer_scale: 0.95`
+uses MMF's CG pointer-delta path and screen normalization. The example keeps
+middle native and assigns rear-side click to Mission Control and rear-side drag
+to continuous Mission Control / Spaces. `pointer_scale: 0.95`
 reduces continuous-gesture input by 5%; `activation_pixels: 7` starts a drag only
 after more than seven pixels. **While a TAIDU remapped button is held, another
 mouse or trackpad can also move an eligible gesture.** Buttons and wheel remain
@@ -211,12 +215,12 @@ Wheel source is never inferred from X/Y. One-way, nonblocking input IPC carries
 the initial baseline, button changes and receiver-mode motion with a remap button held;
 unchanged ordinary movement/wheel adds no messages or acknowledgement wait.
 
-`status --json` reports button/movement/drag observations from target reports
-and wheel observations from attributed system events. Observations do not prove
+`status --json` reports button/movement/drag observations from the selected input
+stream and wheel observations from attributed system events. Observations do not prove
 complete future delivery. Invalid reports, lifecycle faults and marker routing
 overflow stop enhancements explicitly, balancing owned fallback output where
-possible. The complete-report path has automated coverage but still needs real
-hardware/application acceptance; see [validation](docs/validation.md).
+possible. See [validation](docs/validation.md) for completed checks and remaining
+physical acceptance.
 
 Signed 16-bit receiver motion is split into balanced signed 8-bit reports without
 discarding displacement. Splitting can change acceleration and timing; there is

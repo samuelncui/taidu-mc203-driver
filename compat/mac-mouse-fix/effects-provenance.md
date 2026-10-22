@@ -156,5 +156,6 @@ returns unknown and falls back to global defaults. Button/wheel rewriting is
 limited to the selected virtual sender; global gesture motion is the explicit
 system-mode exception described above. Modifier changes update session context.
 Other utilities sharing that same virtual service cannot be
-distinguished as separate physical sources. The unreleased current source still
-requires physical gesture/scroll acceptance; see [validation](../../docs/validation.md).
+distinguished as separate physical sources. Physical gesture/scroll acceptance
+and remaining interaction/lifecycle checks are recorded in
+[validation](../../docs/validation.md).
