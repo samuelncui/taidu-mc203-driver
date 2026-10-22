@@ -186,6 +186,41 @@ void button_overflow_reports_only_unconsumed_target_loss() {
         expect(sources,key,State::missing);
     }
 }
+void native_cg_first_retains_delivery_without_authorizing_markers() {
+    PointerSource sources;
+    uint64_t prior_order=0;
+    for (unsigned button=0;button<5;++button) {
+        const auto down=Key::button(700+button*2,button,true);
+        expect(sources,down,State::missing);
+        auto late=sources.observe(down,target,target);
+        expect_match(late,State::consumed,target,true);
+        assert(late.cg_first && late.cg_order>prior_order);
+        prior_order=late.cg_order;
+        const auto up=Key::button(701+button*2,button,false);
+        sources.observe(up,target,target);
+        const auto matched=sources.take(up);
+        expect_match(matched,State::unique,target,true);
+        assert(!matched.cg_first && matched.cg_order>prior_order);
+        prior_order=matched.cg_order;
+        // Late identities remain conflicts, not new authorization.
+        expect_match(sources.observe(down,foreign,target),State::consumed,0,true);
+        const auto conflict=sources.take(down);
+        assert(conflict.cg_first && conflict.cg_order<prior_order);
+    }
+    sources.clear();
+    const auto next=Key::button(800,0,true);
+    sources.observe(next,target,target);
+    const auto matched=sources.take(next);
+    assert(!matched.cg_first && matched.cg_order>prior_order);
+    for (unsigned marker=5;marker<8;++marker) {
+        const auto key=Key::button(900+marker,marker,true);
+        expect(sources,key,State::missing);
+        expect_match(sources.observe(key,target,target),State::unique,target,true);
+        const auto value=sources.take(key);
+        expect_match(value,State::unique,target,true);
+        assert(!value.cg_first && !value.cg_order);
+    }
+}
 }
 
 int main() {
@@ -195,5 +230,6 @@ int main() {
     capacity_and_lifecycle();
     axis_pressure_does_not_age_buttons();
     button_overflow_reports_only_unconsumed_target_loss();
+    native_cg_first_retains_delivery_without_authorizing_markers();
     std::puts("pointer source tests passed");
 }

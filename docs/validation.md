@@ -206,3 +206,25 @@ removed after review.
 `make benchmark` measures the production input service, local IPC and a fake
 counting/splitting sink. It checks bytes/order/totals but excludes USB, Karabiner,
 CG processing and application delivery. It is not an end-to-end latency test.
+
+## Native callback history failure
+
+After the 0.2.7 acceptance check, gestures stopped during normal use. Status
+still reported Accessibility granted, the same active revision and receiver
+forwarding, but button observation had faulted with
+`Pending target button identity evidence was evicted`. A graceful helper restart
+restored active enhancements without a replug, permission change or YAML change.
+
+The exact live callback sequence was not captured. An inert regression reproduced
+the same failure with 40 ordinary left clicks whose anonymous CG edges arrived
+before their HID callbacks. The old matcher retained those late identities as
+unconsumed transitions and stopped enhancements when the 64-entry cache expired.
+
+The 0.2.8 fix retains exact CG-first native keys as consumed history and reconciles
+late target identity in CG delivery order. Tests cover both edge callback orders,
+late aliases, source conflicts, consumed foreign replay, observer removal,
+same-button queue ordering and balancing after genuine pending-evidence loss.
+The regression failed before the fix; both focused suites and `make -j4 check`
+passed afterward. No desktop input was injected by these tests. The candidate is
+signed with the existing certificate; installation and physical acceptance are
+not implied by this offline result.
