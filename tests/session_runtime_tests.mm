@@ -349,6 +349,29 @@ void permission_loss_during_gesture_then_grant() {
     assert(session_test::executions.size() == 3);
 }
 
+void withdrawn_readiness_cancels_before_forcing_marker_release() {
+    Harness h; h.activate(); assert(h.latest_context().ready==1);
+    h.effect(ActionType::mission_control_spaces,Phase::begin);
+    session_test::pointer_busy=true;
+    const auto cancelled=session_test::cancellations;
+    const auto configured=session_test::pointer_configurations;
+    session_test::pointer_available=false;
+    h.pump(.1);
+    // This context can force root's marker Up. Recognition must already be
+    // stopped, so that release cannot finish a click or a directional action.
+    assert(h.latest_context().ready==0);
+    assert(session_test::cancellations==cancelled+1 && !session_test::pointer_busy);
+    h.effect(ActionType::back);
+    assert(session_test::executions.size()==1);
+    session_test::pointer_available=true;
+    h.pump(.6);
+    assert(h.latest_context().ready==1);
+    assert(session_test::pointer_configurations==configured+1);
+    h.effect(ActionType::mission_control_spaces,Phase::begin);
+    h.effect(ActionType::mission_control_spaces,Phase::end);
+    assert(session_test::executions.size()==3);
+}
+
 void nonpermission_failure_requires_apply() {
     Harness h; h.activate(); h.latest_context();
     session_test::fail_action = true;
@@ -568,6 +591,7 @@ int main() {
         permission_queries_do_not_scale_with_gesture_input();
         status_separates_activation_from_input_evidence();
         permission_loss_during_gesture_then_grant();
+        withdrawn_readiness_cancels_before_forcing_marker_release();
         nonpermission_failure_requires_apply();
         actor_handles_permission_and_capability_requests();
         prepare_waits_for_effect_idle_and_activation_saves();

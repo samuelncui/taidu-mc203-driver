@@ -13,7 +13,7 @@ Button button_at(size_t index) { return static_cast<Button>(index + 1); }
 // Independently implemented from the behavior of Mac Mouse Fix 2.2.5
 // (Noah Nuebling, MIT): ButtonTriggerGenerator, ButtonTriggerHandler,
 // ButtonLandscapeAssessor and ModifiedDrag. The fixed 0.25-second recognition
-// window matches that reference; drag activation uses configured raw counts.
+// window matches that reference; drag activation uses the configured motion units.
 ButtonEngine::ButtonEngine(const Config &config) : config_(config) {}
 
 bool ButtonEngine::idle() const {
@@ -251,7 +251,9 @@ void ButtonEngine::move(int x, int y, EngineResult &result) {
     } else {
         state.x += x;
         state.y += y;
-        if (std::max(std::abs(state.x), std::abs(state.y)) <= config_.gestures.activation_counts) return;
+        const unsigned activation = config_.gestures.motion_source == GestureMotion::system_pointer ?
+            config_.gestures.activation_pixels : config_.gestures.activation_counts;
+        if (std::max(std::abs(state.x), std::abs(state.y)) <= activation) return;
         for (size_t i = 0; i < states_.size(); ++i) {
             if (i == owner || states_[i].drag == missing) continue;
             cancel_drag(i, result);

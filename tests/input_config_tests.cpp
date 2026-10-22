@@ -2,6 +2,7 @@
 #include "../src/input_config.hpp"
 #include "../src/button_engine.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <filesystem>
@@ -37,10 +38,15 @@ static std::string rejects(const std::string &yaml, const char *part) {
 static void gesture_configuration() {
     const Config defaults = default_config();
     assert(defaults.gestures.activation_counts == 50 && defaults.gestures.full_swipe_counts == 1200);
+    assert(defaults.gestures.motion_source == GestureMotion::receiver);
+    assert(defaults.gestures.activation_pixels == 7 && defaults.gestures.pointer_scale == .95);
     const Config omitted = parse_config("version: 1\n");
     const Config empty = parse_config("version: 1\ngestures: {}\n");
-    for (const Config *config : {&omitted, &empty})
+    for (const Config *config : {&omitted, &empty}) {
         assert(config->gestures.activation_counts == 50 && config->gestures.full_swipe_counts == 1200);
+        assert(config->gestures.motion_source == GestureMotion::receiver);
+        assert(config->gestures.activation_pixels == 7 && config->gestures.pointer_scale == .95);
+    }
     const auto activation_only = parse_config("version: 1\ngestures: {activation_counts: 1}\n");
     assert(activation_only.gestures.activation_counts == 1 && activation_only.gestures.full_swipe_counts == 1200);
     const auto swipe_only = parse_config("version: 1\ngestures: {full_swipe_counts: 1000000}\n");
@@ -60,7 +66,7 @@ static void gesture_configuration() {
     for (const char *fields : {"activation_counts: 50, full_swipe_counts: 50", "activation_counts: 51, full_swipe_counts: 50",
                                "activation_counts: 1200", "full_swipe_counts: 50"})
         rejects(std::string("version: 1\ngestures: {") + fields + "}\n", "activation_counts must be less than full_swipe_counts");
-    for (const char *field : {"activation_counts", "full_swipe_counts"}) {
+    for (const char *field : {"activation_counts", "full_swipe_counts", "activation_pixels"}) {
         for (const char *value : {"-1", "+50", "1.5", "1e3", "0x32", "true", "null", "''"})
             rejects(std::string("version: 1\ngestures: {") + field + ": " + value + "}\n", "expected a decimal integer");
         for (const char *value : {"[]", "{}"})
@@ -68,7 +74,44 @@ static void gesture_configuration() {
     }
     for (const char *value : {"[]", "true", "null"})
         rejects(std::string("version: 1\ngestures: ") + value + "\n", "$.gestures: expected a mapping");
-    for (const char *alias : {"activation_threshold", "activation_pixels", "full_swipe_pixels", "pointer_units"})
+    for (const auto &[name, source] : {std::pair{"receiver", GestureMotion::receiver},
+                                      std::pair{"system_pointer", GestureMotion::system_pointer}}) {
+        const auto config = parse_config(std::string("version: 1\ngestures: {motion_source: ") + name + "}\n");
+        assert(config.gestures.motion_source == source);
+    }
+    for (const char *value : {"raw", "pointer", "System_Pointer", "true", "null", "''"})
+        rejects(std::string("version: 1\ngestures: {motion_source: ") + value + "}\n", "expected receiver or system_pointer");
+    for (const char *value : {"[]", "{}"})
+        rejects(std::string("version: 1\ngestures: {motion_source: ") + value + "}\n", "expected a scalar");
+    for (unsigned pixels : {1u, 7u, 10000u})
+        assert(parse_config("version: 1\ngestures: {activation_pixels: " + std::to_string(pixels) + "}\n").gestures.activation_pixels == pixels);
+    for (const char *value : {"0", "10001", "4294967296"})
+        rejects(std::string("version: 1\ngestures: {activation_pixels: ") + value + "}\n", "integer outside 1..10000");
+    for (const auto &[text, expected] : {std::pair{"0.01", .01}, std::pair{"0.95", .95},
+                                       std::pair{"1", 1.0}, std::pair{"2.5", 2.5},
+                                       std::pair{"10", 10.0}, std::pair{"1e-2", .01}})
+        assert(parse_config(std::string("version: 1\ngestures: {pointer_scale: ") + text + "}\n").gestures.pointer_scale == expected);
+    for (const char *value : {"0", "-0", "-0.95", "10.01", "nan", ".nan", "NaN", "inf", ".inf",
+                               "-inf", "infinity", "1e309", "1e-9999", "0.95x", "0x1p0", "'0.95 '", "true", "null", "''"})
+        rejects(std::string("version: 1\ngestures: {pointer_scale: ") + value + "}\n", "expected a finite decimal in 0 < pointer_scale <= 10");
+    for (const char *value : {"[]", "{}"})
+        rejects(std::string("version: 1\ngestures: {pointer_scale: ") + value + "}\n", "expected a scalar");
+    const auto system = parse_config(read("config/examples/system-pointer.yaml"));
+    assert(system.gestures.motion_source == GestureMotion::system_pointer);
+    assert(system.gestures.activation_pixels == 7 && system.gestures.pointer_scale == .95);
+    assert(system.bindings.size() == 4 && system.buttons[2] == ButtonMode::remap);
+    assert(system.bindings[0].button == Button::middle && system.bindings[0].trigger == Trigger::click &&
+           system.bindings[0].action.type == ActionType::original_click);
+    assert(system.bindings[1].button == Button::middle && system.bindings[1].trigger == Trigger::drag &&
+           system.bindings[1].action.type == ActionType::mission_control_spaces);
+    assert(std::none_of(system.bindings.begin(), system.bindings.end(), [](const Binding &rule) { return rule.trigger == Trigger::hold; }));
+    ButtonEngine system_engine(system);
+    assert(system_engine.process({button_mask(Button::middle)}, 0, 0).effects.empty());
+    assert(system_engine.tick(1).effects.empty()); // Holding still must not invoke Mission Control.
+    const auto click = system_engine.process({0}, 0, 1.1);
+    assert(click.effects.size() == 1 && click.effects[0].action.type == ActionType::original_click);
+    assert(click.effects[0].phase == Phase::once && system_engine.idle());
+    for (const char *alias : {"activation_threshold", "full_swipe_pixels", "pointer_units"})
         rejects(std::string("version: 1\ngestures: {") + alias + ": 50}\n", "unknown field");
     rejects("version: 1\ngesture: {activation_counts: 50}\n", "unknown field");
     rejects("version: 1\ngestures: {activation_counts: 50, activation_counts: 100}\n", "duplicate key");
@@ -208,6 +251,8 @@ int main() {
     assert(loaded.bindings[1].button == Button::front_side && loaded.bindings[1].action.type == ActionType::forward);
     assert(loaded.scroll.pixels_per_step == 40 && loaded.scroll.smooth && loaded.scroll.reverse);
     assert(loaded.gestures.activation_counts == 50 && loaded.gestures.full_swipe_counts == 1200);
+    assert(loaded.gestures.motion_source == GestureMotion::receiver && loaded.buttons[2] == ButtonMode::passthrough);
+    assert(loaded.gestures.activation_pixels == 7 && loaded.gestures.pointer_scale == .95);
     gesture_configuration();
     for (unsigned pixels = 20; pixels <= 80; ++pixels)
         assert(parse_config("version: 1\nscroll: {pixels_per_step: " + std::to_string(pixels) + "}").scroll.pixels_per_step == pixels);

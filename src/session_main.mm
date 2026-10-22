@@ -308,6 +308,11 @@ public:
             if (ready && !pending_ && !pointer_configured_ && pointer_.idle()) {
                 pointer_.configure(active_); pointer_configured_ = true;
             }
+            if (!ready && last_ready_ == 1) {
+                // Context 0 can force marker releases in the receiver. Cancel
+                // recognition first; those releases must not complete actions.
+                pointer_.stop(); pointer_configured_ = false; effects_.cancel();
+            }
             if (uint32_t(ready) != last_ready_ || time - context_at_ >= 0.5) {
                 ContextWire context{uint32_t(ready)};
                 receiver_.send(MessageType::context, bytes(context));

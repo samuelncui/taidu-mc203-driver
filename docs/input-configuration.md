@@ -181,6 +181,7 @@ Gesture distance has its own configuration, independent of scroll settings:
 
 ```yaml
 gestures:
+  motion_source: receiver
   activation_counts: 50
   full_swipe_counts: 1200
 ```
@@ -208,6 +209,39 @@ the activation threshold selects the dominant axis (horizontal on a tie).
 50 是本项目的起点，不能据此声称与 MMF 的指针阈值等价；1200 是完整横向连续滑动的
 初始距离。数值越小越灵敏，实际手感随鼠标 DPI 改变；普通光标和滚动速度不受影响。
 
+For pointer-relative gestures, opt in with the
+[system-pointer example](../config/examples/system-pointer.yaml):
+
+```yaml
+gestures:
+  motion_source: system_pointer
+  activation_pixels: 7
+  pointer_scale: 0.95
+```
+
+This mode uses CG pointer deltas, the same input as MMF 2.2.5. Activation is
+strictly greater than `activation_pixels` (integer 1–10000, default 7).
+`pointer_scale` is a finite decimal greater than zero and at most 10; 1 is the
+MMF gain and 0.95 reduces continuous-gesture input by 5%. Both axes use MMF's
+unique-Spaces factor divided by main-screen width plus 63. Raw-count settings
+do not scale this mode. Directional drags use the pixel activation threshold;
+the scale applies only to continuous `mission_control_spaces` output.
+
+**Motion is global while a source-verified TAIDU remapped button is held.**
+Another mouse or trackpad can therefore move an eligible TAIDU gesture during
+that interval. Foreign buttons and wheel events are not remapped. Press,
+movement and release recognition share CG ordering; raw reports cannot add
+distance or invent a system-mode transition. Raw edges authorize the matching
+CG marker; queued CG inputs retain order/time until that edge arrives. Pending
+transitions block configuration changes. Shutdown cancels pending releases.
+Outside the held interval, global
+movement does not enter recognition. Keep `motion_source: receiver` for strict
+motion isolation. The default remains receiver mode with native middle.
+
+系统模式按系统位移计算，`pointer_scale: 0.95` 表示把 MMF 的连续手势输入降低 5%。
+按住 TAIDU 手势键时，其他鼠标或触控板的移动也可能推动该手势；其他设备的按键和
+滚轮不参与映射。上下动画由 Dock 解释，输入比例不等于每帧画面位移的精确比例。
+
 ## Project extension: actions by drag direction
 
 The [directional gesture example](../config/examples/directional-gestures.yaml)
@@ -215,7 +249,7 @@ binds four different actions to middle-button drags. Add `direction: up`, `down`
 `left` or `right` to a `trigger: drag` binding. These bindings accept discrete
 actions, including a keyboard shortcut, but not `mission_control_spaces`.
 
-The first movement crossing the configured `gestures.activation_counts`
+The first movement crossing the selected source's activation threshold
 raw-count threshold locks the dominant direction (horizontal on a tie).
 The action runs once when the physical
 button is released; later movement does not change the selected direction or
@@ -347,9 +381,9 @@ commits only with buttons released. Ordinary native input continues during this
 exchange. Applying a configuration does not restart USB acquisition.
 
 The existing root capture path owns device validation and ordinary forwarding.
-The session recognizes button and drag gestures from complete, ordered reports
-from the TAIDU receiver. Gesture recognition does not infer raw motion from
-macOS pointer events or correlate separate button and movement callbacks. The
+Receiver mode recognizes button and drag gestures from complete, ordered reports
+from the TAIDU receiver. System-pointer mode instead recognizes source-verified
+TAIDU marker transitions and held-interval global movement in one CG stream. The
 continuous Dock output combines selected-axis movement once per session tick
 (approximately 120 Hz), preserving total displacement and flushing before
 release. It does not post two synthetic events for every raw USB movement report.

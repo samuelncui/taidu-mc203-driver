@@ -318,6 +318,46 @@ session   875c6b4b38ed7d3957a0a63216844426fd852362e469953ebc9b15b5714bb3ad
 
 Read-only review of the complete candidate diff found no actionable defects.
 
+## System pointer input (0.2.6 candidate)
+
+The user accepted global CG movement during a TAIDU gesture-button hold and
+requested 0.95 of MMF's pointer-relative input. The new explicit
+`gestures.motion_source: system_pointer` uses CG deltas, strict >7-pixel
+activation, and Spaces / (main-screen width +63) normalization with one
+`pointer_scale` multiplier. Receiver mode remains the default; native middle,
+native pointer forwarding and source-isolated wheel transformation are unchanged.
+
+Intercepted effect tests replace the process-local main-screen query with a
+2000-point fixture. Both axes and gains0.5/0.95/1 produce the independently
+expected offsets and completion velocities; raw full-swipe distance does not
+change system-mode output. Callback tests exercise target marker buttons,
+global held-interval movement, foreign-event preservation, raw-motion exclusion,
+both release orders and fallback cancellation. Actual local IPC/fake sink tests
+show1000 held system-mode motion frames still forwarded completely without1000
+unneeded raw-motion messages. Baseline and button edges still reach the helper.
+
+Review identified pending-CG configuration, forced-release and native/fallback
+ordering boundaries. The Session readiness and native ordering regressions
+failed before their fixes, then passed. New callback cases cover both edge
+orders, queued native releases, overflow and raw-first identity conflicts.
+Session cancels before Context0; cleanup preserves native output without
+completing pending remap actions. Final read-only review found no further
+actionable defects.
+
+The final integrated `make -j4 check build/gesture-trace` passed on 2026-10-22.
+The native-Keychain smoke test is skipped by that gate; separate strict app
+signature/policy checks confirm the same certificate-pinned requirement as
+the installed version. Checked 0.2.6 build8 SHA-256:
+
+```text
+receiver  db88e49474458312045c94b01ee6a8c096a305fedd45c6cc711eeb224cc9f9df
+session   63260dfa87d7d327dd9d98ac830d25c97fbbe8613c412539a17c53ff586a28e7
+```
+
+This verifies construction and lifecycle behavior, not desktop gesture feel.
+At this checkpoint production remains0.2.5 with normal middle passthrough;
+0.2.6 physical acceptance is pending.
+
 ## Process-cost benchmark
 
 The revised benchmark passed on 2026-10-22 with `clang++ -std=c++23 -O2`.

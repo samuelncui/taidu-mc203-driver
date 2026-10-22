@@ -188,8 +188,10 @@ struct InputService::Impl {
         physical = frame.buttons; blocked &= physical; retained_sources &= physical;
         map_buttons(frame);
         TargetReportWire packet = encode(frame);
+        const bool raw_motion = active_config.gestures.motion_source == GestureMotion::receiver &&
+            (frame.buttons & 0xe0u) && (frame.x || frame.y);
         if (enabled && !prepared_sent && peer.connected() &&
-            (!raw_sent || raw_buttons != frame.buttons || ((frame.buttons & 0xe0u) && (frame.x || frame.y)))) {
+            (!raw_sent || raw_buttons != frame.buttons || raw_motion)) {
             // Queue before native output so report edges and configuration
             // barriers share the authenticated channel's ordering.
             if (peer.send(MessageType::target_report, bytes(packet))) {
@@ -204,7 +206,7 @@ struct InputService::Impl {
             }
         }
         // Motion and wheel stay in the same ordered virtual HID report. The
-        // helper recognizes buttons/gestures from complete target reports;
+        // helper receives button state and receiver-mode gesture motion above;
         // wheel transformation retains its separate macOS event path.
         return emit(packet);
     }

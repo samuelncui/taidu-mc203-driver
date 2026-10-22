@@ -555,6 +555,7 @@ static void supported_binding_matrix() {
 static void raw_gesture_activation_counts() {
     auto config = mapped({rule(Button::middle, Trigger::drag, 1, ActionType::mission_control_spaces)});
     config.gestures.activation_counts = 50;
+    config.gestures.activation_pixels = 1000; // Receiver mode uses raw counts only.
     ButtonEngine engine(config);
     assert(engine.process({4}, 0, 0).effects.empty());
     assert(engine.process({4, 49, -10}, 0, .01).effects.empty());
@@ -565,6 +566,31 @@ static void raw_gesture_activation_counts() {
     auto change = engine.process({4, 3, 2}, 0, .04);
     effect(change, ActionType::mission_control_spaces, Phase::change);
     assert(change.effects[0].x == 3 && change.effects[0].y == 2);
+}
+static void system_gesture_activation_pixels() {
+    auto config = mapped({rule(Button::middle, Trigger::drag, 1, ActionType::mission_control_spaces)});
+    config.gestures.motion_source = GestureMotion::system_pointer;
+    config.gestures.activation_counts = 1000; // System mode uses pixels only.
+    config.gestures.activation_pixels = 7;
+    for (bool horizontal : {false, true}) for (int sign : {-1, 1}) {
+        ButtonEngine engine(config);
+        const auto frame = [&](int distance) {
+            return Frame{4, horizontal ? distance * sign : 0, horizontal ? 0 : distance * sign};
+        };
+        assert(engine.process({4}, 0, 0).effects.empty());
+        assert(engine.process(frame(6), 0, .01).effects.empty());
+        assert(engine.process(frame(1), 0, .02).effects.empty()); // Exactly 7 does not activate.
+        const auto begin = engine.process(frame(1), 0, .03);
+        effect(begin, ActionType::mission_control_spaces, Phase::begin);
+        assert(begin.effects[0].x == (horizontal ? 8 * sign : 0));
+        assert(begin.effects[0].y == (horizontal ? 0 : 8 * sign));
+        const auto change = engine.process(frame(2), 0, .04);
+        effect(change, ActionType::mission_control_spaces, Phase::change);
+        assert(change.effects[0].x == (horizontal ? 2 * sign : 0));
+        assert(change.effects[0].y == (horizontal ? 0 : 2 * sign));
+        effect(engine.process({0}, 0, .05), ActionType::mission_control_spaces, Phase::end);
+        assert(engine.idle());
+    }
 }
 static void benchmark() {
     constexpr unsigned reports = 600000;
@@ -627,6 +653,6 @@ int main(int argc, char **argv) {
     drags(); ordered_modifiers(); simultaneous_and_context_transitions(); drag_owner_handoff(); config_and_validation();
     mmf_unbound_modifier_semantics();
     directional_drags(); directional_drag_groups(); directional_drag_cancellation();
-    supported_binding_matrix(); raw_gesture_activation_counts();
+    supported_binding_matrix(); raw_gesture_activation_counts(); system_gesture_activation_pixels();
     std::cout << "button engine tests passed\n";
 }

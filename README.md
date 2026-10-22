@@ -189,17 +189,26 @@ Avoid having another mouse utility transform the same virtual mouse output.
 The receiver sends native mappings and private markers (HID buttons 6/7/8)
 through virtual HID. It also forwards complete frames over the existing
 authenticated socket for button/gesture recognition, before motion splitting.
-Other mice and global CG movement never supply gesture distance. `gestures.activation_counts` (default
+In the default `receiver` mode, other mice and global CG movement never supply
+gesture distance. `gestures.activation_counts` (default
 50) and `gestures.full_swipe_counts` (default 1200) use raw counts and depend on
 DPI; they do not claim MMF pointer-unit equivalence. Smaller values increase
 sensitivity. Native pointer and scroll speed keep their existing paths.
+
+The opt-in [system-pointer configuration](config/examples/system-pointer.yaml)
+uses MMF's CG pointer-delta path and screen normalization. `pointer_scale: 0.95`
+reduces continuous-gesture input by 5%; `activation_pixels: 7` starts a drag only
+after more than seven pixels. **While a TAIDU remapped button is held, another
+mouse or trackpad can also move an eligible gesture.** Buttons and wheel remain
+source-scoped. Each mode recognizes press, movement and release in its own
+ordered stream; system mode does not add raw receiver movement a second time.
 
 The source-scoped CGHID tap hides private markers, delivers unclaimed button
 fallbacks and transforms wheel input. Anonymous buttons need an exact target
 HID timestamp/button/transition match; anonymous fallback drag repair also needs
 the noncoalesced flag. Other, ambiguous and unmatched events pass unchanged.
 Wheel source is never inferred from X/Y. One-way, nonblocking input IPC carries
-the initial baseline, button changes and motion with a remap button held;
+the initial baseline, button changes and receiver-mode motion with a remap button held;
 unchanged ordinary movement/wheel adds no messages or acknowledgement wait.
 
 `status --json` reports button/movement/drag observations from target reports
