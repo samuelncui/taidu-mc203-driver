@@ -225,7 +225,61 @@ session. Installed hashes and version matched; staged/previous app and receiver
 temporary files were absent after success. The restarted helper reported
 `accessibility: true` without a prompt, toggle or TCC reset. Default configuration
 remained active; receiver status was `needs-replug`. Physical gesture acceptance
-remains pending until fresh insertion and the user's hand-following check.
+was subsequently attempted in confirmed 2.4 GHz mode. The first insertion
+acquired all three interfaces and passed descriptor checks, then failed the
+immediate `configurationOne` ownership check. The old diagnostic does not
+distinguish an absent property from zero. A second insertion reached forwarding,
+and the user confirmed ordinary clicks worked again.
+
+At the unchanged temporary distance of 300 raw counts, the user reported that
+vertical response improved but remained substantially worse than MMF, with
+horizontal response too fast. This rejects 0.2.4 as acceptable hand-following.
+The normal-middle configuration was restored after the trial.
+
+A subsequent 120-second observer run saw target XY callbacks but no target
+marker edges or either PID-filtered Dock event stream. The user's comparison
+reply arrived after that run ended and native middle was restored: TAIDU had
+no gesture response while the other MMF mouse worked normally. The TAIDU result
+cannot be attributed to the active gesture implementation, and the empty Dock
+streams cannot locate the remaining delay. That attempt is not acceptance or
+latency evidence.
+
+## Startup timing and MMF edge alignment (0.2.5 candidate)
+
+Initial configuration publication may now settle from absent/zero to one while
+all three interfaces are held, within the original 100 ms acquisition budget.
+Unsupported values are rejected, and strict ownership checks still run before
+forwarding and during operation. The native run-loop regression first failed
+under immediate-check behavior, then passed publication, remaining-budget,
+timeout, unsupported value, signal, removal, invalidation and sleep cases.
+This addresses the observed startup call path; physical timing remains unverified.
+
+Pinned MMF 2.2.5 protocol facts also exposed three edge mismatches, now covered
+with intercepted output: ignore perpendicular-only Changed updates, cancel an
+Ended request when origin/last-delta signs differ including zero, and clear exit
+velocity after cancellation before its duplicate. Explicit cancellation remains
+stronger than upstream. A new regression failed before repair; all cases pass.
+These fixes do not establish the cause of the user's remaining vertical delay.
+
+`make -j4 check build/gesture-trace` passed for this candidate. The optional
+`gesture-trace` tool observes the unique virtual pointing device and one chosen
+producer PID without input injection or permission prompts. It reports 10 ms
+callback-arrival bins, phase counts and event fields; this is not USB-to-display
+latency. Private capture logs and MMF preferences are not repository artifacts.
+The source-PID field difference from upstream is being tested separately by a
+bounded private tap; no experimental PID override is part of production source.
+
+The 0.2.5 candidate is not installed. The production receiver/helper remain the
+checked 0.2.4 artifacts above.
+
+Checked candidate SHA-256:
+
+```text
+receiver  cd477e18cefdd255d572920b24927413b3ce54db78bfd7d68b6d173db6c97426
+session   8b143e2ad4e53e4210d2ed733cbb2771a88f0fc920d9eab8887ad6a18def4f42
+```
+
+Read-only review of the complete candidate diff found no actionable defects.
 
 ## Process-cost benchmark
 
@@ -608,7 +662,7 @@ its own input transformations; it does not claim native MMF device integration.
 | --- | --- |
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
 | Remapped short middle click | Both middle_click and original_click on middle accepted; their equivalent output and all original-button selections are automated-tested; no further duplicate physical click test |
-| Continuous middle drag | 0.2.2 failed hand-following at both distances. 0.2.4 passed checks/review and is installed with retained permission; fresh insertion and physical acceptance are pending |
+| Continuous middle drag | 0.2.4 improved but failed MMF parity: vertical remains slow, horizontal too fast at 300 raw counts. Default middle restored after the rejected trial; targeted protocol testing continues |
 | Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; 0.2.2 source is installed but not physically accepted |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |

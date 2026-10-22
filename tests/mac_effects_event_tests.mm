@@ -408,6 +408,42 @@ void continuous_dock() {
     assert(effects.idle());
 }
 
+void dock_axis_and_completion_edges() {
+    Config config;
+    MacEffects effects(config);
+    const auto start_vertical = [&] {
+        clear_events();
+        assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
+        assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,20)));
+        assert(posted.size()==2);
+    };
+    start_vertical();
+    const double initial_velocity=number(posted[0].event,124)*100;
+    // Perpendicular-only movement must not emit another Changed pair or erase
+    // the last selected-axis delta used for completion velocity.
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,10,0)));
+    assert(posted.size()==2);
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
+    assert(integer(posted[2].event,132)==4 && std::abs(number(posted[2].event,129)-initial_velocity)<1e-6);
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1));
+
+    start_vertical();
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-20)));
+    assert(number(posted[2].event,124)==0);
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
+    assert(integer(posted[4].event,132)==8 && number(posted[4].event,129)<0);
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1));
+    assert(integer(posted[6].event,132)==8 && number(posted[6].event,129)==0);
+
+    start_vertical();
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::cancel)));
+    assert(integer(posted[2].event,132)==8 && number(posted[2].event,129)>0);
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1));
+    assert(integer(posted[4].event,132)==8 && number(posted[4].event,129)==0);
+    assert(effects.idle());
+    clear_events();
+}
+
 void high_rate_output_does_not_query_permissions() {
     Config config; config.scroll.smooth = true; config.scroll.reverse = false;
     MacEffects effects(config);
@@ -730,7 +766,8 @@ int main() { @autoreleasepool {
     assert(dlsym(RTLD_DEFAULT,"CVDisplayLinkStart") == reinterpret_cast<void *>(&CVDisplayLinkStart));
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRegisterReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRegisterReconfigurationCallback));
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRemoveReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRemoveReconfigurationCallback));
-    symbolic_hotkeys(); navigation_and_zoom(); continuous_dock(); high_rate_output_does_not_query_permissions();
+    symbolic_hotkeys(); navigation_and_zoom(); continuous_dock(); dock_axis_and_completion_edges();
+    high_rate_output_does_not_query_permissions();
     mouse_keyboard_consumer(); wheel(); display_cadence_and_failure();
     ordered_scroll_modifiers(); display_topology_and_callback_shutdown();
     clear_events(); permission = false;
