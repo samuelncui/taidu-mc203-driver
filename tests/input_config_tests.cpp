@@ -190,9 +190,9 @@ static void shipped_gesture_middle_click(const Config &config) {
     // Chrome link. This proves recognition only; macOS delivery is a separate boundary.
     ButtonEngine engine(config);
     const auto down = engine.process({button_mask(Button::middle)}, 0, 0);
-    assert(down.effects.empty() && down.pointer.buttons == 0);
+    assert(down.effects.empty() && engine.native_buttons() == 0);
     const auto up = engine.process({0}, 0, .1);
-    assert(up.pointer.buttons == 0 && up.effects.size() == 1);
+    assert(engine.native_buttons() == 0 && up.effects.size() == 1);
     assert(up.effects[0].action.type == ActionType::middle_click);
     assert(up.effects[0].button == Button::middle && up.effects[0].phase == Phase::once);
     assert(engine.tick(.5).effects.empty() && engine.idle());

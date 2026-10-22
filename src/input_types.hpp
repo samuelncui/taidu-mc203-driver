@@ -92,8 +92,6 @@ struct Effect {
     double x = 0, y = 0;
 };
 struct EngineResult {
-    Frame pointer;
-    bool emit_pointer = false;
     std::vector<Effect> effects;
 };
 

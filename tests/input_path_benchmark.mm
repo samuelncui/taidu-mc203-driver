@@ -108,12 +108,6 @@ struct Harness {
         probe = &output;
         manual_time = 1000;
         try {
-            // Establish the sink's startup release before timing a held-button
-            // workload, just as the receiver does before forwarding input.
-            const Raw idle{};
-            SplitReport initial;
-            check(output.gate.convert(idle.data(), idle.size(), initial) == FrameResult::send,
-                  "cannot arm benchmark pointer sink");
             if (mode == Mode::direct) return;
             char path[] = "/tmp/mc203se-benchmark-XXXXXX";
             const char *created = mkdtemp(path);
