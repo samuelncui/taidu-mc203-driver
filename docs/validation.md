@@ -6,20 +6,25 @@ experiments remain in Git; this page records the current state.
 
 ## Installed and checked state
 
-The installed runtime is **0.2.6 / build 8**, from implementation commit
-`f0d058b`, on Apple silicon / macOS 26.6.2. Installed artifacts matched the
+The installed runtime is **0.2.7 / build 9**, from implementation commit
+`83d7993`, with installer fix `3b7d672`, on Apple silicon / macOS 26.6.2.
+Installed artifacts match the
 checked, certificate-signed build:
 
 ```text
 receiver  db88e49474458312045c94b01ee6a8c096a305fedd45c6cc711eeb224cc9f9df
-session   63260dfa87d7d327dd9d98ac830d25c97fbbe8613c412539a17c53ff586a28e7
+session   4256fa712696f562352ed36088f2a58f63943e93cf4359cb9751c35d183b8d64
 ```
 
-A fresh insertion in confirmed 2.4 GHz mode acquired all three receiver
+The prior 0.2.6 fresh insertion in confirmed 2.4 GHz mode acquired all three receiver
 interfaces (`heldMask=7`, `hidMask=0`) without USB control writes. The receiver
 reached `forwarding`, with Accessibility retained, no pending revision and no
 runtime error. One insertion was sufficient. Repeated certificate-signed
 upgrades retained permission without a TCC reset or another user grant.
+
+The 0.2.7 upgrade also retained Accessibility and the active YAML revision below,
+with no pending configuration or runtime error. The receiver is waiting for the
+requested fresh insertion; its physical input check is pending.
 
 The active [system-pointer configuration](../config/examples/system-pointer.yaml)
 uses `pointer_scale: 0.95` and activation strictly above 7 system-pointer units.
@@ -35,10 +40,11 @@ This button reassignment passed configuration/recognition checks and activated
 without USB reacquisition or a permission change. Physical gesture acceptance
 below used the same output path on middle before that reassignment.
 
-The local 0.2.7 / build 9 candidate additionally repairs startup-load failure,
+The installed 0.2.7 / build 9 additionally repairs startup-load failure,
 resumed configuration preparation and installer publication rollback, and removes
-the repeated tap-state RPC described below. These fixes are **not installed**;
-the currently usable mouse was left running during review and cleanup.
+the repeated tap-state RPC described below. The same certificate-pinned identity
+was verified before and after replacement. One temporary checked 0.2.6 rollback
+copy is retained until the physical check completes.
 
 ## Automated checks
 
@@ -58,7 +64,7 @@ invalid-argument checks passed without capture or injection. The 10 CLI, 23
 packaging, 9 signing-policy (one optional native smoke skipped) and 4 signing-setup
 tests passed. Separate signature-policy comparison confirmed that the candidate
 still satisfies the installed certificate-pinned requirement. Checked 0.2.7
-build 9 artifacts, not installed:
+build 9 artifacts, matching the installation:
 
 ```text
 receiver  db88e49474458312045c94b01ee6a8c096a305fedd45c6cc711eeb224cc9f9df
@@ -134,8 +140,8 @@ mouse was in Bluetooth mode. It is not used as receiver evidence. The controlled
 
 ## Remaining work
 
-1. Install the reviewed source fixes as a paired receiver/session update, then
-   check ordinary input and retained authorization after one fresh insertion.
+1. Complete the installed 0.2.7 physical input check after one fresh insertion;
+   retained authorization is already confirmed.
 2. Run one orthogonal interaction check: distinguish click levels, hold, drag,
    one keyboard modifier and one ordered mouse chord. Test four directional
    actions and cancellation once; do not repeat each output on every button.
@@ -181,6 +187,12 @@ were normal runloop wait. Session readiness called that RPC about 120 times per
 second. The source fix removes the repeated query, keeping initial verification,
 disabled callbacks and cleanup. This is evidence of unnecessary work on the
 event thread, not proof of the cause or duration of any individual user stall.
+
+A matching three-second read-only sample of the installed 0.2.7 helper observed
+2,609 main-thread samples, including Session polling and no tap-state RPC stack.
+At that point the helper had active configuration and permission, while the
+receiver still awaited insertion. This checks removal of the readiness hot poll,
+not active-input latency or disappearance of intermittent stalls.
 
 No receiver/backend input failure appeared in the inspected 35-minute runtime
 log. Backend report submission does not wait for acknowledgements; IPC is
