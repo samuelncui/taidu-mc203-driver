@@ -298,7 +298,16 @@ The 0.2.5 candidate at `cbf1f40` was installed through the reused administrative
 session. Installed version and both hashes match below; the helper reported
 `accessibility: true` with the unchanged certificate requirement, without a
 permission prompt, toggle or TCC reset. The unchanged 300-count trial configuration
-is active. Receiver acquisition and physical gesture acceptance remain pending.
+was used for the physical trial. A single replug acquired all three interfaces:
+the configuration property was initially absent, then read back as one before
+forwarding. The user reported that both vertical and horizontal gestures now
+felt too fast, noticeably exceeding pointer movement, and requested about 95%
+of pointer speed. This is not acceptance of MMF-like tracking. The callback
+trace is incomplete: interrupting its `tee` pipeline stopped the log sink before
+the deferred summary was written. It cannot establish measured latency or
+event-count improvement. Both capture processes ended; normal-middle
+configuration was restored and forwarding/permission verified. No source-PID
+override was active in this trial.
 
 Checked candidate SHA-256:
 
