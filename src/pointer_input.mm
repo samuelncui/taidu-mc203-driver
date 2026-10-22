@@ -2,7 +2,7 @@
 #include "pointer_input.hpp"
 #include "button_engine.hpp"
 #include "pointer_source.hpp"
-#include "motion_continuity.hpp"
+#include "target_report.hpp"
 #include "input_policy.hpp"
 #include "input_wire.hpp"
 #import <IOKit/IOKitLib.h>
@@ -10,7 +10,7 @@
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <algorithm>
-#include <limits>
+#include <deque>
 #include <stdexcept>
 #include <utility>
 
@@ -103,16 +103,18 @@ struct PointerInput::Impl {
     IOHIDManagerRef button_manager = nullptr;
     uint64_t button_device = 0;
     PointerSource sources;
-    MotionContinuity continuity;
+    struct MarkerDecision { unsigned number; bool down, forward; };
+    struct MarkerEvent { PointerSource::Key key; CGEventRef event; };
+    std::deque<MarkerDecision> decisions;
+    std::deque<MarkerEvent> marker_events;
     std::array<Observation, unsigned(Family::count)> observed{};
-    std::optional<Effect> active_drag;
     CopyHID copy_hid = reinterpret_cast<CopyHID>(dlsym(RTLD_DEFAULT, "CGEventCopyIOHIDEvent"));
     SenderID sender_id = reinterpret_cast<SenderID>(dlsym(RTLD_DEFAULT, "IOHIDEventGetSenderID"));
     uint64_t sender = 0;
-    uint8_t held = 0, native = 0, fallback = 0;
+    uint8_t held = 0, report_native = 0, native = 0, fallback = 0;
     uint32_t flags = 0;
     double sender_check_at = 0;
-    bool failed = false, configured = false, needs_motion = false;
+    bool failed = false, configured = false;
     std::string error, diagnostic;
     Impl(EffectSink effect_sink, WheelSink wheel_sink, ModifierSink modifier_sink, Clock time)
         : effects(std::move(effect_sink)), wheel(std::move(wheel_sink)),
@@ -142,35 +144,69 @@ struct PointerInput::Impl {
         // Session handles failure by stopping and balancing only owned output.
         fail("Target button identity evidence lost; restart enhancements");
     }
-    bool cancel_recognition(double time) {
-        // Only synthetic recognition is cancelled. Already-delivered native
-        // fallback holds retain their real release path.
-        (void)engine.cancel_recognition(time);
-        fallback = engine.native_buttons();
-        if (active_drag) {
-            auto cancel = *active_drag; cancel.phase = Phase::cancel;
-            active_drag.reset();
-            if (!effects(cancel)) return fail("Cannot cancel incomplete pointer gesture");
-        }
-        return true;
-    }
-    bool cancel_incomplete(double time) {
-        observed[unsigned(Family::dragged)] = Observation::fault;
-        diagnostic = "Target motion has no attributed system event; gesture cancelled";
-        return cancel_recognition(time);
-    }
-    bool deliver(const EngineResult &result, double time, uint64_t stamp = UINT64_MAX) {
-        const bool acts = std::any_of(result.effects.begin(),result.effects.end(),
-            [](const Effect &effect) { return effect.phase != Phase::cancel; });
-        if (needs_motion && acts && continuity.pending(stamp)) {
-            return cancel_incomplete(time);
-        }
+    bool deliver(const EngineResult &result, double) {
         for (const auto &effect : result.effects) {
             if (!effects(effect)) return fail("Cannot execute remapped pointer action");
-            if (effect.phase == Phase::begin) active_drag = effect;
-            else if (effect.phase == Phase::end || effect.phase == Phase::cancel) active_drag.reset();
         }
         return true;
+    }
+    void clear_markers() {
+        for (const auto &entry : marker_events) CFRelease(entry.event);
+        marker_events.clear(); decisions.clear();
+    }
+    void flush_markers() {
+        while (!failed && !marker_events.empty()) {
+            const auto entry = marker_events.front();
+            auto decision = std::find_if(decisions.begin(),decisions.end(),
+                [&](const MarkerDecision &value) { return value.number == entry.key.detail && value.down == entry.key.down; });
+            if (decision == decisions.end()) return;
+            const bool forward = decision->forward;
+            decisions.erase(decision); marker_events.pop_front();
+            if (forward) {
+                const unsigned physical = entry.key.detail - 3;
+                const uint8_t bit = uint8_t(1u << physical), before = native | fallback;
+                if (entry.key.down) fallback |= bit; else fallback &= uint8_t(~bit);
+                if ((before ^ (native | fallback)) & bit) {
+                    CGEventSetIntegerValueField(entry.event,kCGMouseEventButtonNumber,physical);
+                    CGEventSetType(entry.event,entry.key.down ? kCGEventOtherMouseDown : kCGEventOtherMouseUp);
+                    CGEventPost(kCGSessionEventTap,entry.event);
+                }
+            }
+            CFRelease(entry.event);
+        }
+    }
+    void target_report(std::string_view payload) {
+        auto &s = *this;
+        if (s.failed || !s.configured) return;
+        TargetReport value;
+        if (!decode_target_report(reinterpret_cast<const uint8_t *>(payload.data()),payload.size(),value)) {
+            s.observed[unsigned(Family::buttons)] = Observation::fault;
+            s.diagnostic = "Invalid report from authenticated receiver";
+            s.fail("Target report stream failed; restart enhancements"); return;
+        }
+        try {
+            const double time = s.clock();
+            const uint8_t before = s.held, before_native = s.engine.native_buttons();
+            s.held = value.markers & remap_sources(s.config);
+            s.report_native = value.native;
+            const auto result = s.engine.process({s.held,value.x,value.y},s.flags,time);
+            const uint8_t after_native = s.engine.native_buttons();
+            for (unsigned physical = 2; physical < 5; ++physical) {
+                const uint8_t bit = uint8_t(1u << physical);
+                if (!((before ^ s.held) & bit)) continue;
+                const bool down = (s.held & bit) != 0;
+                if (s.decisions.size() == 64) {
+                    s.diagnostic = "Pending target marker decisions overflowed";
+                    s.fail("Target marker delivery stalled; restart enhancements"); return;
+                }
+                s.decisions.push_back({physical + 3,down,((down ? after_native : before_native) & bit) != 0});
+            }
+            if (before != s.held) s.observed[unsigned(Family::buttons)] = Observation::observed;
+            if (value.x || value.y)
+                s.observed[unsigned(s.held ? Family::dragged : Family::movement)] = Observation::observed;
+            if (s.failed || !s.deliver(result,time)) return;
+            s.flush_markers();
+        } catch (const std::exception &) { s.fail("Cannot process target input report"); }
     }
     bool validate_sender(double time) {
         if (!tap || time < sender_check_at) return true;
@@ -193,7 +229,6 @@ struct PointerInput::Impl {
             const auto stamp = IOHIDValueGetTimeStamp(value);
             const auto id = button_device_id(IOHIDElementGetDevice(element));
             s.sources.observe(PointerSource::Key::motion(stamp),id,s.button_device);
-            if (id == s.button_device && IOHIDValueGetIntegerValue(value)) s.continuity.observe(stamp);
         }
     }
     static void button_removed(void *context, IOReturn, void *, IOHIDDeviceRef device) {
@@ -262,7 +297,8 @@ struct PointerInput::Impl {
             IOHIDManagerUnscheduleFromRunLoop(button_manager, runloop, kCFRunLoopCommonModes);
             CFRelease(button_manager);
         }
-        button_manager = nullptr; button_device = 0; sources.clear(); continuity.clear();
+        clear_markers();
+        button_manager = nullptr; button_device = 0; sources.clear();
         source = nullptr; tap = nullptr; runloop = nullptr; sender = 0; sender_check_at = 0;
     }
     static CGEventRef callback(CGEventTapProxy, CGEventType type, CGEventRef event, void *context) {
@@ -282,20 +318,27 @@ struct PointerInput::Impl {
                 const auto key = PointerSource::Key::button(CGEventGetTimestamp(event), unsigned(button), down(type));
                 // A directly identified CG event may precede its HID alias.
                 // Remember it as consumed so that alias cannot look pending.
-                if (sender && sender == s.sender) s.sources.observe(key,s.button_device,s.button_device);
-                observed = s.sources.take(key);
+                const bool eligible = sender ? sender == s.sender :
+                    CGEventGetIntegerValueField(event,kCGEventSourceUnixProcessID) == 0;
+                if (eligible) {
+                    if (sender) s.sources.observe(key,s.button_device,s.button_device);
+                    observed = s.sources.take(key);
+                }
                 s.check_button_evidence();
             }
         } else if (movement(type)) {
             // Dragged events can lose the embedded sender too. Exact HID
             // identity authorizes the system pointer delta, never raw counts
             // or all movement during a held-button window.
-            observed = s.sources.take(PointerSource::Key::motion(CGEventGetTimestamp(event)));
+            const bool eligible = sender ? sender == s.sender :
+                CGEventGetIntegerValueField(event,kCGEventSourceUnixProcessID) == 0;
+            if (eligible) observed = s.sources.take(PointerSource::Key::motion(CGEventGetTimestamp(event)));
         }
         Origin origin = Origin::unknown;
         if (sender) origin = sender == s.sender ? Origin::target : Origin::other;
         else if (CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID) == 0 &&
-                 observed.state == PointerSource::State::unique)
+                 observed.state == PointerSource::State::unique &&
+                 (!movement(type) || (CGEventGetFlags(event) & kCGEventFlagMaskNonCoalesced)))
             origin = observed.source == s.button_device ? Origin::target : Origin::other;
         try { return s.process(event,{origin,observed},s.clock()); }
         catch (const std::exception &) { s.fail("Cannot process pointer input"); return event; }
@@ -304,6 +347,7 @@ struct PointerInput::Impl {
 PointerInput::PointerInput(EffectSink effects, WheelSink wheel, ModifierSink modifiers, Clock clock)
     : impl_(std::make_unique<Impl>(std::move(effects), std::move(wheel), std::move(modifiers), clock)) {}
 PointerInput::~PointerInput() { stop(); }
+void PointerInput::target_report(std::string_view payload) { impl_->target_report(payload); }
 bool PointerInput::ready(const Config &candidate) {
     auto &s = *impl_;
     if (!needs_tap(candidate)) return true;
@@ -319,6 +363,10 @@ bool PointerInput::ready(const Config &candidate) {
     s.sender = unique_sender();
     if (!s.sender) { s.error = "Expected one matching Karabiner virtual pointing service"; return false; }
     s.sender_check_at = s.clock() + .5;
+    // Bootstrap modifiers already held when the observer starts. Subsequent
+    // changes come only from delivered keyboard flagsChanged events, never
+    // from sampling global state during a report/animation callback.
+    s.flags = modifiers(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState));
     s.runloop = CFRunLoopGetCurrent();
     if (!s.open_buttons()) { s.close_tap(); return false; }
     CGEventMask mask = CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged) |
@@ -340,9 +388,7 @@ void PointerInput::configure(const Config &config) {
     auto &s = *impl_;
     if (!idle()) throw std::logic_error("pointer configuration requires idle input");
     s.engine.configure(config); s.config = config; s.failed = false; s.configured = true; s.error.clear(); s.diagnostic.clear();
-    s.needs_motion = std::any_of(config.bindings.begin(),config.bindings.end(),
-        [](const Binding &binding) { return binding.trigger == Trigger::drag; });
-    s.sources.clear(); s.continuity.clear(); s.observed = {};
+    s.sources.clear(); s.clear_markers(); s.observed = {};
     if (!needs_tap(config)) s.close_tap();
 }
 bool PointerInput::tick(double time) {
@@ -358,11 +404,13 @@ void PointerInput::stop() {
     const double time = s.clock();
     (void)s.deliver(s.engine.cancel(time),time);
     (void)s.engine.process({}, 0, s.clock());
-    s.held = s.native = s.fallback = 0; s.flags = 0;
-    s.active_drag.reset();
+    s.held = s.report_native = s.native = s.fallback = 0; s.flags = 0;
     s.failed = false; s.configured = false;
 }
-bool PointerInput::idle() const { return !impl_->held && !impl_->native && impl_->engine.idle(); }
+bool PointerInput::idle() const {
+    return !impl_->held && !impl_->report_native && !impl_->native && !impl_->fallback &&
+        impl_->decisions.empty() && impl_->marker_events.empty() && impl_->engine.idle();
+}
 const std::string &PointerInput::error() const { return impl_->error; }
 const std::string &PointerInput::diagnostic() const { return impl_->diagnostic; }
 std::array<PointerInput::Observation, unsigned(PointerInput::Family::count)> PointerInput::observations() const {
@@ -384,16 +432,14 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
         attribution.match.state == PointerSource::State::ambiguous &&
         CGEventGetIntegerValueField(event,kCGEventSourceUnixProcessID) == 0) {
         s.observation(event,Observation::fault);
-        s.diagnostic = "Conflicting target input identity; gesture cancelled";
-        if (!s.engine.idle()) (void)s.cancel_recognition(time);
+        s.diagnostic = "Conflicting system pointer identity";
         // An ambiguous release cannot be rewritten or left as a live owned
         // hold. Session failure closes the tap and balances only our fallback
         // output; the unknown event itself remains untouched.
-        if ((down(type) || up(type)) && (s.held || s.native || s.fallback))
+        if ((down(type) || up(type)) && (s.native || s.fallback || !s.marker_events.empty()))
             s.fail("Target button identity conflict; restart enhancements");
     }
     if (attribution.origin != Origin::target) return event;
-    s.flags = modifiers(CGEventGetFlags(event));
     if (type == kCGEventScrollWheel) {
         if (s.failed || !needs_scroll_output(s.config) || CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous)) return event;
         if (!s.wheel(event, time)) s.fail("Cannot transform pointer wheel input");
@@ -413,35 +459,21 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
         const uint8_t bit = uint8_t(1u << physical);
         if (!(remap_sources(s.config) & bit)) return event;
         if (s.failed) return nullptr; // Keep already-owned marker transitions private.
-        const uint8_t before = s.native | s.fallback;
-        if (down(type) && !s.held) s.continuity.begin(CGEventGetTimestamp(event));
-        if (down(type)) s.held |= bit; else s.held &= uint8_t(~bit);
-        // Release can postpone a click for a multi-click rule. Resolve known
-        // gaps before ending its epoch, even when this frame emits no effect.
-        if (!s.held && s.needs_motion && s.continuity.pending(CGEventGetTimestamp(event)) &&
-            !s.cancel_incomplete(time)) {
-            s.continuity.end(CGEventGetTimestamp(event)); return nullptr;
+        if (attribution.match.state == PointerSource::State::consumed) return nullptr;
+        if (s.marker_events.size() == 64) {
+            s.fail("Target marker report delivery stalled; restart enhancements"); return nullptr;
         }
-        auto result = s.engine.process({s.held}, s.flags, time);
-        const bool delivered = s.deliver(result,time,CGEventGetTimestamp(event));
-        if (!s.held) s.continuity.end(CGEventGetTimestamp(event));
-        if (!delivered) return nullptr;
-        s.fallback = s.engine.native_buttons();
-        if (!((before ^ (s.native | s.fallback)) & bit)) return nullptr;
-        CGEventSetIntegerValueField(event, kCGMouseEventButtonNumber, physical);
-        CGEventSetType(event, down(type) ? kCGEventOtherMouseDown : kCGEventOtherMouseUp);
-        return event;
+        const auto copy = CGEventCreateCopy(event);
+        if (!copy) { s.fail("Cannot retain target marker event"); return nullptr; }
+        try {
+            s.marker_events.push_back({PointerSource::Key::button(CGEventGetTimestamp(event),unsigned(number),down(type)),copy});
+        } catch (...) { CFRelease(copy); throw; }
+        s.flush_markers();
+        return nullptr;
     }
     if (movement(type)) {
-        s.continuity.confirm(CGEventGetTimestamp(event));
-        const int64_t x = CGEventGetIntegerValueField(event, kCGMouseEventDeltaX);
-        const int64_t y = CGEventGetIntegerValueField(event, kCGMouseEventDeltaY);
-        if (x < std::numeric_limits<int>::min() || x > std::numeric_limits<int>::max() ||
-            y < std::numeric_limits<int>::min() || y > std::numeric_limits<int>::max()) {
-            s.fail("Pointer movement exceeds supported range");
-        } else if (!s.failed) {
-            (void)s.deliver(s.engine.process({s.held, int(x), int(y)}, s.flags, time),time,CGEventGetTimestamp(event));
-        }
+        // Recognition is driven only by complete target reports. In particular,
+        // a coalesced/anonymous global delta cannot add distance to a gesture.
         // The HID state contains private markers but not rewritten fallback
         // holds. Preserve existing native drags (including another device's
         // hold); repair marker drags and movement while a fallback is held.

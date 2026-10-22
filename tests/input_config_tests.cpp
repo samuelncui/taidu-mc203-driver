@@ -4,6 +4,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <set>
@@ -31,6 +32,55 @@ static std::string rejects(const std::string &yaml, const char *part) {
         return error.what();
     }
     return {};
+}
+
+static void gesture_configuration() {
+    const Config defaults = default_config();
+    assert(defaults.gestures.activation_counts == 50 && defaults.gestures.full_swipe_counts == 1200);
+    const Config omitted = parse_config("version: 1\n");
+    const Config empty = parse_config("version: 1\ngestures: {}\n");
+    for (const Config *config : {&omitted, &empty})
+        assert(config->gestures.activation_counts == 50 && config->gestures.full_swipe_counts == 1200);
+    const auto activation_only = parse_config("version: 1\ngestures: {activation_counts: 1}\n");
+    assert(activation_only.gestures.activation_counts == 1 && activation_only.gestures.full_swipe_counts == 1200);
+    const auto swipe_only = parse_config("version: 1\ngestures: {full_swipe_counts: 1000000}\n");
+    assert(swipe_only.gestures.activation_counts == 50 && swipe_only.gestures.full_swipe_counts == 1000000);
+    for (const auto &[activation, swipe] : {std::pair{1u, 50u}, std::pair{49u, 50u},
+                                           std::pair{10000u, 1000000u}, std::pair{50u, 1200u}}) {
+        const auto config = parse_config("version: 1\ngestures: {activation_counts: " + std::to_string(activation) +
+            ", full_swipe_counts: " + std::to_string(swipe) + "}\n");
+        assert(config.gestures.activation_counts == activation && config.gestures.full_swipe_counts == swipe);
+        assert(config.scroll.pixels_per_step == defaults.scroll.pixels_per_step);
+        assert(config.scroll.smooth == defaults.scroll.smooth && config.scroll.reverse == defaults.scroll.reverse);
+    }
+    for (const char *value : {"0", "10001", "4294967296", "999999999999999999999999999999999999"})
+        rejects(std::string("version: 1\ngestures: {activation_counts: ") + value + "}\n", "$.gestures.activation_counts: integer outside 1..10000");
+    for (const char *value : {"49", "1000001", "4294967296", "999999999999999999999999999999999999"})
+        rejects(std::string("version: 1\ngestures: {full_swipe_counts: ") + value + "}\n", "$.gestures.full_swipe_counts: integer outside 50..1000000");
+    for (const char *fields : {"activation_counts: 50, full_swipe_counts: 50", "activation_counts: 51, full_swipe_counts: 50",
+                               "activation_counts: 1200", "full_swipe_counts: 50"})
+        rejects(std::string("version: 1\ngestures: {") + fields + "}\n", "activation_counts must be less than full_swipe_counts");
+    for (const char *field : {"activation_counts", "full_swipe_counts"}) {
+        for (const char *value : {"-1", "+50", "1.5", "1e3", "0x32", "true", "null", "''"})
+            rejects(std::string("version: 1\ngestures: {") + field + ": " + value + "}\n", "expected a decimal integer");
+        for (const char *value : {"[]", "{}"})
+            rejects(std::string("version: 1\ngestures: {") + field + ": " + value + "}\n", "expected a scalar");
+    }
+    for (const char *value : {"[]", "true", "null"})
+        rejects(std::string("version: 1\ngestures: ") + value + "\n", "$.gestures: expected a mapping");
+    for (const char *alias : {"activation_threshold", "activation_pixels", "full_swipe_pixels", "pointer_units"})
+        rejects(std::string("version: 1\ngestures: {") + alias + ": 50}\n", "unknown field");
+    rejects("version: 1\ngesture: {activation_counts: 50}\n", "unknown field");
+    rejects("version: 1\ngestures: {activation_counts: 50, activation_counts: 100}\n", "duplicate key");
+    rejects("version: 1\ngestures: {}\ngestures: {}\n", "duplicate key");
+    rejects("version: 1\ngestures: {activation_counts: &count 50}\n", "anchors");
+    unsigned examples = 0;
+    for (const auto &file : std::filesystem::directory_iterator("config/examples")) {
+        if (file.path().extension() != ".yaml") continue;
+        (void)parse_config(read(file.path().c_str()));
+        ++examples;
+    }
+    assert(examples > 0);
 }
 
 static void directional_bindings() {
@@ -157,6 +207,8 @@ int main() {
     assert(loaded.bindings[0].button == Button::rear_side && loaded.bindings[0].action.type == ActionType::back);
     assert(loaded.bindings[1].button == Button::front_side && loaded.bindings[1].action.type == ActionType::forward);
     assert(loaded.scroll.pixels_per_step == 40 && loaded.scroll.smooth && loaded.scroll.reverse);
+    assert(loaded.gestures.activation_counts == 50 && loaded.gestures.full_swipe_counts == 1200);
+    gesture_configuration();
     for (unsigned pixels = 20; pixels <= 80; ++pixels)
         assert(parse_config("version: 1\nscroll: {pixels_per_step: " + std::to_string(pixels) + "}").scroll.pixels_per_step == pixels);
     assert(loaded.applications.size() == 4 && defaults.applications.size() == 4);

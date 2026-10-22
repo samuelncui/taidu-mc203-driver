@@ -20,9 +20,6 @@ public:
     EngineResult process(const Frame &frame, uint32_t modifiers, double now);
     EngineResult tick(double now);
     EngineResult cancel(double now);
-    // Discard recognition without releasing native/fallback holds. Cancelled
-    // recognition stays ignored until its physical sources are released.
-    EngineResult cancel_recognition(double now);
     bool idle() const;
     uint8_t native_buttons() const; // Physical source bits, before native targets.
     void configure(const Config &config); // Requires idle(); otherwise throws.

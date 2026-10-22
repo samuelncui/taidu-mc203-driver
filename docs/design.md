@@ -38,13 +38,15 @@ native-bound test.
 MC203SE receiver → three interfaces held by adapter
                 → interrupt IN 0x81, eight-byte default mouse report
                 → native button mapping / remap-source markers 6/7/8
+                   ↳ selected pre-split frames → authenticated session socket
+                                              → button/gesture recognition
+                                              → macOS desktop / gesture events
                 → bounded movement splitting → official Karabiner daemon
                 → official VirtualHIDDevice driver → macOS HID
-                → exact-sender user-session CGHID tap → applications
-                                      ↳ button/gesture recognition, wheel transform
-                                      ↳ macOS desktop / gesture events
+                → source-scoped CGHID tap → marker/wheel handling → applications
 
 Receiver ↔ authenticated local session helper: configuration, readiness, status
+Receiver → authenticated local session helper: selected complete input frames
 CLI      ↔ local session helper: control queries and configuration
 ```
 
@@ -76,103 +78,91 @@ initial held-button reports until all buttons have been released.
 ## Configuration and user-session actions
 
 The root receiver owns USB capture and native mappings. It places remapped
-middle/rear/front sources on fixed HID buttons 6/7/8, keeping their transitions,
-motion and wheel in the same virtual-HID stream. The logged-in user's helper
-uses an exact-sender `kCGHIDEventTap` for ordered button recognition, pointer-space
-gestures and system-wheel transformations. Its control socket carries no raw
-motion, button or wheel frames. YAML parsing and application queries do not run
-inside the USB callback; ordinary reports require no helper round trip.
-
-The tap identifies exactly one matching Karabiner virtual pointing service by
-product, vendor/product IDs and usage, then checks each pointer event's HID
-sender ID. Anonymous kernel button events instead require an exact match to a
-read-only HID button observation: original timestamp, button number and direction.
-Only the selected virtual device's registry ID is eligible. Multiple object
-references to that same ID are aliases; different observed sources sharing one
-key are ambiguous and pass unchanged. Movement and dragged events use a separate
-exact-timestamp key backed by relative X/Y observations; wheel events still
-require a direct sender and cannot borrow axis evidence. The matcher keeps
-separate 64-record button and axis caches, so movement cannot evict a pending
-button release. It consumes each match once, retains consumed records to reject
-replay, evicts whole keys and clears on configuration/device lifecycle changes.
-Directly identified CG buttons are remembered as consumed even before their HID
-aliases arrive. Losing an unconsumed target button record fails enhancements
-explicitly; orderly shutdown balances only the helper's delivered fallback holds.
-It never guesses from temporal proximity or reattributes nonzero-sender or
-process-generated events. On the tested macOS, HID-head button timestamps are
-raw Mach ticks matching IOHIDValue; session timestamps have already changed.
-The helper requires a live tap, permission and one matching virtual service for
-readiness; it does not require manual movement at startup. It rechecks service
-identity every 0.5 seconds. Other senders pass through; modifier
-changes update session context. Accessibility permission and private source APIs
-are required. Missing/ambiguous devices, a changed service or a disabled tap
-prevent readiness or fail enhancements. An unmatched individual event passes
-unchanged rather than matching an arbitrary mouse.
-This identifies the virtual service, not individual physical mice behind another
-utility sharing that same service; avoid transforming the same output elsewhere.
+middle/rear/front sources on fixed HID buttons 6/7/8, preserving them with motion
+and wheel in the virtual-HID stream. Ordinary pointer input requires no helper
+round trip. The existing authenticated socket also carries selected complete
+receiver frames to the session: the first active baseline, button changes, and
+X/Y while a remap marker is held. Unchanged ordinary movement, wheel and native
+button dragging add no messages. Sends are one-way and nonblocking; native
+output never waits for a helper acknowledgement.
 
 ### Input provenance and interaction cancellation
 
-Physical drag acceptance exposed an incomplete contract: a recognized press can
-enter the recognizer while anonymous motion passes unchanged. On release, the
-recognizer interprets the missing motion as no motion and emits a click. The
-single `observed_sender` readiness flag also lets one identified event stand in
-for every input family. Action tests with a supplied sender bypass this failure.
+The receiver already owns the exact physical USB source. After validating and
+mapping its eight-byte frame, it sends those same bytes to the session before
+native output splits X/Y into signed-byte fragments. This preserves signed
+16-bit raw movement and the complete button state. The session accepts input
+only from its UID-0-authenticated receiver connection, after configuration
+activation and outside a prepare barrier. Its user-facing CLI socket cannot
+inject input. The decoder requires eight bytes and a zero reserved second byte;
+HID markers 6/7/8 become physical middle/rear/front in the recognizer.
 
-The input callback now owns attribution and recognition; there is no public
-entry accepting a pretrusted sender. Classification distinguishes target, other
-and unknown input, retaining exact-match conflict evidence. A direct nonzero
-sender is authoritative. Unknown and foreign events pass unchanged and cannot
-advance target recognition. Callback tests use this same boundary.
+**Receiver frames are the only button/gesture recognition stream.**
+Each report supplies marker state and X/Y together. Report order determines
+press, motion and release; CG movement cannot add distance, release a button or
+turn missing movement into a click. No one-to-one HID/CG motion relation is
+assumed. A malformed report, stream error, changed/removed target or disabled
+tap stops enhancements and orderly shutdown cancels an active gesture once.
+Other mice never enter the receiver's captured USB stream. Channel failure or
+queue exhaustion disables new remap output; a still-held consumed source stays
+suppressed until release, and existing native holds retain their release path.
 
-Status separates configuration activation from five input observations:
-buttons, ordinary movement, dragged movement, vertical wheel and horizontal
-wheel. Each starts `unobserved`; target input makes its family `observed`, while
-a detected conflict or motion gap makes it `fault` until configuration resets.
-`input_diagnostic` explains a detected failure. One observed button cannot
-certify motion or wheel delivery.
+Gesture distance uses raw counts, with `gestures.activation_counts` and
+`gestures.full_swipe_counts`. It depends on DPI and is independent of macOS
+pointer acceleration; this is an explicitly accepted departure from MMF 2.2.5's
+active pointer-unit path. Native pointer motion and the existing wheel path are
+unchanged. Keyboard modifiers bootstrap from current flags when the tap opens;
+subsequent changes use delivered `flagsChanged` events on the same session loop.
+Report and display callbacks never resample global keyboard state. This does
+not claim a universal ordering contract between separate keyboard/mouse queues.
 
-During a held remap-source button, a bounded continuity ledger records nonzero
-target HID movement and exact attributed CG confirmations, accepting either
-arrival order. Before an action, timer decision or final release, already
-observed movement without confirmation cancels recognition. Final release retires
-only timestamps through that release; already-buffered later observations and
-confirmations belong to future presses. Evicted pending evidence is retained as
-a bounded timestamp interval, including loss before a CG press arrives. Only
-intersecting interaction decisions are cancelled; gaps within that interval can
-be conservatively rejected. Released timestamps cannot return through late HID
-aliases. Gesture distances still use macOS-processed deltas; raw HID counts are
-only evidence.
+The session independently selects exactly one Karabiner VirtualHIDPointing 1.8.0
+device/service by product, vendor/product IDs and usage, deduplicating registry
+aliases. Its nonexclusive HID value observer and CGHID tap hide private markers, deliver unclaimed
+native fallback holds, and selectively replace wheel input. A direct nonzero
+HID sender is authoritative. Anonymous kernel buttons require an exact
+HID timestamp/button/direction match to the selected registry ID. The matcher
+keeps separate bounded button/axis evidence, rejects consumed aliases and never
+uses nearest-time or held-window attribution. Foreign/synthetic events cannot
+consume a pending target button record. Other, ambiguous and unmatched CG
+input passes unchanged. Wheel transformation requires its own direct sender;
+X/Y evidence never authorizes a wheel.
 
-Cancellation discards pending clicks, holds and directions, and cancels an
-actually started continuous output exactly once. It preserves already delivered
-native/fallback holds and their physical releases. A target-involved identity
-conflict on an owned button fails enhancements explicitly, allowing orderly
-shutdown to balance fallback holds instead of leaving a stuck press. An unknown
-global event without target evidence cannot cancel a target interaction.
+A report decides whether each private button transition represents an unclaimed
+native fallback. Up to 64 such decisions and 64 positively attributed CG marker
+copies can wait for their counterpart in either callback order. The bridge pairs
+transitions by physical button and direction, preserving each button's sequence;
+it does not compare receiver and virtual-HID timestamps. Matching copies
+preserve original fields, are rewritten to their physical button and posted at
+the session tap only when a fallback transition changes the delivered hold.
+Consumed transitions stay private. Overflow fails explicitly; pending releases
+are never evicted silently. Shutdown releases only delivered fallback holds not
+also held by this virtual device's native input, then drops queued copies.
+This small bridge concerns button transitions, not gesture distance or motion.
 
-These guarantees cover evidence already received by the callback. They do not
-establish macOS callback ordering, one-to-one delivery or the impossibility of a
-later cross-device collision. Coalescing may conservatively cancel valid motion;
-late evidence arriving after an action cannot undo that action. The matcher is
-therefore not a general proof of complete input. There is no arbitrary timeout
-or global unknown-event count used to assign other mice's events to TAIDU.
+CG motion is used only for fallback drag-type repair. Anonymous motion must have
+both exact target evidence and the noncoalesced flag; a matching timestamp alone
+cannot establish the source of every contribution to a coalesced delta.
+Unattributed motion is left untouched. Native passthrough/button modes retain
+real HID holds; fallback drags through an unattributed system event are not a
+substitute for those native modes.
 
-Retain macOS-processed pointer units for MMF behavior. Moving recognition directly
-to raw USB would establish source identity but change gesture distance and DPI
-behavior. A device-scoped, system-accelerated HID stream is a research candidate,
-not a qualified implementation. The bounded read-only `hid-stream-probe` saw
-service callbacks but no positive target movement control while the receiver
-was unavailable; this does not establish accelerated units or permission to
-receive them. Wheel replacement additionally needs a way to suppress only the
-corresponding original wheel event. No extra driver is installed for this probe.
+Status separates configuration activation from buttons, movement, dragged input
+and both wheel axes. Button/motion observations come from the target report
+stream; wheel observations come from attributed CG input. Observed input is not
+a guarantee of future complete delivery. Diagnostics report actual stream or
+routing faults. Readiness needs permission, live observers/tap and a unique target,
+not manual movement. Service identity is rechecked every 0.5 seconds. CG routing
+cannot distinguish another utility writing to that same virtual service;
+avoid simultaneously transforming its output elsewhere.
 
-Automated callback checks cover direct, missing, foreign, ambiguous, replayed
-and synthetic identities; delayed click/hold, active drag and lifecycle
-cancellation; and unrelated-mouse activity during a target hold. They guarantee
-classification and cancellation given evidence, not the OS's delivery contract.
-This source change is not installed or physically accepted. Timestamp ordering,
-coalescing and usable continuous gestures remain an explicit acceptance gate.
+The superseded timestamp-continuity design required every raw movement to have
+an exact CG counterpart. Physical acceptance on 2026-10-22 triggered its known-gap
+cancellation despite a reacting gesture. Increasing its cache or accepting all
+movement during a hold would not fix that contract. The ledger and its special
+recognition-cancellation path have been removed. A device-scoped accelerated
+HID stream remains unqualified and Apple's monitor API requires a private
+entitlement; raw-report recognition avoids depending on it.
 
 Both control channels use bounded local Unix sockets with peer-UID checks. Only the
 current console user may configure the root receiver. A configuration is parsed

@@ -147,10 +147,13 @@ bool boolean(const Node &node, const std::string &path) {
 unsigned number(const Node &node, const std::string &path, unsigned min, unsigned max) {
     const auto &value = scalar(node, path);
     unsigned result = 0;
-    if (value.empty() || value.size() > 2) fail(node, path, "integer outside allowed range");
+    if (value.empty()) fail(node, path, "expected a decimal integer");
     for (char c : value) {
         if (c < '0' || c > '9') fail(node, path, "expected a decimal integer");
-        result = result * 10 + unsigned(c - '0');
+        const unsigned digit = unsigned(c - '0');
+        if (result > max / 10 || (result == max / 10 && digit > max % 10))
+            fail(node, path, "integer outside " + std::to_string(min) + ".." + std::to_string(max));
+        result = result * 10 + digit;
     }
     if (result < min || result > max) fail(node, path, "integer outside " + std::to_string(min) + ".." + std::to_string(max));
     return result;
@@ -304,6 +307,15 @@ void scroll(const Node &node, ScrollConfig &result) {
     if (const Node *v = field(node, "zoom_modifier")) result.zoom_modifier = boolean(*v, path + ".zoom_modifier");
 }
 
+void gestures(const Node &node, GestureConfig &result) {
+    const std::string path = "$.gestures";
+    mapping(node, path, {"activation_counts", "full_swipe_counts"});
+    if (const Node *v = field(node, "activation_counts")) result.activation_counts = number(*v, path + ".activation_counts", 1, 10000);
+    if (const Node *v = field(node, "full_swipe_counts")) result.full_swipe_counts = number(*v, path + ".full_swipe_counts", 50, 1000000);
+    if (result.activation_counts >= result.full_swipe_counts)
+        fail(node, path, "activation_counts must be less than full_swipe_counts");
+}
+
 } // namespace
 
 Config default_config() {
@@ -327,7 +339,7 @@ Config default_config() {
 
 Config parse_config(std::string_view yaml) {
     const Node root = Parser(yaml).document();
-    mapping(root, "$", {"version", "buttons", "bindings", "scroll", "applications"});
+    mapping(root, "$", {"version", "buttons", "bindings", "gestures", "scroll", "applications"});
     Config result = default_config();
     result.version = number(required(root, "version", "$"), "$.version", 1, 1);
     std::array<bool, 6> explicit_mode{};
@@ -398,6 +410,7 @@ Config parse_config(std::string_view yaml) {
             return result.buttons[index(entry.button)] != ButtonMode::remap;
         });
     }
+    if (const Node *v = field(root, "gestures")) gestures(*v, result.gestures);
     if (const Node *v = field(root, "scroll")) scroll(*v, result.scroll);
     if (const Node *apps = field(root, "applications")) {
         result.applications.clear();

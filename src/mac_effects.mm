@@ -204,8 +204,10 @@ struct MacEffects::Impl {
     Phase dock_end_phase = Phase::end;
     double dock_repeat_at = 0;
     int drag_axis = 0;
+    unsigned full_swipe_counts = 1200;
     double drag_origin = 0, drag_last = 0, drag_scale = 0;
-    explicit Impl(const Config &config) : scrolling(config), application_overrides(!config.applications.empty()) {}
+    explicit Impl(const Config &config) : scrolling(config), application_overrides(!config.applications.empty()),
+            full_swipe_counts(config.gestures.full_swipe_counts) {}
     ~Impl() {
         if (observing_displays) CGDisplayRemoveReconfigurationCallback(display_reconfigured, this);
         if (display_link) { CVDisplayLinkStop(display_link); CVDisplayLinkRelease(display_link); }
@@ -441,6 +443,7 @@ void MacEffects::configure(const Config &config) {
     std::lock_guard lock(impl_->scroll_mutex);
     impl_->scrolling.configure(config);
     impl_->application_overrides = !config.applications.empty();
+    impl_->full_swipe_counts = config.gestures.full_swipe_counts;
 }
 const std::string &MacEffects::error() const { return impl_->error; }
 bool MacEffects::idle() const {
@@ -494,15 +497,13 @@ bool MacEffects::execute(const Effect &effect) {
             const auto count = unique.count;
             CFRelease(spaces);
             if (!count) return s.fail("Spaces enumeration returned no Spaces");
-            const double width = NSScreen.mainScreen.frame.size.width;
-            if (!std::isfinite(width) || width <= 0) return s.fail("Main screen dimensions are unavailable");
-            s.drag_scale = (count <= 1 ? 2.0 : 1.0 + 1.0 / (count - 1)) / (width + 63.0);
+            s.drag_scale = (count <= 1 ? 2.0 : 1.0 + 1.0 / (count - 1)) / s.full_swipe_counts;
             if (s.dragging) s.dock(0, Phase::cancel);
             s.dragging = true; s.drag_started = false;
             s.drag_axis = std::abs(effect.x) >= std::abs(effect.y) ? 1 : 2;
             s.drag_origin = s.drag_last = 0;
-            // Crossing >7 pointer units selects the axis. MMF starts Dock
-            // motion on the following event, not with the threshold offset.
+            // Crossing the configured raw-count threshold selects the axis.
+            // Dock motion starts on the following event, without that offset.
             return true;
         }
         if (!s.dragging) return s.fail("Dock gesture change/end without begin");

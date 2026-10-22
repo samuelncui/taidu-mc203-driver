@@ -12,8 +12,7 @@ This unreleased implementation targets the input features of **Mac Mouse Fix
 2.2.5**, plus explicit native passthrough and native button interchange. The existing USB
 capture/forwarding core has user-confirmed left/right clicks and observed balanced
 HID transitions for all five buttons. The new configuration and recognition
-engines have automated tests; **the current pointer-tap gesture and scrolling
-paths still need physical acceptance**, along with unaccepted desktop actions.
+engines have automated tests; **the new complete-report recognition path still needs physical acceptance**, along with unaccepted desktop actions.
 Build success and an “available” capability are not proof of that acceptance. See
 [validation](docs/validation.md) and the [input feature reference](docs/input-configuration.md).
 
@@ -187,26 +186,28 @@ Avoid having another mouse utility transform the same virtual mouse output.
 
 ## Limits, diagnostics and removal
 
-The receiver sends native button mappings and private remap-source markers
-(HID buttons 6/7/8) through virtual HID with motion and wheel input. An exact-sender
-`CGHID` event tap in the user session handles button/gesture recognition and
-wheel transformations; local IPC carries control and status only. Gesture
-thresholds use macOS pointer deltas after system processing. Anonymous kernel
-button events require an exact HID timestamp/button/transition match to this
-virtual device's registry ID. Movement and dragged events use a separate exact
-relative-X/Y timestamp key. Other devices, ambiguous matches and unmatched
-events pass through the tap; no nearest-time matching is used. Anonymous wheel
-events are not inferred from X/Y records.
+The receiver sends native mappings and private markers (HID buttons 6/7/8)
+through virtual HID. It also forwards complete frames over the existing
+authenticated socket for button/gesture recognition, before motion splitting.
+Other mice and global CG movement never supply gesture distance. `gestures.activation_counts` (default
+50) and `gestures.full_swipe_counts` (default 1200) use raw counts and depend on
+DPI; they do not claim MMF pointer-unit equivalence. Smaller values increase
+sensitivity. Native pointer and scroll speed keep their existing paths.
 
-`status --json` reports `input_observations` separately for buttons, movement,
-dragged events and both wheel axes. `unobserved` means no attributed input has
-been seen since configuration; `observed` is evidence, not a delivery guarantee.
-`fault` and `input_diagnostic` identify a detected input problem. Known target
-motion gaps cancel synthetic recognition instead of becoming a click/hold, while
-already-delivered native fallback holds keep their release path. This protects
-observed gaps only: callback reordering and coalescing still require OS validation
-and may conservatively cancel a gesture. The new path is not physically accepted
-yet; see [validation](docs/validation.md).
+The source-scoped CGHID tap hides private markers, delivers unclaimed button
+fallbacks and transforms wheel input. Anonymous buttons need an exact target
+HID timestamp/button/transition match; anonymous fallback drag repair also needs
+the noncoalesced flag. Other, ambiguous and unmatched events pass unchanged.
+Wheel source is never inferred from X/Y. One-way, nonblocking input IPC carries
+the initial baseline, button changes and motion with a remap button held;
+unchanged ordinary movement/wheel adds no messages or acknowledgement wait.
+
+`status --json` reports button/movement/drag observations from target reports
+and wheel observations from attributed system events. Observations do not prove
+complete future delivery. Invalid reports, lifecycle faults and marker routing
+overflow stop enhancements explicitly, balancing owned fallback output where
+possible. The complete-report path has automated coverage but still needs real
+hardware/application acceptance; see [validation](docs/validation.md).
 
 Signed 16-bit receiver motion is split into balanced signed 8-bit reports without
 discarding displacement. Splitting can change acceleration and timing; there is

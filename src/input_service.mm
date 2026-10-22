@@ -29,6 +29,10 @@ Frame decode(const uint8_t *p) {
     auto s8 = [](uint8_t v) { return v >= 128 ? int(v) - 256 : int(v); };
     return {p[0], s16(p + 2), s16(p + 4), s8(p[6]), s8(p[7])};
 }
+TargetReportWire encode(Frame frame) {
+    return {frame.buttons, 0, uint8_t(frame.x), uint8_t(frame.x >> 8),
+        uint8_t(frame.y), uint8_t(frame.y >> 8), uint8_t(frame.wheel), uint8_t(frame.pan)};
+}
 } // namespace
 
 struct InputService::Impl {
@@ -42,6 +46,8 @@ struct InputService::Impl {
     uint8_t active_remaps = remap_sources(active_config);
     ContextWire context_state{};
     bool enabled = false, prepared_sent = false, commit_received = false, output_failed = false;
+    bool raw_sent = false;
+    uint8_t raw_buttons = 0;
     uint8_t physical = 0, native_sources = 0, emitted = 0, blocked = 0;
     uint8_t retained_sources = 0;
     std::array<Button, 5> retained_targets{};
@@ -58,20 +64,19 @@ struct InputService::Impl {
         catch (const std::exception &) { log("ENHANCEMENTS unavailable reason=control-socket"); }
     }
     double time() const { return options.clock(); }
-    bool emit(Frame frame) {
-        const uint8_t packet[] = {frame.buttons, 0, uint8_t(frame.x), uint8_t(frame.x >> 8),
-            uint8_t(frame.y), uint8_t(frame.y >> 8), uint8_t(frame.wheel), uint8_t(frame.pan)};
-        if (!sink(packet, sizeof(packet))) return false;
-        emitted = frame.buttons;
+    bool emit(const TargetReportWire &packet) {
+        if (!sink(packet.data(), packet.size())) return false;
+        emitted = packet[0];
         return true;
     }
     void disable() {
+        raw_sent = false;
         // Never turn a swallowed, still-held gesture button into a surprise
         // native down during fallback. Existing native holds keep their release.
         blocked |= physical & uint8_t(~native_sources);
         // Marker releases must not wait for another physical USB report.
         // Native target holds retain their already-delivered output bits.
-        if ((emitted & ~31u) && !emit(Frame{uint8_t(emitted & 31u)})) output_failed = true;
+        if ((emitted & ~31u) && !emit(encode(Frame{uint8_t(emitted & 31u)}))) output_failed = true;
         enabled = false;
         prepared_sent = commit_received = false;
     }
@@ -106,7 +111,7 @@ struct InputService::Impl {
         switch (message.type) {
         case MessageType::context: {
             ContextWire received{};
-            if (!unpack(message.payload, received) || received.ready > 1 || received.version != 2) {
+            if (!unpack(message.payload, received) || received.ready > 1 || received.version != 3) {
                 disconnect(); break;
             }
             if (!received.ready && context_state.ready) disable();
@@ -137,10 +142,10 @@ struct InputService::Impl {
         }
     }
     void advance_configuration() {
-        if (!enabled && !pending && !active_revision.empty() && context_state.ready && context_state.version == 2 && !physical && !blocked) {
-            enabled = true;
+        if (!enabled && !pending && !active_revision.empty() && context_state.ready && context_state.version == 3 && !physical && !blocked) {
+            enabled = true; raw_sent = false;
         }
-        if (!pending || !context_state.ready || context_state.version != 2 || physical || blocked) return;
+        if (!pending || !context_state.ready || context_state.version != 3 || physical || blocked) return;
         if (!prepared_sent) {
             // Pause new transformations during the ordered prepare/commit
             // exchange. Pointer input continues through the ordinary path.
@@ -153,18 +158,11 @@ struct InputService::Impl {
         config_uid = peer_uid;
         active_revision = pending_revision;
         pending.reset(); pending_revision.clear();
-        prepared_sent = commit_received = false; enabled = true;
+        prepared_sent = commit_received = false; enabled = true; raw_sent = false;
         peer.send(MessageType::activated, active_revision);
         send_status();
     }
-    bool report(const uint8_t *data, size_t length) {
-        // This is the physical receiver boundary; reserved marker bits are
-        // valid only after this validation, in our virtual HID output.
-        if (output_failed || !data || length != 8 || data[1] || (data[0] & ~31u)) return false;
-        Frame frame = decode(data);
-        if (enabled && !peer.connected()) disconnect();
-        if (output_failed) return false;
-        physical = frame.buttons; blocked &= physical; retained_sources &= physical;
+    void map_buttons(Frame &frame) {
         const uint8_t markers = enabled && !prepared_sent && peer.connected() ? active_remaps : 0;
         native_sources = physical & uint8_t(~(blocked | markers));
         frame.buttons = 0;
@@ -179,9 +177,36 @@ struct InputService::Impl {
                 frame.buttons |= uint8_t(1u << (i + 3));
             }
         }
+    }
+    bool report(const uint8_t *data, size_t length) {
+        // This is the physical receiver boundary; reserved marker bits are
+        // valid only after this validation, in our virtual HID output.
+        if (output_failed || !data || length != 8 || data[1] || (data[0] & ~31u)) return false;
+        Frame frame = decode(data);
+        if (enabled && !peer.connected()) disconnect();
+        if (output_failed) return false;
+        physical = frame.buttons; blocked &= physical; retained_sources &= physical;
+        map_buttons(frame);
+        TargetReportWire packet = encode(frame);
+        if (enabled && !prepared_sent && peer.connected() &&
+            (!raw_sent || raw_buttons != frame.buttons || ((frame.buttons & 0xe0u) && (frame.x || frame.y)))) {
+            // Queue before native output so report edges and configuration
+            // barriers share the authenticated channel's ordering.
+            if (peer.send(MessageType::target_report, bytes(packet))) {
+                raw_sent = true; raw_buttons = frame.buttons;
+            } else {
+                // send() may discover a dead or overloaded helper after the
+                // initial mapping. Recompute without markers before output.
+                disconnect();
+                if (output_failed) return false;
+                map_buttons(frame);
+                packet = encode(frame);
+            }
+        }
         // Motion and wheel stay in the same ordered virtual HID report. The
-        // helper recognizes gestures and scrolls from macOS-normalized events.
-        return emit(frame);
+        // helper recognizes buttons/gestures from complete target reports;
+        // wheel transformation retains its separate macOS event path.
+        return emit(packet);
     }
     bool poll() {
         const double time = this->time();

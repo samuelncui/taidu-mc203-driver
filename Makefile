@@ -88,7 +88,7 @@ build/button-engine-tests: tests/button_engine_tests.cpp build/button_engine.o
 build/pointer-source-tests: tests/pointer_source_tests.cpp src/pointer_source.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) $< -o $@
 
-build/motion-continuity-tests: tests/motion_continuity_tests.cpp src/motion_continuity.hpp Makefile | build
+build/target-report-tests: tests/target_report_tests.cpp src/target_report.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) $< -o $@
 
 build/scroll-engine-tests: tests/scroll_engine_tests.cpp build/scroll_engine.o
@@ -118,14 +118,14 @@ build/input-path-benchmark: tests/input_path_benchmark.mm build/input_service.o 
 benchmark: build/input-path-benchmark
 	./build/input-path-benchmark
 
-test: build/pointer-input-tests build/report-tests build/backend-tests build/receiver-tests build/input-config-tests build/button-engine-tests build/pointer-source-tests build/motion-continuity-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
+test: build/pointer-input-tests build/report-tests build/backend-tests build/receiver-tests build/input-config-tests build/button-engine-tests build/pointer-source-tests build/target-report-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
 	./build/report-tests
 	./build/backend-tests
 	./build/receiver-tests
 	./build/input-config-tests
 	./build/button-engine-tests
 	./build/pointer-source-tests
-	./build/motion-continuity-tests
+	./build/target-report-tests
 	./build/scroll-engine-tests
 	./build/local-channel-tests
 	./build/input-service-tests

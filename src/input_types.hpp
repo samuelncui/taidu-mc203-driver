@@ -56,6 +56,11 @@ struct ScrollConfig {
     bool horizontal_modifier = true;
     bool zoom_modifier = true;
 };
+struct GestureConfig {
+    // Receiver raw X/Y counts, before macOS pointer processing.
+    unsigned activation_counts = 50;
+    unsigned full_swipe_counts = 1200;
+};
 struct AppOverride {
     std::string bundle_id;
     std::optional<bool> smooth;
@@ -72,6 +77,7 @@ struct Config {
     std::array<Button, 5> targets = {Button::left, Button::right, Button::middle,
                                    Button::rear_side, Button::front_side};
     std::vector<Binding> bindings;
+    GestureConfig gestures;
     ScrollConfig scroll;
     std::vector<AppOverride> applications;
 };

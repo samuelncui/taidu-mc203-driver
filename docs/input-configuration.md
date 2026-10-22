@@ -2,7 +2,7 @@
 
 Status: unreleased source implementation with partial physical acceptance.
 Prior installed-build checks cover YAML changes, default input and front-side/
-middle interchange. The new ordered pointer-tap and scroll paths still require
+middle interchange. The raw-report gesture and scroll paths still require
 physical acceptance; see the [acceptance matrix](validation.md). The target is
 Mac Mouse Fix **2.2.5** input features plus explicit native passthrough, button
 interchange and directional actions. Configuration uses a file and CLI, with no settings UI.
@@ -177,13 +177,36 @@ Shift; pressing it discards buffered scrolling, while releasing it ends pinch
 and lets remaining animation scroll normally. Detailed arithmetic and source
 anchors are in [effects provenance](../compat/mac-mouse-fix/effects-provenance.md).
 
-Drag recognition uses ordered macOS pointer deltas from this virtual sender,
-after system processing, rather than raw receiver counts. Activation requires
-`max(abs(total_x), abs(total_y)) > 7`; exactly 7 does not activate. That event
-selects the dominant axis (horizontal on a tie); the following nonzero movement
-begins Dock motion without applying the threshold offset. Pointer movement
-continues during the gesture. 实际阈值是系统处理后的指针位移严格大于 7；跨阈值事件
-只选择方向，下一次非零移动才开始 Dock 手势，不把阈值前的位移补入动画。
+Gesture distance has its own configuration, independent of scroll settings:
+
+```yaml
+gestures:
+  activation_counts: 50
+  full_swipe_counts: 1200
+```
+
+Both values use **TAIDU receiver raw X/Y counts**, before macOS pointer processing.
+`activation_counts` accepts integers from **1 to 10000** and sets the accumulated
+movement threshold for a continuous or directional drag. Activation requires
+`max(abs(total_x), abs(total_y)) > activation_counts`; equality does not activate. Its default
+**50** is a project choice. MMF 2.2.5's inactive raw-input branch also used 50;
+this is not an equivalence to its active path's processed pointer units.
+`full_swipe_counts` accepts integers from **50 to 1000000** and defaults to
+**1200**, a starting raw distance for a full horizontal continuous swipe.
+`activation_counts` must be less than `full_swipe_counts`. The section and each
+field are optional; omitted fields keep these defaults. Unknown fields and
+alternate names are rejected; the schema version remains 1.
+
+Smaller activation values make a drag easier to start; smaller full-swipe values
+make continuous horizontal swipes more sensitive. Both distances depend on
+mouse DPI and should be tuned for the hardware setting. Ordinary cursor motion
+and scrolling retain their own paths and speeds. The first movement crossing
+the activation threshold selects the dominant axis (horizontal on a tie).
+
+手势使用接收器原始计数，不是经过系统处理的指针单位。`activation_counts` 默认为 50，
+范围 1–10000；`full_swipe_counts` 默认为 1200，范围 50–1000000，且前者必须小于后者。
+50 是本项目的起点，不能据此声称与 MMF 的指针阈值等价；1200 是完整横向连续滑动的
+初始距离。数值越小越灵敏，实际手感随鼠标 DPI 改变；普通光标和滚动速度不受影响。
 
 ## Project extension: actions by drag direction
 
@@ -192,8 +215,9 @@ binds four different actions to middle-button drags. Add `direction: up`, `down`
 `left` or `right` to a `trigger: drag` binding. These bindings accept discrete
 actions, including a keyboard shortcut, but not `mission_control_spaces`.
 
-The first movement crossing the same >7 pointer-unit threshold locks the
-dominant direction (horizontal on a tie). The action runs once when the physical
+The first movement crossing the configured `gestures.activation_counts`
+raw-count threshold locks the dominant direction (horizontal on a tie).
+The action runs once when the physical
 button is released; later movement does not change the selected direction or
 repeat the action. An unconfigured direction consumes the gesture without an
 action or fallback click. Below the threshold, ordinary click/hold arbitration
@@ -323,21 +347,15 @@ commits only with buttons released. Ordinary native input continues during this
 exchange. Applying a configuration does not restart USB acquisition.
 
 The existing root capture path owns device validation and ordinary forwarding.
-A user-session exact-sender `CGHID` tap owns ordered recognition of remap-source
-markers (HID buttons 6/7/8), pointer-space gestures and wheel input. The session
-also owns desktop actions, modifiers, application selection and Accessibility
-permission. The local receiver/session socket carries control and status only.
-Anonymous kernel button events must exactly match the selected virtual device's
-HID registry ID, original timestamp, button and transition. Unmatched or ambiguous
-events pass unchanged; there is no time-window attribution to the most recent mouse.
-Movement/drag uses a distinct relative-X/Y key; wheel input requires its own
-embedded source and cannot borrow motion evidence. The private input ingress
-classifies every event before recognition. Tests enter through the same captured
-platform callbacks. `input_observations` records each input family separately
-from configuration activation. Observed target-motion gaps cancel synthetic
-recognition, including delayed multi-click decisions, without releasing native
-fallback holds. This conservative check does not prove cross-callback ordering;
-see the implementation limits in [design](design.md#input-provenance-and-interaction-cancellation).
+The session recognizes button and drag gestures from complete, ordered reports
+from the TAIDU receiver. Gesture recognition does not infer raw motion from
+macOS pointer events or correlate separate button and movement callbacks. The
+session also owns desktop actions, modifiers, application selection and
+Accessibility permission. System wheel input remains a separate exact-sender
+path and cannot borrow gesture-motion evidence to establish its source.
+`input_observations` records input separately from configuration activation;
+see the transport and cancellation boundaries in
+[design](design.md#input-provenance-and-interaction-cancellation).
 No synchronous file access, YAML parse, application query or cross-process wait belongs in the USB callback. Continuous
 gesture output may require asynchronous updates, but ordinary reports do not
 require a round trip. Keep root's control channel limited to validated policy
