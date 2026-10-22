@@ -16,6 +16,7 @@
 #include <cstring>
 #include <map>
 #include <limits>
+#include <utility>
 
 namespace mc203se::input {
 namespace {
@@ -185,6 +186,7 @@ struct MacEffects::Impl {
     CopySpaces copy_spaces = reinterpret_cast<CopySpaces>(dlsym(RTLD_DEFAULT, "CGSCopySpaces"));
     struct Restore { int id; UniChar character, code; uint32_t modifiers; bool enabled; double at; };
     std::vector<Restore> restores;
+    PermissionSource permissions;
     ScrollEngine scrolling;
     CGEventSourceRef scroll_source = nullptr;
     CVDisplayLinkRef display_link = nullptr;
@@ -206,7 +208,8 @@ struct MacEffects::Impl {
     int drag_axis = 0;
     unsigned full_swipe_counts = 1200;
     double drag_origin = 0, drag_last = 0, drag_scale = 0;
-    explicit Impl(const Config &config) : scrolling(config), application_overrides(!config.applications.empty()),
+    explicit Impl(const Config &config, PermissionSource permission_source)
+        : permissions(std::move(permission_source)), scrolling(config), application_overrides(!config.applications.empty()),
             full_swipe_counts(config.gestures.full_swipe_counts) {}
     ~Impl() {
         if (observing_displays) CGDisplayRemoveReconfigurationCallback(display_reconfigured, this);
@@ -232,7 +235,7 @@ struct MacEffects::Impl {
             try {
                 if (!std::isfinite(period) || period <= 0) {
                     s.scroll_fail("Display refresh period is unavailable");
-                } else if (!accessibility_allowed()) {
+                } else if (!s.permissions()) {
                     s.scroll_fail("Accessibility/event-posting permission is unavailable");
                 } else {
                     s.send_scroll(s.scrolling.tick(NSProcessInfo.processInfo.systemUptime,
@@ -275,7 +278,7 @@ struct MacEffects::Impl {
             scroll_modifiers = 0;
             display_failed = false;
             scroll_error.clear();
-            if (accessibility_allowed() && !send_scroll(events)) return fail(scroll_error);
+            if (permissions() && !send_scroll(events)) return fail(scroll_error);
         }
         return initialize_display();
     }
@@ -309,7 +312,7 @@ struct MacEffects::Impl {
     bool scroll_fail(std::string message) { scroll_error = std::move(message); return false; }
     bool fail(std::string message) { error = std::move(message); return false; }
     bool permitted() {
-        if (!accessibility_allowed()) return fail("Accessibility/event-posting permission is unavailable for this user-session executable");
+        if (!permissions()) return fail("Accessibility/event-posting permission is unavailable for this user-session executable");
         return true;
     }
     bool hotkeys_available() const { return get && set && enabled && enable; }
@@ -437,7 +440,8 @@ struct MacEffects::Impl {
         return true;
     }
 };
-MacEffects::MacEffects(const Config &config) : impl_(std::make_unique<Impl>(config)) {}
+MacEffects::MacEffects(const Config &config, PermissionSource permissions)
+    : impl_(std::make_unique<Impl>(config, std::move(permissions))) {}
 MacEffects::~MacEffects() { cancel(); }
 void MacEffects::configure(const Config &config) {
     std::lock_guard lock(impl_->scroll_mutex);
@@ -452,7 +456,7 @@ bool MacEffects::idle() const {
 }
 std::vector<Capability> MacEffects::capabilities() const {
     std::vector<Capability> result;
-    const bool permission = accessibility_allowed();
+    const bool permission = impl_->permissions();
     for (int i = 0; i <= int(ActionType::mission_control_spaces); ++i) {
         auto action = static_cast<ActionType>(i);
         bool available = permission;
@@ -639,11 +643,11 @@ void MacEffects::cancel() {
     {
         std::lock_guard lock(s.scroll_mutex);
         const auto events = s.scrolling.cancel();
-        if (accessibility_allowed()) s.send_scroll(events);
+        if (s.permissions()) s.send_scroll(events);
         s.scroll_modifiers = 0;
         s.display_failed = false; s.scroll_error.clear();
     }
-    if (accessibility_allowed() && s.dragging && s.drag_started) s.dock(0, Phase::cancel);
+    if (s.permissions() && s.dragging && s.drag_started) s.dock(0, Phase::cancel);
     s.dragging = false;
     s.repeat_dock_end = false;
     for (auto it = s.restores.begin(); it != s.restores.end();) {

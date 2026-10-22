@@ -116,12 +116,69 @@ receiver  daa95bb9fb93727a006ac4a98f97fe278963e12da0ee9a2d8967b91314ac088d
 session   efb87c210f80984578e687f8e6cbeccd9347b9e77498b3ffb15056dc8007731b
 ```
 
-These artifacts are not yet installed. Hardware/application acceptance of this
-new path is pending; automated tests do not override the failed 0.2.1 trial.
+These exact artifacts were installed through the existing administrative
+session. The new helper retained Accessibility permission without any user
+toggle or TCC reset. After one requested reinsert in confirmed 2.4 GHz mode,
+the receiver reached `forwarding`, with active enhancements and no runtime
+error. This accepts the upgrade/startup boundary.
+
+With temporary middle click/continuous-drag configuration
+`f01dae172d7319de3f7d7fa46fb3a02917e9f66aef652f893a04a836a54e4bda`,
+the user confirmed that the 0.2.2 gesture completed but was much too slow.
+Status retained active input with no error or cancellation diagnostic. This
+establishes a working receiver-driven gesture, not acceptable sensitivity.
+A one-variable calibration reduced `full_swipe_counts` from 1200 to 300.
+The user found the distance acceptable but the animation still did not follow
+the hand: it continued on its own, horizontal transitions were too fast and
+vertical transitions took about two seconds. This rejects that calibration as
+a fix. Default native middle behavior was restored at revision
+`9a7c37fca29a3a141dc7062b3ec8edc9a7587bcf63f1e41160450af6e0a2efa3`.
 Read-only review of the complete implementation/test diff found no actionable
 code defects. The architecture diagram was corrected to show the receiver
 socket branch; real input delivery, drag feel and long-running behavior remain
 separate acceptance boundaries.
+
+## Permission-query bottleneck correction (0.2.3)
+
+The old effects path called `CGPreflightPostEventAccess()` before every gesture
+update, active tick and scrolling display callback. A separate native read-only
+probe on this Mac measured a warmed median of 7.88 ms for the combined
+Accessibility/posting check (256 calls; p95 9.56 ms). This probe is outside the
+installed helper and is not an end-to-end measurement. The checked-in probe
+repeated the result with a 9.44 ms median (p95 14.06 ms). It identifies a blocking
+API in the production per-input call path: an 8 ms check alone cannot sustain
+a 1 kHz input stream. The earlier process benchmark excluded effects, and the
+event tests replaced the permission APIs, so neither detected the native cost.
+
+The correction keeps system permission checks with the session's existing
+half-second poll and supplies its atomic result to effects. High-rate updates,
+display callbacks, cancellation and completion read that result; the OS still
+enforces event-posting permission. Atomic state outlives the effects callbacks.
+Native button forwarding, gesture phases/scaling and source isolation are unchanged.
+
+Regressions exercise 1,000 continuous updates without system permission queries,
+the scrolling display callback, cancellation after permission loss, and real
+session polling/permission withdrawal. One intercepted-output sample constructed
+the 1,000 Dock update pairs in 0.573 ms; this excludes real posting and desktop
+animation and is not a latency claim. The read-only native API probe is repeatable:
+
+```sh
+make build/permission-cost-probe
+./build/permission-cost-probe
+```
+
+`make -j4 check build/permission-cost-probe` passed, including Clang analysis,
+the new permission-source regressions and all CLI/packaging/signing checks.
+Read-only review found no additional actionable defects. Strict signature
+verification passed; the checked 0.2.3 binaries have SHA-256:
+
+```text
+receiver  daa95bb9fb93727a006ac4a98f97fe278963e12da0ee9a2d8967b91314ac088d
+session   b07078f3fe1f9a0acc8e5e6fe64cfad5dbdea9b87ec57a993bcbebc396048e35
+```
+
+Deployment and physical acceptance of 0.2.3 are pending. The failed 0.2.2 result
+is not treated as fixed merely because the bottleneck was removed.
 
 ## Process-cost benchmark
 
@@ -504,8 +561,8 @@ its own input transformations; it does not claim native MMF device integration.
 | --- | --- |
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
 | Remapped short middle click | Both middle_click and original_click on middle accepted; their equivalent output and all original-button selections are automated-tested; no further duplicate physical click test |
-| Continuous middle drag | 0.2.1 failed with an exact-CG-motion gap diagnostic. The replacement uses authenticated receiver frames and configurable raw distances; automated checks pass, installation and physical acceptance are pending |
-| Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; new source is not installed or physically accepted |
+| Continuous middle drag | 0.2.2 failed hand-following at both distances. The 0.2.3 permission-query fix passed checks and review; deployment and physical acceptance are pending |
+| Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; 0.2.2 source is installed but not physically accepted |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |
 | Keyboard shortcut output | Command-A selected real browser text through the production output probe; reuse this output evidence while unchanged, keeping trigger recognition a separate check |

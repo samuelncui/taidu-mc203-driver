@@ -191,6 +191,13 @@ continues where possible. Regranting permission recovers a permission failure;
 other action failures require a configuration retry. Private macOS gesture APIs
 still require application acceptance, independent of successful IPC delivery.
 
+The session owns the existing half-second system permission check. Effects read
+its atomic permission snapshot through a supplied source, including display
+callbacks, cancellation and delayed completion; they never query TCC per input
+report or animation frame. The atomic outlives the effects/display callbacks.
+The OS remains the authority for actual event posting. Standalone effects tools
+use the direct check unless they explicitly supply another thread-safe source.
+
 Installed session apps use a persistent certificate and a designated requirement
 that pins both `org.mc203se.input` and the leaf certificate. Local signing setup
 keeps the private key in the user's Keychain; only its public fingerprint and
