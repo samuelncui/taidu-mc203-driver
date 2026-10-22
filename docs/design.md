@@ -201,6 +201,26 @@ continues where possible. Regranting permission recovers a permission failure;
 other action failures require a configuration retry. Private macOS gesture APIs
 still require application acceptance, independent of successful IPC delivery.
 
+Installed session apps use a persistent certificate and a designated requirement
+that pins both `org.mc203se.input` and the leaf certificate. Local signing setup
+keeps the private key in the user's Keychain; only its public fingerprint and
+keychain path are saved in an ignored Make profile. Code-signing trust is scoped
+to that user's certificate and policy. No system/TLS trust or TCC grant is added.
+Apple describes designated requirements as the identity that updates must satisfy
+in [TN2206](https://developer.apple.com/library/archive/technotes/tn2206/).
+
+Offline CI may use ad-hoc signing, but installation refuses it. Before modifying
+services/files, the installer verifies the candidate's strict certificate pin and
+requires it to satisfy the installed app's complete requirement. It repeats the
+check after staging and compares both identity and code hash before replacement.
+Signing configuration is checked on every bundle build, and a signing failure
+invalidates the output instead of reusing a stale package or falling back.
+
+`--allow-signing-change` explicitly authorizes one identity migration; it cannot
+allow an ad-hoc candidate or bypass signature validation. A receipt without the
+original app fails closed. This migration needs one manual Accessibility grant;
+normal upgrades keep the identity. Install/setup never edit or reset TCC data.
+
 ## Output and lifecycle
 
 The pinned official transport and protocol definitions connect to the signed

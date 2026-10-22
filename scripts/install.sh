@@ -24,8 +24,10 @@ adapter_source="$project_dir/scripts/launchd/org.mc203se.adapter.plist"
 daemon_source="$project_dir/scripts/launchd/org.mc203se.karabiner-daemon.plist"
 
 mode=${1:---check}
-case "$mode" in --check|--install) ;; *) echo "Usage: $0 [--check|--install]" >&2; exit 2;; esac
-[ "$#" -le 1 ] || { echo "Usage: $0 [--check|--install]" >&2; exit 2; }
+signing_change=${2:-}
+case "$mode" in --check|--install) ;; *) echo "Usage: $0 [--check|--install] [--allow-signing-change]" >&2; exit 2;; esac
+[ "$#" -le 2 ] || { echo "Usage: $0 [--check|--install] [--allow-signing-change]" >&2; exit 2; }
+case "$signing_change" in ''|--allow-signing-change) ;; *) echo "Unexpected option: $signing_change" >&2; exit 2;; esac
 
 fail() {
     echo "$*" >&2
@@ -211,6 +213,8 @@ if [ "$state_present" = yes ]; then
     [ "$(stat -f %u "$state_file")" = 0 ] || fail "Install receipt is not root-owned."
     if path_exists "$agent_app"; then
         agent_bundle_check "$agent_app" root
+    else
+        fail "Install receipt exists but the installed app is missing; restore the original installation baseline before updating."
     fi
     if path_exists "$binary"; then root_file "$binary"; fi
     if path_exists "$adapter_job"; then
@@ -228,6 +232,10 @@ else
     done
     job_loaded org.mc203se.adapter && fail "Unowned receiver launchd job already exists."
 fi
+signing_previous=-
+if [ "$state_present" = yes ]; then signing_previous=$agent_app; fi
+signing_snapshot=$(sh "$project_dir/scripts/signing-policy.sh" "$agent_source" "$signing_previous" "$signing_change") ||
+    fail "Signing policy preflight failed; installed files and services were left untouched."
 [ ! -e "$agent_new" ] && [ ! -L "$agent_new" ] || fail "Session bundle update temp already exists: $agent_new"
 agent_must_be_stopped
 [ ! -e "$binary_new" ] && [ ! -L "$binary_new" ] || fail "Receiver update temp already exists: $binary_new"
@@ -292,6 +300,13 @@ install -o root -g wheel -m 0755 "$agent_source/Contents/MacOS/mc203se" "$agent_
 install -o root -g wheel -m 0644 "$agent_source/Contents/Info.plist" "$agent_new/Contents/Info.plist"
 install -o root -g wheel -m 0644 "$agent_source/Contents/_CodeSignature/CodeResources" "$agent_new/Contents/_CodeSignature/CodeResources"
 agent_bundle_check "$agent_new" root
+if [ "$signing_previous" = - ] && path_exists "$agent_app"; then
+    fail "An installed app appeared during staging; its identity was not part of preflight and it was preserved."
+fi
+staged_signing_snapshot=$(sh "$project_dir/scripts/signing-policy.sh" "$agent_new" "$signing_previous" "$signing_change") ||
+    fail "Staged signing policy check failed; the installed app was preserved."
+[ "$staged_signing_snapshot" = "$signing_snapshot" ] ||
+    fail "Candidate or installed signing identity/artifact changed during staging; the installed app was preserved."
 if path_exists "$agent_app"; then agent_bundle_remove "$agent_app"; fi
 mv "$agent_new" "$agent_app"
 install -o root -g wheel -m 0755 "$project_dir/build/mc203se-receiver" "$binary_new"

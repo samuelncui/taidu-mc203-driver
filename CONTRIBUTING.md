@@ -15,12 +15,29 @@ git submodule update --init --recursive
 make check
 ```
 
-This builds the receiver, CLI and ad-hoc signed app, runs automated tests,
+This builds the receiver, CLI and app, runs automated tests,
 Clang analysis, shell syntax and packaging checks. It does not open a receiver,
 install services, request Accessibility permission or inject input. Do not
 replace the pinned Karabiner dependency incidentally. Preserve dependency and
 adapted-source notices, including notices from MMF 2.2.5; later MMF licenses are
 not interchangeable.
+
+Without `.local-signing.mk`, offline checks use ad-hoc signing. To install a local
+build, run `python3 scripts/setup-signing.py` once and keep its certificate in
+Keychain. The installer rejects ad-hoc packages and unintended identity changes;
+see the README for an explicit one-time migration. Test signing changes with
+different executable contents, not only identical rebuilds. Never commit signing
+keys, exported identities, keychain passwords or local signing profiles.
+
+After setup, the explicit native signing check signs two different inert
+executables and checks update identity plus rejection of a weaker requirement:
+
+```sh
+MC203SE_SIGNING_SMOKE=1 python3 -B tests/signing_policy_tests.py NativeCertificate
+```
+
+It uses the existing Keychain identity without installing, changing trust/TCC or
+executing the test programs. Default offline checks skip this opt-in case.
 
 Add focused, repeatable checks for changed behavior. Cover full press/release
 sequences, cancellation and configuration changes during activity; native button

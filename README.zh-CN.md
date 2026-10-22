@@ -43,7 +43,7 @@ Shift 横向滚动、Command 双指缩放，以及依据指针下应用选择的
   并由用户手动授予辅助功能权限。
 
 开发与既有实机检查使用 Apple silicon、macOS 26.6.2。其他系统版本与硬件尚未实机验证。
-本地 `MC203SE.app` 使用临时签名；另行安装的 Karabiner DriverKit 扩展和守护进程已具有官方签名。
+可安装的本机构建使用保存在用户钥匙串中的固定证书；另行安装的 Karabiner DriverKit 扩展和守护进程已具有官方签名。
 无需修改 SIP 或降低系统安全性。项目不提供设置 GUI。
 
 ## 构建与安装
@@ -51,6 +51,7 @@ Shift 横向滚动、Command 双指缩放，以及依据指针下应用选择的
 ```sh
 git clone --recurse-submodules https://github.com/samuelncui/taidu-mc203-driver.git
 cd taidu-mc203-driver
+python3 scripts/setup-signing.py
 make check
 sh scripts/install.sh --check
 sudo sh scripts/install.sh --install
@@ -63,16 +64,22 @@ sh scripts/session.sh enable
 安装脚本把接收器和会话应用放到 `/Library/Application Support/MC203SE`。
 以当前登录用户运行 `session.sh enable`，启用会话助手并设置登录启动。
 按权限提示，在**系统设置 → 隐私与安全性 → 辅助功能**中启用 **MC203SE**。
-临时签名程序重新构建后可能需要重新批准权限。
 
-若重新构建后开关已开启，但 `status --json` 仍显示 `accessibility: false`，
-macOS 可能还保存着旧程序的授权。用
-`tccutil reset Accessibility org.mc203se.input` 仅重置本应用，
-通过 `session.sh disable` / `session.sh enable` 重启会话助手，再运行
-`mc203se permissions`。在辅助功能中重新启用 MC203SE；若列表中没有，点击 `+`
-添加 `/Library/Application Support/MC203SE/MC203SE.app`。确认
-`accessibility: true` 后，移动 TAIDU，让输入识别就绪。
-此过程无需重插接收器或重新申请管理员会话。
+签名设置只需执行一次，无需 sudo。脚本在登录钥匙串中创建或复用
+**MC203SE Local Development**，仅信任该证书用于代码签名，
+将公开指纹保存到被 Git 忽略的 `.local-signing.mk`。
+macOS 可能要求批准证书信任，以及允许 `codesign` 使用私钥。
+后续重建保留同一身份；已有配置对应的身份丢失时，脚本会拒绝静默生成替代证书。
+私钥和导出的身份不能加入 Git。自签名身份用于本地源码构建，不用于公开分发。
+离线 CI 可不执行设置、使用临时签名构建，但安装器会拒绝这类包。
+
+普通升级必须满足已安装程序的完整证书约束，签名失败不会退回临时签名。
+有意迁移身份（包括首次从旧临时签名升级）时，需在 `--check`、`--install`
+后显式添加 `--allow-signing-change`。迁移后，在辅助功能中移除旧 MC203SE，
+重新添加 `/Library/Application Support/MC203SE/MC203SE.app` 并开启一次，
+确认 `status --json` 显示 `accessibility: true`。
+之后使用同一证书的普通升级保持同一身份；重复切换旧条目的开关不能修复签名不匹配。
+安装器不会自动重置或改写 TCC 权限。
 
 升级前，请先以登录用户运行 `sh scripts/session.sh disable`，再重新运行安装脚本；
 安装后重新启用会话助手。

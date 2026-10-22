@@ -1,6 +1,12 @@
 export MACOSX_DEPLOYMENT_TARGET := 13.0
 .DELETE_ON_ERROR:
 
+# CI can build offline with ad-hoc signing. Installation requires the stable
+# certificate configured by scripts/setup-signing.py; never fall back on failure.
+SIGNING_IDENTITY ?= -
+SIGNING_KEYCHAIN ?=
+-include .local-signing.mk
+
 CXX := xcrun clang++
 CC := xcrun clang
 CXXFLAGS := -std=c++23 -O2 -Wall -Wextra -Werror
@@ -12,8 +18,9 @@ YAML_OBJECTS := build/yaml-api.o build/yaml-reader.o build/yaml-scanner.o build/
 INPUT_OBJECTS := build/input_config.o build/local_channel.o $(YAML_OBJECTS)
 DEPENDENCY_REVISION := ac836ed8a974cd5182495251855cabdb762f50cb
 
-.PHONY: all check check-deps test benchmark analyze clean
+.PHONY: all check check-deps test benchmark analyze clean FORCE
 all: build/mc203se-receiver build/MC203SE.app/Contents/MacOS/mc203se build/button-probe
+FORCE:
 
 build:
 	mkdir -p build
@@ -45,11 +52,11 @@ build/%.o: src/%.mm Makefile | build
 build/mc203se: build/session_main.o build/pointer_input.o build/button_engine.o build/mac_effects.o build/scroll_engine.o build/input_config.o build/local_channel.o $(YAML_OBJECTS)
 	$(CXX) $^ $(SESSION_FRAMEWORKS) -o $@
 
-build/MC203SE.app/Contents/MacOS/mc203se: build/mc203se scripts/app/Info.plist
+build/MC203SE.app/Contents/MacOS/mc203se: build/mc203se scripts/app/Info.plist scripts/sign-app.sh FORCE
 	mkdir -p build/MC203SE.app/Contents/MacOS
 	cp build/mc203se $@
 	cp scripts/app/Info.plist build/MC203SE.app/Contents/Info.plist
-	codesign --force --sign - --identifier org.mc203se.input build/MC203SE.app
+	sh scripts/sign-app.sh build/MC203SE.app "$(SIGNING_IDENTITY)" "$(SIGNING_KEYCHAIN)" || { rm -f "$@"; exit 1; }
 
 build/button-probe: tools/button_probe.cpp Makefile | build
 	$(CXX) $(CXXFLAGS) $< -framework CoreFoundation -framework IOKit -o $@
@@ -128,6 +135,8 @@ test: build/pointer-input-tests build/report-tests build/backend-tests build/rec
 	./build/session-runtime-tests
 	python3 -B tests/session_cli_tests.py
 	python3 -B tests/packaging_tests.py
+	python3 -B tests/signing_policy_tests.py
+	python3 -B tests/signing_setup_tests.py
 
 analyze: check-deps | build
 	$(CXX) --analyze $(CXXFLAGS) -fobjc-arc src/receiver.mm -o build/receiver-analysis.plist
