@@ -333,7 +333,7 @@ sys.exit(subprocess.call(["/usr/bin/install", *args]))
             "mv": '''#!/usr/bin/python3
 import os, subprocess, sys
 from pathlib import Path
-if os.environ.get("MOCK_FAIL_PUBLISH") == "yes" and Path(sys.argv[-2]).name == "MC203SE.new.app":
+if os.environ.get("MOCK_FAIL_PUBLISH") == Path(sys.argv[-2]).name:
     sys.exit(74)
 sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
 ''',
@@ -353,7 +353,8 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
     def test_fresh_install_staging_failure_is_retryable_without_an_install_receipt(self):
         for failure, status in (({"MOCK_FAIL_COPY": "MC203SE.new.app/Contents/Info.plist"}, 73),
                                 ({"MOCK_FAIL_COPY": "mc203se-receiver.new"}, 73),
-                                ({"MOCK_FAIL_PUBLISH": "yes"}, 74)):
+                                ({"MOCK_FAIL_PUBLISH": "MC203SE.new.app"}, 74),
+                                ({"MOCK_FAIL_PUBLISH": "mc203se-receiver.new"}, 74)):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
                 script, prefix, app, state, env = self.installer_fixture(Path(temporary))
                 run = lambda **changes: subprocess.run(["/bin/sh", str(script), "--install"],
@@ -361,6 +362,8 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
                 failed = run(**failure)
                 self.assertEqual(failed.returncode, status, failed.stdout + failed.stderr)
                 self.assertFalse((prefix / "install-state").exists())
+                self.assertFalse((prefix / "MC203SE.app").exists())
+                self.assertFalse((prefix / "mc203se-receiver").exists())
                 self.assertFalse((prefix / "MC203SE.new.app").exists())
                 self.assertFalse((prefix / "mc203se-receiver.new").exists())
                 self.assertEqual((state / "trace").read_text(), "")
@@ -371,28 +374,37 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
                                  (app / "Contents/MacOS/mc203se").read_bytes())
 
     def test_update_publish_failure_preserves_previous_app_and_allows_retry(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            script, prefix, app, state, env = self.installer_fixture(Path(temporary))
-            run = lambda **changes: subprocess.run(["/bin/sh", str(script), "--install"],
-                env={**env, **changes}, capture_output=True, text=True, timeout=15)
-            installed = run()
-            self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
-            self.assertFalse((prefix / "MC203SE.previous.app").exists())
-            previous = (prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes()
-            previous_receiver = (prefix / "mc203se-receiver").read_bytes()
-            (app / "Contents/MacOS/mc203se").write_text("updated candidate app\n")
-            (app.parent / "mc203se-receiver").write_text("updated candidate receiver\n")
-            failed = run(MOCK_FAIL_PUBLISH="yes")
-            self.assertEqual(failed.returncode, 74, failed.stdout + failed.stderr)
-            self.assertEqual((prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes(), previous)
-            self.assertEqual((prefix / "mc203se-receiver").read_bytes(), previous_receiver)
-            self.assertFalse((prefix / "MC203SE.new.app").exists())
-            self.assertFalse((prefix / "MC203SE.previous.app").exists())
-            retry = run()
-            self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
-            self.assertFalse((prefix / "MC203SE.previous.app").exists())
-            self.assertEqual((prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes(),
-                             (app / "Contents/MacOS/mc203se").read_bytes())
+        for publication in ("MC203SE.new.app", "mc203se-receiver.new"):
+            with self.subTest(publication=publication), tempfile.TemporaryDirectory() as temporary:
+                script, prefix, app, state, env = self.installer_fixture(Path(temporary))
+                run = lambda **changes: subprocess.run(["/bin/sh", str(script), "--install"],
+                    env={**env, **changes}, capture_output=True, text=True, timeout=15)
+                installed = run()
+                self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+                self.assertFalse((prefix / "MC203SE.previous.app").exists())
+                previous = (prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes()
+                previous_receiver = (prefix / "mc203se-receiver").read_bytes()
+                previous_receipt = (prefix / "install-state").read_bytes()
+                (state / "trace").write_text("")
+                (app / "Contents/MacOS/mc203se").write_text("updated candidate app\n")
+                (app.parent / "mc203se-receiver").write_text("updated candidate receiver\n")
+                failed = run(MOCK_FAIL_PUBLISH=publication)
+                self.assertEqual(failed.returncode, 74, failed.stdout + failed.stderr)
+                self.assertEqual((prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes(), previous)
+                self.assertEqual((prefix / "mc203se-receiver").read_bytes(), previous_receiver)
+                self.assertEqual((prefix / "install-state").read_bytes(), previous_receipt)
+                self.assertEqual((state / "trace").read_text(), "bootout\n")
+                self.assertFalse((state / "adapter").exists())
+                self.assertFalse((prefix / "MC203SE.new.app").exists())
+                self.assertFalse((prefix / "MC203SE.previous.app").exists())
+                self.assertFalse((prefix / "mc203se-receiver.new").exists())
+                retry = run()
+                self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+                self.assertFalse((prefix / "MC203SE.previous.app").exists())
+                self.assertEqual((prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes(),
+                                 (app / "Contents/MacOS/mc203se").read_bytes())
+                self.assertEqual((prefix / "mc203se-receiver").read_bytes(),
+                                 (app.parent / "mc203se-receiver").read_bytes())
 
     def session_fixture(self, directory):
         """Execute the complete script in a temp home with fake OS authorities.
