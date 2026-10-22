@@ -347,7 +347,101 @@ void navigation_and_zoom() {
 
 }
 
+void raw_dock_updates_are_coalesced() {
+    Config config;
+    MacEffects effects(config);
+    clear_events();
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
+    // One received batch can contain many raw reports. Recognition still sees
+    // each report, but Dock must receive one accumulated position per tick.
+    for (unsigned i=0;i<1000;++i)
+        assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,1)));
+    assert(posted.empty());
+    const double time=NSProcessInfo.processInfo.systemUptime;
+    assert(effects.tick(time) && posted.size()==2);
+    assert(integer(posted[0].event,132)==1);
+    assert(std::abs(number(posted[0].event,124)-1.25)<1e-6);
+    assert(effects.tick(time) && posted.size()==2); // No invented animation tail.
+
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,4)));
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-1)));
+    // Release flushes the final position before completion, even within the
+    // same received batch. Exit velocity remains the last raw selected delta.
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
+    assert(posted.size()==6 && integer(posted[2].event,132)==2 && integer(posted[4].event,132)==8);
+    assert(std::abs(number(posted[2].event,124)-1.25375)<1e-6);
+    assert(std::abs(number(posted[4].event,129)+.125)<1e-6);
+    assert(effects.tick(time+1) && effects.idle());
+    assert(posted.size()==8 && number(posted[6].event,129)==0);
+    clear_events();
+
+    // A complete short gesture in one receive batch still publishes Began
+    // before End. The next gesture must not inherit any accumulated motion.
+    for (int direction : {1,-1}) {
+        assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
+        assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,direction*10)));
+        assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
+    }
+    assert(posted.size()==8);
+    for (size_t i : {size_t(0),size_t(4)}) {
+        assert(integer(posted[i].event,132)==1 && integer(posted[i+2].event,132)==4);
+        assert(std::abs(number(posted[i].event,124)-(i ? -.0125 : .0125))<1e-6);
+    }
+    effects.cancel(); clear_events();
+
+    // Opposite motion within a batch can cancel before anything is rendered.
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,10)));
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-10)));
+    assert(effects.tick(time) && posted.empty());
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
+    assert(effects.idle() && posted.empty());
+
+    // Cancel drops unrendered motion. A new Begin does the same, while closing
+    // an already rendered gesture. Later ticks must never revive stale motion.
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,20)));
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::cancel)));
+    assert(effects.tick(time) && effects.idle() && posted.empty());
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,20)));
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,51,0)));
+    assert(effects.tick(time) && posted.empty()); // No Cancel without a published Begin.
+    effects.cancel();
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,20)));
+    assert(effects.tick(time) && posted.size()==2);
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,40)));
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,51,0)));
+    assert(posted.size()==4 && integer(posted[2].event,132)==8);
+    assert(effects.tick(time) && posted.size()==4);
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,10,0)));
+    // An unrelated action retains effect order, flushing earlier Dock movement.
+    assert(effects.execute(action(ActionType::back)) && posted.size()==8);
+    assert(integer(posted[4].event,55)==30 && number(posted[4].event,123)==1);
+    assert(std::abs(number(posted[4].event,124)+.0125)<1e-6);
+    assert(integer(posted[6].event,55)==29 && integer(posted[6].event,110)==16);
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,10,0)));
+    effects.cancel();
+    assert(posted.size()==10 && integer(posted[8].event,132)==8);
+    assert(effects.tick(time+1) && effects.idle() && posted.size()==10);
+    clear_events();
+
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
+    for (unsigned i=0;i<1000;++i) {
+        assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,1)));
+        if ((i+1)%8==0) assert(effects.tick(time+(i+1)*.001));
+    }
+    assert(posted.size()==250); // 125 polls, not 1000 event pairs.
+    assert(std::abs(number(posted[248].event,124)-1.25)<1e-6);
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
+    assert(posted.size()==252 && integer(posted[250].event,132)==4);
+    assert(std::abs(number(posted[250].event,129)-.125)<1e-6);
+    effects.cancel(); clear_events();
+}
+
 void continuous_dock() {
+    const auto queries_before=space_queries;
     Config config;
     config.gestures.full_swipe_counts = 1200;
     MacEffects effects(config);
@@ -357,7 +451,8 @@ void continuous_dock() {
                             horizontal ? 20 : 0, horizontal ? 0 : 20);
         assert(effects.execute(begin) && posted.empty());
         assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change,
-                                     horizontal ? 20 : 0, horizontal ? 0 : 20)) && posted.size() == 2);
+                                     horizontal ? 20 : 0, horizontal ? 0 : 20)));
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime) && posted.size() == 2);
         auto event = captured(0, kCGSessionEventTap, 30, 23);
         captured(1, kCGSessionEventTap, 29);
         const int axis = horizontal ? 1 : 2;
@@ -373,6 +468,7 @@ void continuous_dock() {
         clear_events();
         assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change,
                                       horizontal ? 10 : 0, horizontal ? 0 : 10)));
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
         event = captured(0, kCGSessionEventTap, 30, 23);
         assert(integer(event, 132) == 2 && std::abs(number(event, 124) - 1.5 * origin) < 1e-6);
         clear_events();
@@ -386,12 +482,13 @@ void continuous_dock() {
         assert(posted.size() == 2 && integer(captured(0, kCGSessionEventTap, 30, 23), 132) == 4);
         assert(effects.idle());
     }
-    assert(space_queries == 2);
+    assert(space_queries == queries_before+2);
     clear_events();
     assert(effects.execute(action(ActionType::mission_control_spaces, Phase::begin, 20, 0)) && posted.empty());
     effects.cancel(); assert(posted.empty() && effects.idle());
     assert(effects.execute(action(ActionType::mission_control_spaces, Phase::begin, 20, 0)));
     assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change, 20, 0)));
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
     clear_events(); effects.cancel();
     assert(posted.size() == 2 && integer(captured(0, kCGSessionEventTap, 30, 23), 132) == 8);
     assert(effects.idle());
@@ -402,6 +499,7 @@ void continuous_dock() {
     clear_events();
     assert(effects.execute(action(ActionType::mission_control_spaces, Phase::begin, 20, 0)) && posted.empty());
     assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change, 20, 0)));
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
     const double sensitive_origin = number(captured(0, kCGSessionEventTap, 30, 23), 124);
     assert(std::abs(sensitive_origin + .05) < 1e-9); // Half the count distance doubles gain.
     effects.cancel();
@@ -415,6 +513,7 @@ void dock_axis_and_completion_edges() {
         clear_events();
         assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
         assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,20)));
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
         assert(posted.size()==2);
     };
     start_vertical();
@@ -422,6 +521,7 @@ void dock_axis_and_completion_edges() {
     // Perpendicular-only movement must not emit another Changed pair or erase
     // the last selected-axis delta used for completion velocity.
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,10,0)));
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
     assert(posted.size()==2);
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
     assert(integer(posted[2].event,132)==4 && std::abs(number(posted[2].event,129)-initial_velocity)<1e-6);
@@ -429,6 +529,7 @@ void dock_axis_and_completion_edges() {
 
     start_vertical();
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-20)));
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
     assert(number(posted[2].event,124)==0);
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
     assert(integer(posted[4].event,132)==8 && number(posted[4].event,129)<0);
@@ -454,8 +555,10 @@ void high_rate_output_does_not_query_permissions() {
     const auto start=std::chrono::steady_clock::now();
     for (unsigned i=0;i<1000;++i)
         assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-1)));
+    assert(posted.empty());
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
     const auto duration=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-    assert(posted.size()==2000 && integer(posted[0].event,132)==1 && integer(posted.back().event,55)==29);
+    assert(posted.size()==2 && integer(posted[0].event,132)==1 && integer(posted.back().event,55)==29);
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
     assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1));
     assert(effects.idle());
@@ -476,11 +579,12 @@ void high_rate_output_does_not_query_permissions() {
     clear_events();
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,-51)));
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-1)));
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
     clear_events(); effects.cancel();
     assert(effects.idle() && posted.size()==2 && integer(posted[0].event,132)==8);
     assert(accessibility_calls==ax_before && preflight_calls==preflight_before);
     permission=true;
-    std::printf("1000 Dock updates: %.3f ms; 0 system permission queries (intercepted posting, not desktop latency)\n",duration);
+    std::printf("1000 raw Dock updates -> 1 pair: %.3f ms; 0 system permission queries (intercepted posting, not desktop latency)\n",duration);
 }
 
 void capability_queries_report_permissions() {
@@ -766,7 +870,8 @@ int main() { @autoreleasepool {
     assert(dlsym(RTLD_DEFAULT,"CVDisplayLinkStart") == reinterpret_cast<void *>(&CVDisplayLinkStart));
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRegisterReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRegisterReconfigurationCallback));
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRemoveReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRemoveReconfigurationCallback));
-    symbolic_hotkeys(); navigation_and_zoom(); continuous_dock(); dock_axis_and_completion_edges();
+    symbolic_hotkeys(); navigation_and_zoom(); raw_dock_updates_are_coalesced();
+    continuous_dock(); dock_axis_and_completion_edges();
     high_rate_output_does_not_query_permissions();
     mouse_keyboard_consumer(); wheel(); display_cadence_and_failure();
     ordered_scroll_modifiers(); display_topology_and_callback_shutdown();

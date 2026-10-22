@@ -205,7 +205,7 @@ struct MacEffects::Impl {
     double dock_repeat_at = 0;
     int drag_axis = 0;
     unsigned full_swipe_counts = 1200;
-    double drag_origin = 0, drag_last = 0, drag_scale = 0;
+    double drag_origin = 0, drag_last = 0, drag_scale = 0, drag_pending = 0;
     explicit Impl(const Config &config)
         : scrolling(config), application_overrides(!config.applications.empty()),
             full_swipe_counts(config.gestures.full_swipe_counts) {}
@@ -361,8 +361,8 @@ struct MacEffects::Impl {
         const int p = phase_value(phase);
         set_i(event, 55, 30); set_i(event, 110, 23);
         set_i(event, 132, p); set_i(event, 134, p);
-        // Keep CGEventCreate's producer PID. MMF 2.2.5 used a fixed value here;
-        // its effect on Dock behavior has not been established.
+        // Keep CGEventCreate's producer PID. A physical trial using MMF's fixed
+        // source PID did not materially improve the delayed gesture response.
         set_i(companion, 55, 29);
         set_d(event, 124, drag_origin);
         const float offset = drag_origin; uint32_t bits = 0;
@@ -376,7 +376,15 @@ struct MacEffects::Impl {
         }
         CGEventPost(kCGSessionEventTap, event); CGEventPost(kCGSessionEventTap, companion);
         CFRelease(event); CFRelease(companion);
-        if (phase != Phase::end) drag_last = delta;
+        if (phase == Phase::cancel) drag_last = 0;
+        return true;
+    }
+    bool flush_dock() {
+        if (!drag_pending) return true;
+        const double delta = std::exchange(drag_pending, 0);
+        const auto phase = drag_started ? Phase::change : Phase::begin;
+        if (!dock(delta, phase)) return false;
+        drag_started = true;
         return true;
     }
     bool send_scroll(const std::vector<ScrollOutput> &events, CGEventRef original = nullptr) {
@@ -493,10 +501,10 @@ bool MacEffects::execute(const Effect &effect) {
             CFRelease(spaces);
             if (!count) return s.fail("Spaces enumeration returned no Spaces");
             s.drag_scale = (count <= 1 ? 2.0 : 1.0 + 1.0 / (count - 1)) / s.full_swipe_counts;
-            if (s.dragging) s.dock(0, Phase::cancel);
+            if (s.dragging && s.drag_started && !s.dock(0, Phase::cancel)) return false;
             s.dragging = true; s.drag_started = false;
             s.drag_axis = std::abs(effect.x) >= std::abs(effect.y) ? 1 : 2;
-            s.drag_origin = s.drag_last = 0;
+            s.drag_origin = s.drag_last = s.drag_pending = 0;
             // Crossing the configured raw-count threshold selects the axis.
             // Dock motion starts on the following event, without that offset.
             return true;
@@ -504,6 +512,8 @@ bool MacEffects::execute(const Effect &effect) {
         if (!s.dragging) return s.fail("Dock gesture change/end without begin");
         if (effect.phase == Phase::end || effect.phase == Phase::cancel) {
             auto phase = effect.phase;
+            if (phase == Phase::end && !s.flush_dock()) return false;
+            s.drag_pending = 0;
             const auto sign = [](double value) { return (value > 0) - (value < 0); };
             if (phase == Phase::end && sign(s.drag_origin) != sign(s.drag_last)) phase = Phase::cancel;
             bool ok = !s.drag_started || s.dock(0, phase);
@@ -516,12 +526,17 @@ bool MacEffects::execute(const Effect &effect) {
             return ok;
         }
         if (!effect.x && !effect.y) return true;
-        const bool first = !s.drag_started;
         const double delta = (s.drag_axis == 1 ? -effect.x : effect.y) * s.drag_scale;
-        if (!first && delta == 0) return true;
-        s.drag_started = true;
-        return s.dock(delta, first ? Phase::begin : Phase::change);
+        if (delta == 0) return true;
+        // Recognition sees every authenticated raw report. Publish their sum
+        // once per session tick, rather than flooding the CG stream with two
+        // synthetic events per USB report. Keep the last raw delta for exit
+        // velocity so batching changes cadence, not completion sensitivity.
+        s.drag_pending += delta;
+        s.drag_last = delta;
+        return true;
     }
+    if (!s.flush_dock()) return false;
     if (effect.phase != Phase::once && effect.phase != Phase::begin) return true;
     const int symbolic = symbolic_id(type);
     if (symbolic >= 0) return s.symbolic(symbolic);
@@ -608,6 +623,7 @@ bool MacEffects::modifiers_changed(uint32_t modifiers) {
 }
 bool MacEffects::tick(double time) {
     auto &s = *impl_;
+    if (!s.flush_dock()) return false;
     // Restoring configuration never depends on TCC/event-posting access.
     for (auto it = s.restores.begin(); it != s.restores.end();) {
         if (time < it->at) { ++it; continue; }
@@ -637,6 +653,7 @@ void MacEffects::cancel() {
     }
     if (s.dragging && s.drag_started) s.dock(0, Phase::cancel);
     s.dragging = false;
+    s.drag_pending = 0;
     s.repeat_dock_end = false;
     for (auto it = s.restores.begin(); it != s.restores.end();) {
         if (s.restore(*it)) it = s.restores.erase(it);

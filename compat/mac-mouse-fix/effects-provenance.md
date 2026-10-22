@@ -82,6 +82,15 @@ compares signs including zero; a cancelled completion clears the velocity used
 by its duplicate. Explicit cancellation remains cancellation, rather than being
 reinterpreted as a successful end. These edge cases have intercepted-output tests.
 
+Unlike MMF's delivered CG pointer events, raw receiver reports can arrive at
+roughly 1 kHz. Recognition retains every report, but selected-axis Dock deltas
+are summed until the existing session tick (approximately 120 Hz). Release
+flushes motion before completion; cancellation discards unrendered motion.
+Unrelated actions flush preceding Dock motion to preserve effect order. The
+last raw selected delta still determines exit velocity, so aggregation does
+not multiply completion sensitivity. This is a project output-rate adaptation,
+not an upstream frame-rate algorithm. It adds no interpolation or movement tail.
+
 The upstream vertical-scaling comment explicitly says that vertical Dock swipes
 do not follow the pointer; that does not establish acceptable responsiveness on
 the current macOS. A fixed raw-count distance also cannot promise upstream's

@@ -350,7 +350,11 @@ The existing root capture path owns device validation and ordinary forwarding.
 The session recognizes button and drag gestures from complete, ordered reports
 from the TAIDU receiver. Gesture recognition does not infer raw motion from
 macOS pointer events or correlate separate button and movement callbacks. The
-session also owns desktop actions, modifiers, application selection and
+continuous Dock output combines selected-axis movement once per session tick
+(approximately 120 Hz), preserving total displacement and flushing before
+release. It does not post two synthetic events for every raw USB movement report.
+Cancellation discards unrendered motion; ordinary native HID movement is unchanged.
+The session also owns desktop actions, modifiers, application selection and
 Accessibility permission. System wheel input remains a separate exact-sender
 path and cannot borrow gesture-motion evidence to establish its source.
 `input_observations` records input separately from configuration activation;

@@ -244,6 +244,17 @@ cannot be attributed to the active gesture implementation, and the empty Dock
 streams cannot locate the remaining delay. That attempt is not acceptance or
 latency evidence.
 
+A subsequent bounded field-41 trial did receive target marker edges and all
+637 primary/637 companion Dock events. It changed only the helper's source-PID
+field to MMF's constant. The user reported no material vertical improvement.
+Temporary interception was stopped and normal-middle configuration restored.
+The callback trace showed final Changed arrivals roughly 724–738/564–577 ms
+after the two vertical releases, and 291–301/204–219 ms after the horizontal
+releases. Shift was absent throughout. Completion pairs were sometimes delivered
+much closer together than their production spacing, so these are delivery or
+observer gaps, not direct measurements of helper execution or Dock rendering.
+The active temporary interceptor may also contribute; the exact queue is unknown.
+
 ## Startup timing and MMF edge alignment (0.2.5 candidate)
 
 Initial configuration publication may now settle from absent/zero to one while
@@ -261,13 +272,27 @@ velocity after cancellation before its duplicate. Explicit cancellation remains
 stronger than upstream. A new regression failed before repair; all cases pass.
 These fixes do not establish the cause of the user's remaining vertical delay.
 
+The candidate also combines raw Dock movement per existing session tick rather
+than posting an event pair for each raw report. All raw recognition is retained;
+total displacement and last-raw-delta exit velocity are preserved. End flushes
+pending movement before completion; cancel/new Begin discard stale movement;
+unrelated actions retain output order. The new intercepted-output regression
+failed before this change, then passed 1000-report batches, 125-poll replay,
+zero-sum movement, release-within-batch, multiple gestures and cancellation.
+This bounds output amplification without adding a timer or animation tail.
+It remains a latency candidate requiring physical acceptance.
+
 `make -j4 check build/gesture-trace` passed for this candidate. The optional
 `gesture-trace` tool observes the unique virtual pointing device and one chosen
 producer PID without input injection or permission prompts. It reports 10 ms
 callback-arrival bins, phase counts and event fields; this is not USB-to-display
 latency. Private capture logs and MMF preferences are not repository artifacts.
-The source-PID field difference from upstream is being tested separately by a
-bounded private tap; no experimental PID override is part of production source.
+The unsuccessful source-PID override is not part of production source.
+
+Read-only review caught an unmatched Cancel when a direct caller replaces an
+unflushed gesture. Its regression failed before the published-Begin guard, then
+passed. After that guard, the affected event/read-only tests, effect analyzer
+and signed app build passed again; unchanged checks retain the full-gate result.
 
 The 0.2.5 candidate is not installed. The production receiver/helper remain the
 checked 0.2.4 artifacts above.
@@ -276,7 +301,7 @@ Checked candidate SHA-256:
 
 ```text
 receiver  cd477e18cefdd255d572920b24927413b3ce54db78bfd7d68b6d173db6c97426
-session   8b143e2ad4e53e4210d2ed733cbb2771a88f0fc920d9eab8887ad6a18def4f42
+session   875c6b4b38ed7d3957a0a63216844426fd852362e469953ebc9b15b5714bb3ad
 ```
 
 Read-only review of the complete candidate diff found no actionable defects.
