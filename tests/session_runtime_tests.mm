@@ -169,7 +169,7 @@ struct Harness {
     std::vector<Message> messages;
 
     explicit Harness(std::string_view initial = drag_source, bool permission = true,
-                     uid_t expected_receiver = getuid(), std::string unavailable_key = {}) {
+                     uid_t expected_receiver = getuid(), std::string unavailable_key = {}, bool unreadable_config = false) {
         session_test::reset();
         session_test::permission = permission;
         session_test::unavailable_key = std::move(unavailable_key);
@@ -178,7 +178,8 @@ struct Harness {
         assert(created);
         root = created; state = root + "/state"; path = root + "/receiver.sock";
         assert(mkdir(state.c_str(), 0700) == 0);
-        std::ofstream(state + "/config.yaml") << initial;
+        if (unreadable_config) assert(symlink("unreadable.yaml", (state + "/config.yaml").c_str()) == 0);
+        else std::ofstream(state + "/config.yaml") << initial;
         listener = std::make_unique<LocalListener>(path, 0600);
         session = std::make_unique<Session>(state, path, expected_receiver, session_test::clock);
         pump();
@@ -442,6 +443,40 @@ void prepare_waits_for_effect_idle_and_activation_saves() {
     assert(session_test::configurations == 2);
 }
 
+void renewed_prepare_revalidates_after_readiness_withdrawal() {
+    for (const bool replacing_active : {false, true}) {
+        Harness h(replacing_active ? native_source : drag_source);
+        if (replacing_active) {
+            h.activate();
+            assert([h.request(MessageType::client_apply, drag_source)[@"ok"] boolValue]);
+            h.pump();
+        }
+        const auto revision = config_revision(h.take(MessageType::configure).payload);
+        h.send(MessageType::prepare, revision);
+        assert(h.take(MessageType::prepared).payload == revision);
+        const auto configured = session_test::pointer_configurations;
+        const auto effects_configured = session_test::configurations;
+        session_test::pointer_available = false;
+        h.pump(.1);
+        assert(h.latest_context().ready == 0);
+        session_test::pointer_available = true;
+        h.pump(.6);
+        assert(h.latest_context().ready == 1 && !h.has(MessageType::prepared));
+        // Root keeps the proposal but forgets its acknowledgement after
+        // readiness is withdrawn. Its next prepare must run the idle gate again.
+        session_test::pointer_busy = true;
+        h.send(MessageType::prepare, revision);
+        assert(!h.has(MessageType::prepared));
+        assert(session_test::pointer_configurations == configured && session_test::configurations == effects_configured);
+        session_test::pointer_busy = false;
+        h.pump();
+        assert(h.take(MessageType::prepared).payload == revision);
+        assert(session_test::pointer_configurations == configured + 1 && session_test::configurations == effects_configured + 1);
+        h.send(MessageType::activated, revision);
+        assert(h.active_revision() == revision && read_config(h.state + "/config.yaml") == drag_source);
+    }
+}
+
 void invalid_updates_preserve_active_configuration() {
     Harness h; const auto revision = h.activate();
     for (const std::string_view source : {"version: 1\nunknown: true\n", "version: 1\nscroll: {pixels_per_step: 999}\n"}) {
@@ -486,6 +521,29 @@ void reconnect_reproposes_active_and_startup_error_can_recover() {
         assert([h.request(MessageType::client_apply, native_source)[@"ok"] boolValue]);
         h.pump(); h.activate();
         assert(read_config(h.state + "/config.yaml") == native_source);
+        assert([h.request(MessageType::client_status)[@"error"] length] == 0);
+    }
+}
+
+void startup_load_failure_keeps_transformations_disabled() {
+    for (const bool unreadable : {false, true}) {
+        Harness h("version: 1\nunknown: true\n", true, getuid(), {}, unreadable);
+        assert(h.latest_context().ready == 0 && !h.has(MessageType::configure));
+        assert(session_test::pointer_configurations == 0 && session_test::configurations == 0);
+        auto wheel = CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 2, 1, 0);
+        assert(wheel);
+        session_test::wheel_ingress(wheel);
+        CFRelease(wheel);
+        h.pump(.6);
+        session_test::display_frame(session_test::time, 1.0 / 120);
+        assert(h.latest_context().ready == 0 && session_test::scroll_output.empty());
+        NSDictionary *status = h.request(MessageType::client_status);
+        assert([status[@"active_revision"] length] == 0 && [status[@"pending_revision"] length] == 0);
+        assert([status[@"error"] length] > 0);
+        assert([h.request(MessageType::client_apply, native_source)[@"ok"] boolValue]);
+        h.pump();
+        assert(h.latest_context().ready == 1);
+        h.activate();
         assert([h.request(MessageType::client_status)[@"error"] length] == 0);
     }
 }
@@ -595,6 +653,8 @@ int main() {
         nonpermission_failure_requires_apply();
         actor_handles_permission_and_capability_requests();
         prepare_waits_for_effect_idle_and_activation_saves();
+        startup_load_failure_keeps_transformations_disabled();
+        renewed_prepare_revalidates_after_readiness_withdrawal();
         invalid_updates_preserve_active_configuration();
         reconnect_reproposes_active_and_startup_error_can_recover();
         native_apply_replaces_initial_configuration_waiting_for_permission();

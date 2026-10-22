@@ -15,8 +15,8 @@ using namespace mc203se::input;
 namespace {
 double time_now = 1000;
 double clock_now() { return time_now; }
-bool permission = true, enabled = false, effect_ok = true, matching_vendor = true;
-unsigned candidates = 1, cursor = 0, tap_creations = 0, wheel_calls = 0;
+bool permission = true, enabled = false, effect_ok = true, matching_vendor = true, tap_enable_ok = true;
+unsigned candidates = 1, cursor = 0, tap_creations = 0, tap_enabled_queries = 0, wheel_calls = 0;
 uint64_t target = 12345;
 CGEventTapCallBack tap_callback = nullptr;
 void *tap_context = nullptr, *value_context = nullptr, *removal_context = nullptr;
@@ -199,8 +199,8 @@ CFMachPortRef CGEventTapCreate(CGEventTapLocation location, CGEventTapPlacement 
     ++tap_creations; enabled = true; tap_callback = callback; tap_context = context;
     return CFMachPortCreate(nullptr,[](CFMachPortRef,void *,CFIndex,void *){},nullptr,nullptr);
 }
-void CGEventTapEnable(CFMachPortRef, bool state) { enabled = state; }
-bool CGEventTapIsEnabled(CFMachPortRef) { return enabled; }
+void CGEventTapEnable(CFMachPortRef, bool state) { enabled = state && tap_enable_ok; }
+bool CGEventTapIsEnabled(CFMachPortRef) { ++tap_enabled_queries; return enabled; }
 void CGEventPost(CGEventTapLocation location, CGEventRef event) {
     assert(location == kCGSessionEventTap);
     const auto type=CGEventGetType(event);
@@ -268,6 +268,55 @@ void source_and_readiness() {
     packet(p,102); marker(false,102);
     assert(p.idle() && effects.size()==1 && effects[0].action.type==ActionType::back);
     p.stop(); assert(!value_callback && !manager_scheduled);
+}
+void readiness_does_not_poll_tap_state() {
+    auto p=input(); auto c=drag_config();
+    const auto before=tap_enabled_queries;
+    assert(p.ready(c) && tap_enabled_queries==before+1);
+    p.configure(c);
+    for (unsigned i=0;i<1000;++i) { time_now+=.001; assert(p.ready(c)); }
+    assert(tap_enabled_queries==before+1);
+}
+void initial_tap_enable_failure_is_rejected() {
+    auto p=input(); auto c=drag_config();
+    const auto before=tap_enabled_queries;
+    tap_enable_ok=false;
+    assert(!p.ready(c) && tap_enabled_queries==before+1);
+    assert(!p.tick(time_now) && p.error()=="Pointer event tap is unavailable");
+    p.stop();
+    assert(p.idle() && !manager_scheduled);
+    tap_enable_ok=true;
+}
+void tap_disable_notifications_cancel_and_balance_owned_output() {
+    for (const auto type : {kCGEventTapDisabledByTimeout,kCGEventTapDisabledByUserInput}) {
+        for (const bool native_held : {false,true}) {
+            auto p=input(); auto c=drag_config();
+            c.buttons[3]=ButtonMode::remap;
+            c.bindings.push_back({Button::rear_side,Trigger::click,1,command,{}, {ActionType::back,{},0}});
+            assert(p.ready(c)); p.configure(c);
+            const uint8_t native=native_held ? 8 : 0;
+            if (native_held) { packet(p,110,0,0,0,native); release(cg(kCGEventOtherMouseDown,110,3,target)); }
+            packet(p,111,8,0,0,native); marker(true,111,6);
+            assert(posted.size()==(native_held ? 0u : 1u));
+            packet(p,112,12,0,0,native); marker(true,112);
+            packet(p,113,12,8,0,native);
+            assert(effects.size()==1 && effects.back().phase==Phase::begin && !p.idle());
+            const auto queries=tap_enabled_queries;
+            enabled=false;
+            auto notification=event(kCGEventMouseMoved);
+            assert(tap_callback(reinterpret_cast<CGEventTapProxy>(uintptr_t(1)),type,notification,tap_context)==notification);
+            release(notification);
+            assert(!p.ready(c) && !p.tick(time_now) && p.error()=="Pointer event tap was disabled");
+            assert(tap_enabled_queries==queries);
+            p.stop();
+            assert(p.idle() && effects.size()==2 && effects.back().phase==Phase::cancel);
+            assert(released_buttons.size()==(native_held ? 0u : 1u));
+            if (!native_held) assert(released_buttons[0]==3);
+            const auto outputs=posted.size();
+            p.stop();
+            assert(posted.size()==outputs && effects.size()==2);
+        }
+    }
 }
 void complete_reports_own_gestures() {
     for (bool cg_first : {false,true}) {
@@ -920,7 +969,9 @@ void system_stop_and_identity_conflict_cancel_once() {
 }
 }
 int main() { @autoreleasepool {
-    source_and_readiness(); complete_reports_own_gestures(); raw_layout_release_and_modifiers();
+    source_and_readiness(); readiness_does_not_poll_tap_state(); initial_tap_enable_failure_is_rejected();
+    tap_disable_notifications_cancel_and_balance_owned_output();
+    complete_reports_own_gestures(); raw_layout_release_and_modifiers();
     unrelated_input_never_runs_recognition(); fallback_is_balanced_in_both_callback_orders();
     native_collision_and_shutdown(); failures_stop_without_manufacturing_actions();
     direction_and_hold_are_orthogonal(); wheel_needs_its_own_identity(); modifier_snapshot_and_duplicate_events();
