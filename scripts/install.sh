@@ -296,9 +296,14 @@ stop_job org.mc203se.adapter 20 || fail "Receiver stop failed; its executable an
 # Recheck the user-session stop barrier immediately before replacing its bundle.
 agent_must_be_stopped
 new_receipt=no
+app_publication_started=no
 cleanup_install() {
     install_result=$?
     trap - 0 HUP INT TERM
+    # The receiver's staged path remains until both artifacts are published.
+    if [ "$app_publication_started" = yes ] && path_exists "$binary_new" && path_exists "$agent_app"; then
+        agent_bundle_remove "$agent_app"
+    fi
     if path_exists "$agent_old"; then
         if path_exists "$agent_app"; then
             agent_bundle_remove "$agent_old"
@@ -332,6 +337,7 @@ install -o root -g wheel -m 0755 "$project_dir/build/mc203se-receiver" "$binary_
 if [ "$state_present" = no ]; then new_receipt=yes; fi
 write_state "$daemon_owned"
 if path_exists "$agent_app"; then mv "$agent_app" "$agent_old"; fi
+app_publication_started=yes
 mv "$agent_new" "$agent_app"
 mv -f "$binary_new" "$binary"
 install -o root -g wheel -m 0644 "$adapter_source" "$adapter_job"
