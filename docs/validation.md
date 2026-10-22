@@ -318,7 +318,7 @@ session   875c6b4b38ed7d3957a0a63216844426fd852362e469953ebc9b15b5714bb3ad
 
 Read-only review of the complete candidate diff found no actionable defects.
 
-## System pointer input (0.2.6 candidate)
+## System pointer input (0.2.6)
 
 The user accepted global CG movement during a TAIDU gesture-button hold and
 requested 0.95 of MMF's pointer-relative input. The new explicit
@@ -359,11 +359,29 @@ administrative session. Installed hashes and the certificate-pinned requirement
 match the candidate. Accessibility remained granted without a toggle or reset.
 The system-pointer example is active at revision
 `bd296fd55946303a8ee50950db223632a0dd63e67f96ce751aa5c1e69e1b7b27`;
-the receiver is waiting for the requested reinsert. The previous checked0.2.5
-artifacts and normal-middle configuration are preserved for rollback.
+the previous checked0.2.5 artifacts and normal-middle configuration are preserved
+for rollback.
 
-This verifies construction, lifecycle and installation, not desktop gesture
-feel. Receiver startup and0.2.6 physical gesture acceptance remain pending.
+After the requested reinsert in confirmed2.4GHz mode, the receiver acquired all
+three interfaces (`heldMask=7`, `hidMask=0`) without USB control writes. It then
+reached `forwarding`; the helper reported the same active revision, retained
+permission and no error/diagnostic. No second reinsert was needed.
+
+With this exact build/configuration, the user accepted both vertical and
+horizontal middle-button dragging as following the hand, with suitable speed.
+The requested trial included a one-second pause and reversal. The system-pointer
+configuration remains active for normal use.
+
+The nonexclusive virtual-HID / helper-PID-filtered CG observer was READY before
+the request. It ended cleanly on SIGINT after130.494seconds (the expected
+`interrupted` summary, exit0), without an observer fault. It captured304 primary
+and304 companion events:15 Begin,259 Changed and30 End primary phases, including
+the deliberate repeated End. Both axes were present; no Cancel phase appeared.
+The trace SHA-256 is
+`bc16152bbbfac22dedd044380630aa8edeb07ccb4bd926e56f02295109c68efe`.
+Raw logs remain private. Observer arrival times do not measure USB-to-display
+latency, and this physical acceptance does not prove an exact5% visual ratio,
+sleep/resume behavior or long-running reliability.
 
 ## Process-cost benchmark
 
