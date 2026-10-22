@@ -294,8 +294,11 @@ unflushed gesture. Its regression failed before the published-Begin guard, then
 passed. After that guard, the affected event/read-only tests, effect analyzer
 and signed app build passed again; unchanged checks retain the full-gate result.
 
-The 0.2.5 candidate is not installed. The production receiver/helper remain the
-checked 0.2.4 artifacts above.
+The 0.2.5 candidate at `cbf1f40` was installed through the reused administrative
+session. Installed version and both hashes match below; the helper reported
+`accessibility: true` with the unchanged certificate requirement, without a
+permission prompt, toggle or TCC reset. The unchanged 300-count trial configuration
+is active. Receiver acquisition and physical gesture acceptance remain pending.
 
 Checked candidate SHA-256:
 
