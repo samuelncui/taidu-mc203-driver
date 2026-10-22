@@ -6,14 +6,14 @@ experiments remain in Git; this page records the current state.
 
 ## Installed and checked state
 
-The installed runtime is **0.2.7 / build 9**, from implementation commit
-`83d7993`, with installer fix `3b7d672`, on Apple silicon / macOS 26.6.2.
+The installed runtime is **0.2.8 / build 10**, from implementation commit
+`4b0def7`, with installer fix `3b7d672`, on Apple silicon / macOS 26.6.2.
 Installed artifacts match the
 checked, certificate-signed build:
 
 ```text
 receiver  db88e49474458312045c94b01ee6a8c096a305fedd45c6cc711eeb224cc9f9df
-session   4256fa712696f562352ed36088f2a58f63943e93cf4359cb9751c35d183b8d64
+session   33d67cc3018e98061e08b839199920cdbe3088ccd719209155b9d73955074907
 ```
 
 After the 0.2.7 upgrade, one fresh insertion in confirmed 2.4 GHz mode acquired
@@ -32,17 +32,18 @@ At the user's request it now assigns:
 
 The active YAML revision is
 `42597f36e8fa822c9c813b60e720a6a0a6a74ef7b4ce2c878f8a669132abebfc`.
-The rear-side assignment passed configuration/recognition checks and the 0.2.7
-physical check: basic input, rear-side click and continuous gestures were normal.
-The user felt no stutter during this short check. The earlier 0.2.6 trace below
+The rear-side assignment passed configuration/recognition checks and physical
+checks in 0.2.7 and 0.2.8: basic input, rear-side click and continuous gestures
+were normal. The user felt no stutter during the short 0.2.7 check. The earlier 0.2.6 trace below
 covered the same gesture output path on middle before the reassignment.
 
-The installed 0.2.7 / build 9 additionally repairs startup-load failure,
-resumed configuration preparation and installer publication rollback, and removes
-the repeated tap-state RPC described below. The same certificate-pinned identity
-was verified before and after replacement. After physical acceptance, the
-temporary rollback/staging copies, stack sample and administrator session were
-removed. Production services and the active user configuration were preserved.
+The installed 0.2.8 retains the 0.2.7 startup, configuration recovery, installer
+rollback and tap-state RPC fixes. Its new native callback fix is described below.
+The upgrade retained Accessibility and the active YAML, with matching installed
+hashes and no runtime error. One fresh receiver insertion restored forwarding;
+the user then confirmed normal basic input and rear-side gestures. The checked
+0.2.7 rollback, candidate staging and reused temporary administrator session
+were removed after this check. Installed services and the active YAML remain.
 
 ## Automated checks
 
@@ -61,12 +62,13 @@ passed on 2026-10-22. Clang analyzer reports had no diagnostics; tool help and
 invalid-argument checks passed without capture or injection. The 10 CLI, 23
 packaging, 9 signing-policy (one optional native smoke skipped) and 4 signing-setup
 tests passed. Separate signature-policy comparison confirmed that the candidate
-still satisfies the installed certificate-pinned requirement. Checked 0.2.7
-build 9 artifacts, matching the installation:
+still satisfies the installed certificate-pinned requirement. The 0.2.8 callback
+fix then passed the same complete gate and rebuilt the affected pointer probe.
+Checked 0.2.8 build 10 artifacts, matching the installation:
 
 ```text
 receiver  db88e49474458312045c94b01ee6a8c096a305fedd45c6cc711eeb224cc9f9df
-session   4256fa712696f562352ed36088f2a58f63943e93cf4359cb9751c35d183b8d64
+session   33d67cc3018e98061e08b839199920cdbe3088ccd719209155b9d73955074907
 ```
 
 Coverage includes:
@@ -117,7 +119,7 @@ button/trigger/action combination was physically tested.
 | --- | --- | --- |
 | Native input | Left/right/middle, double-click, drag, wheel and balanced five-button HID transitions worked | Default receiver profile only |
 | Native button interchange | Front-side/middle swap preserved down/up, hold and drag | One representative physical swap; all mappings offline-tested |
-| Continuous gestures | System-pointer mode at 0.95 followed the hand in both axes, with suitable speed; trials included a pause and reversal | Accepted on middle in 0.2.6 and on rear-side in 0.2.7; rear-side click also opened Mission Control |
+| Continuous gestures | System-pointer mode at 0.95 followed the hand in both axes, with suitable speed; trials included a pause and reversal | Accepted on middle in 0.2.6 and on rear-side in 0.2.7/0.2.8; rear-side click also opened Mission Control |
 | Smooth/modified scrolling | Bidirectional smoothing/deceleration, Shift horizontal scroll and Command pinch worked | Pinch accepted on another webpage after the original fixture failed |
 | Desktop actions | Mission Control, Application Windows, Show Desktop, Launchpad, Look Up and Smart Zoom worked | Application Windows initially showed no effect, then worked without a code change |
 | Navigation and Spaces | Back/Forward and left/right desktop switching worked | Observed application context |
@@ -225,6 +227,9 @@ late target identity in CG delivery order. Tests cover both edge callback orders
 late aliases, source conflicts, consumed foreign replay, observer removal,
 same-button queue ordering and balancing after genuine pending-evidence loss.
 The regression failed before the fix; both focused suites and `make -j4 check`
-passed afterward. No desktop input was injected by these tests. The candidate is
-signed with the existing certificate; installation and physical acceptance are
-not implied by this offline result.
+passed afterward. No desktop input was injected by these tests. The same-identity
+0.2.8 candidate is now installed and hash-verified with Accessibility retained.
+After one fresh insertion, the user confirmed normal basic input and rear-side
+gestures, with no runtime error or changed configuration. The administrator
+session, rollback and installation scratch were cleaned up. This short acceptance
+does not establish long-session reliability or exclude other input failure modes.
