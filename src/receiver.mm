@@ -7,6 +7,7 @@
 #include "log.hpp"
 #include "virtual_mouse_backend.h"
 #include "input_service.hpp"
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -241,6 +242,27 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
 }
 @end
 
+static BOOL initial_configuration_ready(Notifications &notifications, Clock::time_point deadline) {
+    NSNumber *initial = number(notifications.matched, CFSTR("kUSBCurrentConfiguration"));
+    if ([initial isEqual:@1]) return YES;
+    NSNumber *configuration = initial;
+    // All three interfaces are already held. Allow only initial publication
+    // (absent or zero) to finish within the acquisition's existing time budget.
+    while ((!configuration || [configuration isEqual:@0]) && !stop_signal &&
+           !notifications.invalid && !notifications.removed && !notifications.sleeping) {
+        const double remaining = std::chrono::duration<double>(deadline - Clock::now()).count();
+        if (remaining <= 0) break;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, std::min(0.001, remaining), false);
+        configuration = number(notifications.matched, CFSTR("kUSBCurrentConfiguration"));
+    }
+    BOOL ready = [configuration isEqual:@1] && !stop_signal &&
+        !notifications.invalid && !notifications.removed && !notifications.sleeping;
+    mc203se::log("INITIAL_CONFIGURATION ready=%d initialPresent=%d initialValue=%lld "
+        "configurationPresent=%d configurationValue=%lld", ready, initial != nil, initial.longLongValue,
+        configuration != nil, configuration.longLongValue);
+    return ready;
+}
+
 static BOOL ownership_valid(Notifications &notifications, uint64_t parent, const uint64_t expected[3]) {
     unsigned count = receiver_count();
     if (notifications.invalid || notifications.removed || notifications.sleeping || count != 1) {
@@ -250,9 +272,10 @@ static BOOL ownership_valid(Notifications &notifications, uint64_t parent, const
     }
     uint64_t current = 0;
     BOOL identity = IORegistryEntryGetRegistryEntryID(notifications.matched, &current) == KERN_SUCCESS && current == parent;
-    BOOL configuration = [number(notifications.matched, CFSTR("kUSBCurrentConfiguration")) isEqual:@1];
-    if (!identity || !configuration) {
-        mc203se::log("OWNERSHIP_FAILED sameParent=%d configurationOne=%d", identity, configuration);
+    NSNumber *configuration = number(notifications.matched, CFSTR("kUSBCurrentConfiguration"));
+    if (!identity || ![configuration isEqual:@1]) {
+        mc203se::log("OWNERSHIP_FAILED sameParent=%d configurationPresent=%d configurationValue=%lld",
+            identity, configuration != nil, configuration.longLongValue);
         return NO;
     }
     Registry state;
@@ -409,6 +432,9 @@ static int run(double run_for) {
             BOOL descriptors_valid = YES;
             for (unsigned i = 0; i < 3; ++i) descriptors_valid &= descriptors_match(held[i], i);
             if (!descriptors_valid) { reason = "cached-descriptor-validation-failed-needs-replug"; break; }
+            BOOL configuration_ready = initial_configuration_ready(notifications, acquisition_deadline);
+            if (stop_signal || expired()) { reason = "stopped-during-acquisition"; result = 0; break; }
+            if (!configuration_ready) { reason = "initial-configuration-not-ready-needs-replug"; break; }
             if (!ownership_valid(notifications, parent, ids)) { reason = "acquisition-ownership-lost-needs-replug"; break; }
             if (!state.acquired(held_mask, 0, true)) { reason = "acquisition-state-invalid"; break; }
             NSError *error = nil;

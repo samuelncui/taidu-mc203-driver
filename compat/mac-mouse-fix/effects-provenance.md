@@ -77,6 +77,17 @@ is a project starting point, not a measured MMF-equivalent value. DPI changes
 its physical distance. The existing unique-Spaces factor, dominant-axis
 selection, discarded activation packet, sign and Dock completion behavior remain.
 Pointer movement continues through native HID. Scroll arithmetic above is unchanged.
+Selected-axis zero changes are ignored without erasing exit velocity. Completion
+compares signs including zero; a cancelled completion clears the velocity used
+by its duplicate. Explicit cancellation remains cancellation, rather than being
+reinterpreted as a successful end. These edge cases have intercepted-output tests.
+
+The upstream vertical-scaling comment explicitly says that vertical Dock swipes
+do not follow the pointer; that does not establish acceptable responsiveness on
+the current macOS. A fixed raw-count distance also cannot promise upstream's
+horizontal pointer tracking, which uses accelerated pointer deltas divided by
+the main screen width plus 63. Neither a speed adjustment nor matching event
+fields by itself establishes physical parity.
 
 The receiver sends its fixed remap markers 6/7/8 with signed 16-bit X/Y over the
 existing UID-authenticated connection, before virtual-HID motion splitting.

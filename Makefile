@@ -70,6 +70,9 @@ build/permission-cost-probe: tools/permission_cost_probe.mm Makefile | build
 build/pointer-probe: tools/pointer_probe.mm src/pointer_source.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) -fobjc-arc $< -framework Foundation -framework ApplicationServices -framework IOKit -o $@
 
+build/gesture-trace: tools/gesture_trace.mm Makefile | build
+	$(CXX) $(CXXFLAGS) -fobjc-arc $< -framework Foundation -framework ApplicationServices -framework IOKit -o $@
+
 build/hid-stream-probe: tools/hid_stream_probe.mm Makefile | build
 	$(CXX) $(CXXFLAGS) -fobjc-arc $< -framework Foundation -framework IOKit -o $@
 
@@ -81,6 +84,9 @@ build/backend-tests: tests/backend_tests.cpp src/virtual_mouse_backend.cpp src/v
 
 build/receiver-tests: tests/receiver_state_tests.cpp src/receiver_state.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) $< -o $@
+
+build/receiver-startup-tests: tests/receiver_startup_tests.mm src/receiver.mm src/receiver_state.hpp src/virtual_mouse_backend.h build/input_service.o $(INPUT_OBJECTS)
+	$(CXX) $(CXXFLAGS) -fobjc-arc tests/receiver_startup_tests.mm build/input_service.o $(INPUT_OBJECTS) $(FRAMEWORKS) -o $@
 
 build/input-config-tests: tests/input_config_tests.cpp build/input_config.o build/button_engine.o $(YAML_OBJECTS)
 	$(CXX) $(CXXFLAGS) $^ -o $@
@@ -121,10 +127,11 @@ build/input-path-benchmark: tests/input_path_benchmark.mm build/input_service.o 
 benchmark: build/input-path-benchmark
 	./build/input-path-benchmark
 
-test: build/pointer-input-tests build/report-tests build/backend-tests build/receiver-tests build/input-config-tests build/button-engine-tests build/pointer-source-tests build/target-report-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
+test: build/pointer-input-tests build/report-tests build/backend-tests build/receiver-tests build/receiver-startup-tests build/input-config-tests build/button-engine-tests build/pointer-source-tests build/target-report-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
 	./build/report-tests
 	./build/backend-tests
 	./build/receiver-tests
+	./build/receiver-startup-tests
 	./build/input-config-tests
 	./build/button-engine-tests
 	./build/pointer-source-tests

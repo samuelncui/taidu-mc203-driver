@@ -361,8 +361,8 @@ struct MacEffects::Impl {
         const int p = phase_value(phase);
         set_i(event, 55, 30); set_i(event, 110, 23);
         set_i(event, 132, p); set_i(event, 134, p);
-        // CGEventCreate supplies the real source PID. Field 41 is process
-        // metadata, not a Dock gesture parameter.
+        // Keep CGEventCreate's producer PID. MMF 2.2.5 used a fixed value here;
+        // its effect on Dock behavior has not been established.
         set_i(companion, 55, 29);
         set_d(event, 124, drag_origin);
         const float offset = drag_origin; uint32_t bits = 0;
@@ -376,7 +376,7 @@ struct MacEffects::Impl {
         }
         CGEventPost(kCGSessionEventTap, event); CGEventPost(kCGSessionEventTap, companion);
         CFRelease(event); CFRelease(companion);
-        if (phase == Phase::begin || phase == Phase::change) drag_last = delta;
+        if (phase != Phase::end) drag_last = delta;
         return true;
     }
     bool send_scroll(const std::vector<ScrollOutput> &events, CGEventRef original = nullptr) {
@@ -504,7 +504,8 @@ bool MacEffects::execute(const Effect &effect) {
         if (!s.dragging) return s.fail("Dock gesture change/end without begin");
         if (effect.phase == Phase::end || effect.phase == Phase::cancel) {
             auto phase = effect.phase;
-            if (phase == Phase::end && s.drag_origin * s.drag_last < 0) phase = Phase::cancel;
+            const auto sign = [](double value) { return (value > 0) - (value < 0); };
+            if (phase == Phase::end && sign(s.drag_origin) != sign(s.drag_last)) phase = Phase::cancel;
             bool ok = !s.drag_started || s.dock(0, phase);
             s.dragging = false;
             // 2.2.5 repeats completion after 200ms because Dock can lose its
@@ -516,8 +517,9 @@ bool MacEffects::execute(const Effect &effect) {
         }
         if (!effect.x && !effect.y) return true;
         const bool first = !s.drag_started;
-        s.drag_started = true;
         const double delta = (s.drag_axis == 1 ? -effect.x : effect.y) * s.drag_scale;
+        if (!first && delta == 0) return true;
+        s.drag_started = true;
         return s.dock(delta, first ? Phase::begin : Phase::change);
     }
     if (effect.phase != Phase::once && effect.phase != Phase::begin) return true;
