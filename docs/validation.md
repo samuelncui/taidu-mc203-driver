@@ -327,7 +327,8 @@ motion/confirmation and overflow across press boundaries. A CG-before-HID contro
 also reproduced and prevented false overflow errors from late aliases. These
 checks use production callbacks with inert devices/taps and intercepted posting.
 
-This source is not installed. Its required OS timestamp/order/coalescing
+The provenance changes are now installed for physical acceptance in the
+certificate-signed 0.2.1 build below. Their required OS timestamp/order/coalescing
 assumptions remain unverified: tests establish behavior for supplied evidence,
 not complete real-world delivery. Coalescing can cause conservative cancellation;
 late evidence cannot undo an action already sent. A shadow-probe window without
@@ -337,7 +338,7 @@ positive control; a device-scoped accelerated stream is still unqualified.
 Both diagnostic tools compile; neither is installed or running. Passing inert
 gesture tests does not override the failed application result.
 
-After the ordering/capacity corrections, `make -j4 check` passed, including callback
+After the ordering/capacity and signing corrections, `make -j4 check` passed, including callback
 and real session IPC regressions, all packaging/CLI tests and Clang analysis.
 The shared pointer probe also rebuilt, and strict app signature verification
 passed. Read-only re-review of these corrections and the affected recognition
@@ -346,15 +347,44 @@ Checked provenance build SHA-256:
 
 ```text
 receiver  7c35aa41a32dda8e209d57a9bf9d7c00d9cc030b1802bc573bcf05f184c7047d
-session   abf9b6db409e2c61521d7a8146e0f48836799d588c9734d2db3536073361ed3e
+session   c219f085d8ee853d26ea67922be5b789db028192d507bfd75cd4547a734b8486
 ```
 
 The known default configuration was restored and confirmed active at revision
 `6de582b3652368ab2e3868c542c19c1d231078bac3b4ab3d73046190bb21269a`,
 with no pending revision or service error. The mouse was subsequently removed;
-latest status was waiting for the receiver, and the user confirmed it is not
-available for testing. Installed executables are unchanged. No installation or
-additional physical acceptance was attempted for the provenance change.
+it became available again for the 2026-10-22 acceptance attempt. The signed
+artifacts above are installed and match the checked build hashes. Physical
+gesture acceptance remains pending.
+
+## Signing identity and upgrade acceptance
+
+The 2026-10-22 upgrade reproduced enabled-but-unavailable Accessibility access.
+A read-only inspection restricted to this app found that its enabled grant still
+required an older ad-hoc CDHash. The installed program had a different CDHash;
+TCC's own log explicitly reported failure to match the stored requirement.
+Toggling the old entry and restarting did not repair that mismatch.
+
+The fix uses a persistent local certificate and certificate-pinned requirement.
+Native tests signed two different inert executables with that certificate: their
+code hashes differed, their requirements matched, and normal upgrade validation
+passed. A real certificate-signed package with an identifier-only requirement
+was rejected even with the migration flag. This native test is repeatable with
+`MC203SE_SIGNING_SMOKE=1 python3 -B tests/signing_policy_tests.py NativeCertificate`;
+offline policy/setup cases use stubs, plus real ad-hoc rejection and real csreq
+parsing. The full offline gate passed; the explicit native signing run passed
+all nine signing-policy cases. Four setup cases passed separately, including
+rejection of Make/shell metacharacters before further Keychain operations.
+
+With the user's approval, a dedicated user-Keychain identity and code-signing-only
+trust were created. The old app's Accessibility entry was reset once through the
+supported system tool, then manually enabled. The resulting grant pins the
+certificate instead of a CDHash. A real normal upgrade from signed 0.2.0 to 0.2.1
+changed the app CDHash and passed without the migration flag. The enabled grant,
+compiled requirement and authorization modification time were unchanged; the
+restarted helper still reported `accessibility: true`. No second permission
+action was used. This accepts permission continuity for that tested identity;
+receiver recovery and gesture behavior require their separate physical checks.
 
 ## Earlier installed-build acceptance
 

@@ -55,9 +55,9 @@ are outside the target.
   scrolling.
 
 Development and prior physical checks used Apple silicon on macOS 26.6.2. Other
-macOS versions/hardware are not physically validated. The local `MC203SE.app` is
-ad-hoc signed; the separately installed Karabiner DriverKit extension and daemon
-already carry their official signature. This project does not require changing
+macOS versions/hardware are not physically validated. Installable local builds use
+a persistent certificate in the user's Keychain; the separately installed
+Karabiner DriverKit extension and daemon carry their official signature. This project does not require changing
 SIP or reducing system security. There is no settings GUI.
 
 ## Build and install
@@ -65,6 +65,7 @@ SIP or reducing system security. There is no settings GUI.
 ```sh
 git clone --recurse-submodules https://github.com/samuelncui/taidu-mc203-driver.git
 cd taidu-mc203-driver
+python3 scripts/setup-signing.py
 make check
 sh scripts/install.sh --check
 sudo sh scripts/install.sh --install
@@ -78,17 +79,26 @@ Run it as an ordinary user. It does not capture USB or inject input. The install
 the root receiver and session app in `/Library/Application Support/MC203SE`.
 `session.sh enable` runs as your logged-in user and enables the session helper at
 login. Follow the permissions prompt and enable **MC203SE** in **System Settings
-→ Privacy & Security → Accessibility**. Ad-hoc rebuilds can require permission
-approval again.
+→ Privacy & Security → Accessibility**.
 
-If the switch is on but `status --json` reports `accessibility: false` after an
-ad-hoc rebuild, macOS may still hold the old binary's authorization. Reset only
-this app with `tccutil reset Accessibility org.mc203se.input`, restart the session
-helper with `session.sh disable` / `session.sh enable`, and run `mc203se permissions`
-again. Re-enable MC203SE in Accessibility; if absent, add
-`/Library/Application Support/MC203SE/MC203SE.app` using the `+` button. Verify
-`accessibility: true`, then move the TAIDU to establish input readiness. This
-does not require a receiver replug or another administrator session.
+Run signing setup once, without sudo. It creates or reuses **MC203SE Local
+Development** in the login Keychain, trusts that certificate for code signing
+only, and saves its public fingerprint in the ignored `.local-signing.mk`.
+macOS may ask you to approve certificate trust and allow `codesign` to use the
+private key. Keep this identity across rebuilds; setup refuses to silently replace
+a missing saved identity. No private key or exported identity belongs in Git.
+The self-signed identity is for local source builds, not public distribution.
+Offline CI can omit setup and build ad-hoc, but the installer rejects ad-hoc apps.
+
+Normal updates must satisfy the installed app's complete certificate-pinned
+identity. Signing failures never fall back to ad-hoc. An intentional identity
+migration, including the first upgrade from an older ad-hoc install, requires
+`--allow-signing-change` after `--check` and `--install`. After that migration,
+remove the old MC203SE entry from Accessibility, add
+`/Library/Application Support/MC203SE/MC203SE.app`, and enable it once. Verify
+`accessibility: true` in `status --json`. Routine updates using the same certificate
+retain the same identity; toggling the old entry does not repair a signature
+mismatch. The installer never resets or edits TCC permissions automatically.
 
 For an upgrade, run `sh scripts/session.sh disable` as the logged-in user before
 rerunning the installer, then enable the session again afterward.

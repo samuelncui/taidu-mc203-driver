@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Packaging contracts and real shell helpers with fake launchd/process commands."""
 
+import json
 import os
 import plistlib
 import re
@@ -75,7 +76,7 @@ class PackagingContracts(unittest.TestCase):
                 check=False,
             )
 
-    def test_failed_bundle_signing_is_retried_with_the_exported_deployment_target(self):
+    def test_bundle_signing_retries_and_tracks_signing_configuration(self):
         # Use the real bundle recipe with a fixture executable and a failing
         # signing authority. No project binaries are built or signed here.
         with tempfile.TemporaryDirectory(prefix="mc203se-sign-retry-") as temporary:
@@ -83,6 +84,7 @@ class PackagingContracts(unittest.TestCase):
             shutil.copyfile(ROOT / "Makefile", directory / "Makefile")
             (directory / "build").mkdir()
             (directory / "scripts/app").mkdir(parents=True)
+            shutil.copyfile(ROOT / "scripts/sign-app.sh", directory / "scripts/sign-app.sh")
             binary = directory / "build/mc203se"
             binary.write_text("unsigned fixture\n")
             plist = directory / "scripts/app/Info.plist"
@@ -92,7 +94,14 @@ class PackagingContracts(unittest.TestCase):
             fake_bin = directory / "bin"
             fake_bin.mkdir()
             signer = fake_bin / "codesign"
-            signer.write_text('#!/bin/sh\nprintf "%s\\n" "$MACOSX_DEPLOYMENT_TARGET" >> "$SIGN_TRACE"\nexit "$SIGN_RESULT"\n')
+            signer.write_text('''#!/usr/bin/env python3
+import json, os, sys
+if "--force" in sys.argv:
+    with open(os.environ["SIGN_TRACE"], "a") as stream:
+        stream.write(json.dumps({"target": os.environ["MACOSX_DEPLOYMENT_TARGET"], "arguments": sys.argv[1:]}) + "\\n")
+    sys.exit(int(os.environ["SIGN_RESULT"]))
+sys.exit(0)
+''')
             signer.chmod(0o755)
             trace = directory / "sign-trace"
             env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}",
@@ -101,7 +110,7 @@ class PackagingContracts(unittest.TestCase):
             env.pop("MFLAGS", None)
             target = "build/MC203SE.app/Contents/MacOS/mc203se"
             command = ["make", "-o", "build/mc203se", target]
-            run = lambda result: subprocess.run(command, cwd=directory,
+            run = lambda result, *settings: subprocess.run(command + list(settings), cwd=directory,
                 env={**env, "SIGN_RESULT": str(result)}, capture_output=True, text=True)
             failed = run(1)
             self.assertNotEqual(failed.returncode, 0)
@@ -109,9 +118,25 @@ class PackagingContracts(unittest.TestCase):
             retried = run(0)
             self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
             self.assertTrue((directory / target).exists())
-            self.assertEqual(trace.read_text().splitlines(), ["13.0", "13.0"])
+            calls = lambda: [json.loads(line) for line in trace.read_text().splitlines()]
+            self.assertEqual([call["target"] for call in calls()], ["13.0", "13.0"])
             self.assertEqual(run(0).returncode, 0)
-            self.assertEqual(trace.read_text().splitlines(), ["13.0", "13.0"])
+            self.assertEqual(len(calls()), 3)  # Explicitly re-sign even without a compile.
+            certificate = "A" * 40
+            configured = run(0, "SIGNING_IDENTITY=" + certificate, "SIGNING_KEYCHAIN=/tmp/test keychain")
+            self.assertEqual(configured.returncode, 0, configured.stdout + configured.stderr)
+            arguments = calls()[-1]["arguments"]
+            self.assertEqual(arguments[arguments.index("--sign") + 1], certificate)
+            self.assertEqual(arguments[arguments.index("--keychain") + 1], "/tmp/test keychain")
+            self.assertEqual(arguments[arguments.index("--requirements") + 1],
+                '=designated => identifier "org.mc203se.input" and certificate leaf = H"' + certificate + '"')
+            rejected = run(1, "SIGNING_IDENTITY=" + certificate)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertFalse((directory / target).exists())
+            self.assertEqual(calls()[-1]["arguments"][2], certificate)  # No ad-hoc fallback.
+            before = len(calls())
+            self.assertNotEqual(run(0, "SIGNING_IDENTITY=not-a-certificate").returncode, 0)
+            self.assertEqual(len(calls()), before)  # Reject before invoking signing authority.
 
     def test_actual_path_helpers_accept_private_readable_receipt_and_reject_unsafe_paths(self):
         helpers = extract_functions(INSTALL_PATH, ["fail", "path_exists", "root_directory", "root_file"])
