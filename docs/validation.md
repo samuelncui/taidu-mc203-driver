@@ -140,27 +140,43 @@ mouse was in Bluetooth mode. It is not used as receiver evidence. The controlled
 
 ## Remaining work
 
-1. Run one orthogonal interaction check: distinguish click levels, hold, drag,
-   one keyboard modifier and one ordered mouse chord. Test four directional
-   actions and cancellation once; do not repeat each output on every button.
-2. Physically check sleep/wake, login with an already-connected receiver,
-   display changes, long sessions and unrelated-device isolation. A fresh
-   insertion may be required after wake/startup; automatic late recovery is not
-   implemented.
-3. Run remote CI and validate other supported macOS/hardware targets before a
-   public release. No remote run or publication is claimed by local checks.
-4. **Before release only; deferred until release is requested:** separate user
-   documentation into `docs/` and developer documentation into `.agents/`.
-   Use two new, empty-context subagents to review each complete set respectively
-   as a user and a developer. User material should explain use; developer
-   material should explain design and conventions. Implementation details belong
-   in user material only when they explain a concrete experience benefit, with
-   that benefit emphasized. Review usefulness, omissions, verbosity and
-   duplication; revise the documents, then turn this workflow into a documentation
-   skill. Do not perform that reorganization or create the skill yet.
+Priority order, updated 2026-10-23. The 0.2.8 offline gate, basic-input and
+rear-side gesture acceptance, and temporary-file/administrator-session cleanup
+are complete. Short acceptance does not establish long-session stability.
 
-DPI-switch remapping, wired USB, Bluetooth and a firmware repair are outside the
-verified adapter profile. They are not implied by successful five-button input.
+1. **Stability and lifecycle recovery.** Cover normal extended use, sleep/wake,
+   login with an already-connected receiver and display changes. Check button
+   and wheel isolation while another pointing device is used; global movement
+   during a held TAIDU gesture remains the documented system-pointer exception.
+   Record tested durations, whether basic input and gestures remain available,
+   whether a replug is required, and any stalls, stuck buttons or permission
+   loss. Automatic late recovery is not implemented. Before closing this item, resolve observed
+   recovery failures or document the remaining replug requirement explicitly.
+2. **Orthogonal interaction acceptance.** On one selected button, distinguish
+   single/multiple clicks, hold and drag. Sample one keyboard modifier and one
+   ordered mouse chord; check four independently configured directional actions
+   and cancellation once. Verify the intended action and the absence of an extra
+   click/action, then restore the active YAML. Reuse accepted output actions;
+   do not test the Cartesian product of every button, trigger and action.
+3. **Release validation.** Run remote CI before release. Verify the macOS/hardware
+   targets intended for release and record the environments and results.
+   Local checks do not establish remote CI or untested target support.
+4. **Documentation review — before release only.** Keep this deferred until
+   release is requested. Separate user documentation into `docs/` and developer
+   documentation into `.agents/`. Use two new, empty-context subagents: one reviews
+   the complete user set as a user; the other reviews the complete developer set
+   as a developer. User material should explain setup, configuration, use and
+   troubleshooting; developer material should explain design rationale,
+   conventions and development/testing workflows. Include implementation details
+   in user material only when they explain a concrete experience benefit, with
+   that benefit emphasized. Review usefulness, meaningful omissions, unnecessary
+   prose and duplication; revise the documents, then create a documentation skill
+   encoding this workflow.
+
+The verified adapter profile remains 2.4 GHz. DPI-switch remapping, wired USB
+adaptation and firmware repair are optional extensions, not current release
+requirements. Bluetooth is outside the adapter profile; five-button acceptance
+does not establish support for these extensions.
 
 ## Repeatable diagnostics
 
