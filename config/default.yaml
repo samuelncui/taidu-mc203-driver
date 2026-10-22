@@ -11,6 +11,17 @@ buttons:
 bindings:
   - {button: rear_side, trigger: click, clicks: 1, action: back}
   - {button: front_side, trigger: click, clicks: 1, action: forward}
+# Gesture distances use TAIDU receiver raw counts, before system pointer processing.
+# Smaller values are more sensitive; these settings do not change cursor or scroll speed.
+# 手势距离单位是接收器原始计数；数值越小越灵敏，不改变普通光标或滚动速度。
+gestures:
+  # Project activation threshold. MMF 2.2.5's inactive raw branch also used 50;
+  # this does not make these counts equivalent to MMF's processed pointer units.
+  # 本项目激活阈值；MMF 未启用的 raw 分支也使用 50，但两者不代表相同的指针距离。
+  activation_counts: 50
+  # Starting raw distance for a full horizontal swipe; tune for the mouse's DPI.
+  # 完整横向滑动的初始计数距离，需按鼠标 DPI 调整。
+  full_swipe_counts: 1200
 # Base pixels per detent; 40 is the MMF default. Only used with smooth: true.
 # 每格基础像素；40 为 MMF 默认值，仅在 smooth: true 时生效。
 # Smaller values scroll slower. Consecutive acceleration and inertia add travel.

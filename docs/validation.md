@@ -6,7 +6,7 @@ usable mouse input. This record separates those boundaries.
 
 ## Current automated checks
 
-On Apple silicon, macOS 26.6.2, `make -j4 check` passed on 2026-10-21:
+On Apple silicon, macOS 26.6.2, `make -j4 check` passed on 2026-10-22:
 
 - 43,259,767 report assertions and 562 backend assertions, including signed
   16-bit motion, signed 8-bit wheel/pan, exact physical button validation,
@@ -19,12 +19,12 @@ On Apple silicon, macOS 26.6.2, `make -j4 check` passed on 2026-10-21:
   nine drag cancellations and 207 invalid combinations. The shipped gesture
   example emits exactly one `middle_click` on short release. These are automated
   recognition/configuration checks, not 387 desktop or hardware tests.
-- Ordered pointer recognition through captured production CG/HID callbacks,
-  with real CG events and inert tap/device substitutes: exact source matching,
-  marker ownership, native/fallback collisions, drag types and release.
-  Anonymous kernel button and motion attribution cover foreign/synthetic input,
-  observed conflicts, exact timestamps, aliases, consumed records and lifecycle
-  cleanup. Tests cannot call a separate pretrusted-sender recognition entry.
+- Ordered receiver-frame recognition with real CG events, inert taps/devices
+  and intercepted posting: exact source matching, marker ownership,
+  native/fallback collisions, drag types and release. Anonymous CG routing
+  covers foreign/synthetic input, conflicts, exact timestamps, aliases,
+  consumed records and lifecycle cleanup. Actual session IPC checks enforce
+  the UID-authenticated input boundary separately from the recognizer fixture.
 - MMF 2.2.5 source-reference scroll traces at 60/120 Hz: integer buffer,
   acceleration, 90 ms linear phase, Euler friction, Command/Shift transitions,
   cancellation and application settings. Values between the upstream slider
@@ -32,7 +32,7 @@ On Apple silicon, macOS 26.6.2, `make -j4 check` passed on 2026-10-21:
 - Actual local IPC and session poll/configuration logic with fake output,
   permission and time; idle prepare/commit, disconnect and console-user changes.
 - Intercepted macOS event construction: pixel fields written after line fields,
-  zero wheel phases, balanced pinch, pointer-space Dock gestures and symbolic
+  zero wheel phases, balanced pinch, raw-count Dock gestures and symbolic
   hotkey restoration. Display callbacks are stubbed; session polls do not advance
   animation, and two display callbacks produce two frames without a main-loop
   wakeup. Tests never post desktop input or alter real hotkeys.
@@ -71,29 +71,86 @@ the integrated gate. Both executables declare macOS 13.0 as the minimum; this is
 build metadata, not runtime acceptance on that system. Current physical results
 are recorded below; earlier-build results do not establish current acceptance.
 
+## Receiver-owned gesture input (2026-10-22)
+
+The 0.2.1 physical trial reacted but stalled and moved too slowly. Production
+status reported `Target motion has no attributed system event; gesture cancelled`.
+The timestamp ledger required one exact CG event per target motion observation;
+that is not a guaranteed macOS delivery/coalescing contract. Increasing its
+capacity would not establish the missing contract.
+
+With user approval, gesture recognition now receives the receiver's mapped,
+pre-split eight-byte frames over its existing authenticated connection. Ordinary
+pointer/wheel output is unchanged. The obsolete continuity ledger and its
+special cancellation API were removed. No direct complete-HID-report observer
+prototype is retained or used as evidence; its probe lacked a valid movement
+positive control. Raw-count activation defaults to 50, and full-swipe distance
+to 1200; these are configurable project starting points, not measured MMF parity.
+
+Current automated checks additionally establish:
+
+- Exact signed-16 X/Y decoding, all byte-0 button combinations, and rejection
+  of malformed frames without partially changing decoded state.
+- Raw recognition does not need CG motion. A 1,000-report gesture survives
+  absent, coalesced and foreign CG movement; only its ordered target release
+  ends it. Direction selection, modifiers and hold arbitration remain separate.
+- Both receiver/CG button callback orders, balanced native fallback, aliases,
+  target/foreign axis bursts, both pending-marker queue limits and orderly
+  cancellation. Foreign/synthetic movement cannot consume target identity.
+- Real local IPC refuses raw input from the CLI, a wrong peer UID, or before
+  activation. Prepare barriers pause raw output. EPIPE/queue exhaustion removes
+  new private markers while preserving native holds and suppressing consumed
+  physical sources until release.
+- Strict YAML ranges and the 49/50/51 activation boundary; intercepted Dock
+  output confirms that halving `full_swipe_counts` doubles the applied gain.
+- ASan/UBSan passes for the receiver input service and pointer callback/queue
+  suites; Clang analysis and the complete project gate passed. Native certificate
+  signing smoke is not part of the default gate and remains the separately
+  recorded signing check below.
+
+Checked 0.2.2 build SHA-256; strict app signature verification passed with the
+same certificate-pinned designated requirement as the installed 0.2.1:
+
+```text
+receiver  daa95bb9fb93727a006ac4a98f97fe278963e12da0ee9a2d8967b91314ac088d
+session   efb87c210f80984578e687f8e6cbeccd9347b9e77498b3ffb15056dc8007731b
+```
+
+These artifacts are not yet installed. Hardware/application acceptance of this
+new path is pending; automated tests do not override the failed 0.2.1 trial.
+Read-only review of the complete implementation/test diff found no actionable
+code defects. The architecture diagram was corrected to show the receiver
+socket branch; real input delivery, drag feel and long-running behavior remain
+separate acceptance boundaries.
+
 ## Process-cost benchmark
 
-`make benchmark` passed on 2026-10-21 with `clang++ -std=c++23 -O2`.
+The revised benchmark passed on 2026-10-22 with `clang++ -std=c++23 -O2`.
 Each case uses 32,768 reports, one warmup and the median of three rounds. The
 production input service sends into a common decoder/splitting counting sink;
-real local sockets carry configuration, readiness and status only. Checksums
-verify native/marker buttons and all motion/wheel/pan totals.
+real test-local sockets carry control and selected raw frames. Checks validate
+every raw frame's bytes/order/count plus native/marker fragment checksums and
+all motion/wheel/pan totals. The same rear-held input compares these paths:
 
-| Path | Ordinary movement, ns/report | Signed 16-bit extremes, ns/report |
-| --- | ---: | ---: |
-| Direct decoder/split | 8.93 | 1,258.60 |
-| Service without helper | 15.94 | 1,281.29 |
-| Native identity | 73.86 | 1,332.15 |
-| Native button swap | 74.48 | 1,332.39 |
-| Default remap-source markers | 73.70 | 1,340.01 |
+| Mapping | Ordinary movement, ns/report | Signed 16-bit extremes, ns/report | Raw frames/round |
+| --- | ---: | ---: | ---: |
+| Native identity | 75.91 | 1,331.71 | 1 |
+| Default rear-side remap marker | 445.91 | 1,673.08 | 32,768 |
+
+Unchanged native-left-held movement under the default configuration measured
+73.78 ns/report and sent one baseline frame, confirming that ordinary movement
+does not continuously send input IPC. Each raw payload is eight bytes, excluding
+the local-channel header. All three workloads (mixed button edges, native-held
+motion and rear-held motion) passed under the five mapping modes.
 
 These are noisy wall-time process samples, not end-to-end latency. Small ordering
 differences do not show that a longer path is faster. The extreme case emits
 259 fragments per report. The synthetic 125 Hz control pump is included; setup,
-real console/clock queries, USB, Karabiner, the CG tap, display callbacks and
-application delivery are excluded.
+real console/clock queries, USB, Karabiner, gesture recognition/effects, the CG
+tap, display callbacks and application delivery are excluded. The timed helper
+drains and validates raw bytes; it is not the full production session.
 
-## Current deployment
+## Earlier deployment (2026-10-21)
 
 The paired build was installed on 2026-10-21 through the existing administrative
 session after the old user helper and receiver stopped cleanly. Installed hashes
@@ -447,7 +504,7 @@ its own input transformations; it does not claim native MMF device integration.
 | --- | --- |
 | Exact virtual sender and CG tap | Installed helper reached active after real TAIDU input; other-device isolation is offline-tested |
 | Remapped short middle click | Both middle_click and original_click on middle accepted; their equivalent output and all original-button selections are automated-tested; no further duplicate physical click test |
-| Continuous middle drag | Failed on the installed build. Attribution and known-gap cancellation are implemented and callback-tested; timestamp/order/coalescing assumptions and usable continuous gestures still need physical acceptance; new source is not installed |
+| Continuous middle drag | 0.2.1 failed with an exact-CG-motion gap diagnostic. The replacement uses authenticated receiver frames and configurable raw distances; automated checks pass, installation and physical acceptance are pending |
 | Custom directional actions | Four directions, release/cancel and conflicting configuration are automated-tested; new source is not installed or physically accepted |
 | Smooth wheel, Shift wheel, Command pinch | User accepted all three; Command zoom confirmed on another webpage after fixture failure |
 | Desktop/navigation outputs | Mission Control, Application Windows, Show Desktop, Look Up, Smart Zoom and Launchpad accepted from physical middle input; Back, Forward and both Space directions accepted from side buttons; Application Windows had an unexplained initial no-effect result |

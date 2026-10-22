@@ -148,6 +148,14 @@ class Session {
     }
     void handle(const Message &message) {
         switch (message.type) {
+        case MessageType::target_report:
+            // This socket is connected with peer UID 0 in production. The
+            // user-facing CLI socket never forwards input frames here.
+            if (!pointer_configured_ || active_revision_.empty() || (pending_ && pending_->preparing)) {
+                disconnected(); break;
+            }
+            pointer_.target_report(message.payload);
+            break;
         case MessageType::status: {
             NSDictionary *value = dictionary(message.payload);
             if (!value) { disconnected(); break; }

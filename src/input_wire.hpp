@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "input_types.hpp"
+#include <array>
 #include <cstring>
 #include <string_view>
 #include <type_traits>
@@ -11,11 +12,13 @@ enum MessageType : uint32_t {
     configure = 1, context = 2, prepared = 3, prepare = 4, activated = 5,
     rejected = 6, status = 7,
     client_apply = 8, client_status = 9, client_result = 10,
-    client_capabilities = 11, client_permissions = 12
+    client_capabilities = 11, client_permissions = 12, target_report = 13
 };
 // Readiness requires a live tap and unique virtual target. Per-family input
 // observations are reported separately; one event cannot certify other paths.
-struct ContextWire { uint32_t ready = 0; uint32_t version = 2; };
+struct ContextWire { uint32_t ready = 0; uint32_t version = 3; };
+// Receiver-owned mapped HID frame, before native output splits motion/wheel.
+using TargetReportWire = std::array<uint8_t, 8>;
 inline uint8_t remap_sources(const Config &config) {
     uint8_t sources = 0;
     const auto include = [&](Button button) {

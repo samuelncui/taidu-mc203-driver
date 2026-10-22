@@ -348,7 +348,9 @@ void navigation_and_zoom() {
 }
 
 void continuous_dock() {
-    MacEffects effects(Config{});
+    Config config;
+    config.gestures.full_swipe_counts = 1200;
+    MacEffects effects(config);
     for (bool horizontal : {true, false}) {
         clear_events();
         auto begin = action(ActionType::mission_control_spaces, Phase::begin,
@@ -364,7 +366,7 @@ void continuous_dock() {
         const double encoded = axis * double(std::numeric_limits<float>::denorm_min());
         assert(number(event, 119) == encoded && number(event, 139) == encoded);
         const double origin = number(event, 124);
-        assert(horizontal ? origin < 0 : origin > 0);
+        assert(std::abs(origin - (horizontal ? -.025 : .025)) < 1e-9);
         const float as_float = origin; uint32_t bits = 0;
         std::memcpy(&bits, &as_float, sizeof(bits));
         assert(integer(event, 135) == bits);
@@ -392,6 +394,17 @@ void continuous_dock() {
     assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change, 20, 0)));
     clear_events(); effects.cancel();
     assert(posted.size() == 2 && integer(captured(0, kCGSessionEventTap, 30, 23), 132) == 8);
+    assert(effects.idle());
+
+    Config sensitive_config;
+    sensitive_config.gestures.full_swipe_counts = 600;
+    effects.configure(sensitive_config);
+    clear_events();
+    assert(effects.execute(action(ActionType::mission_control_spaces, Phase::begin, 20, 0)) && posted.empty());
+    assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change, 20, 0)));
+    const double sensitive_origin = number(captured(0, kCGSessionEventTap, 30, 23), 124);
+    assert(std::abs(sensitive_origin + .05) < 1e-9); // Half the count distance doubles gain.
+    effects.cancel();
     assert(effects.idle());
 }
 

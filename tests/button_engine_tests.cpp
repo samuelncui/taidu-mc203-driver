@@ -16,6 +16,7 @@ static Binding rule(Button button, Trigger trigger, unsigned clicks, ActionType 
 }
 static Config mapped(std::vector<Binding> bindings) {
     Config c;
+    c.gestures.activation_counts = 7; // Compact traces isolate recognition with a 7-count threshold.
     c.buttons[2] = c.buttons[3] = c.buttons[4] = ButtonMode::remap;
     c.bindings = std::move(bindings);
     return c;
@@ -611,6 +612,20 @@ static void supported_binding_matrix() {
     assert(cases == 387);
     std::cout << "supported binding matrix: " << cases << " combinations, 9 additional drag cancellation checks\n";
 }
+static void raw_gesture_activation_counts() {
+    auto config = mapped({rule(Button::middle, Trigger::drag, 1, ActionType::mission_control_spaces)});
+    config.gestures.activation_counts = 50;
+    ButtonEngine engine(config);
+    assert(engine.process({4}, 0, 0).effects.empty());
+    assert(engine.process({4, 49, -10}, 0, .01).effects.empty());
+    assert(engine.process({4, 1, 0}, 0, .02).effects.empty()); // Exactly 50 does not activate.
+    auto begin = engine.process({4, 1, 0}, 0, .03);
+    effect(begin, ActionType::mission_control_spaces, Phase::begin);
+    assert(begin.effects[0].x == 51 && begin.effects[0].y == -10);
+    auto change = engine.process({4, 3, 2}, 0, .04);
+    effect(change, ActionType::mission_control_spaces, Phase::change);
+    assert(change.effects[0].x == 3 && change.effects[0].y == 2);
+}
 static void benchmark() {
     constexpr unsigned reports = 600000;
     uint64_t checksum = 0;
@@ -666,82 +681,12 @@ static void config_and_validation() {
     try { e.tick(-1); } catch (const std::invalid_argument &) { threw = true; }
     assert(threw);
 }
-static void recognition_cancellation_preserves_native_holds() {
-    auto config = mapped({rule(Button::middle, Trigger::click, 1, ActionType::middle_click),
-                          rule(Button::middle, Trigger::hold, 1, ActionType::mission_control),
-                          rule(Button::middle, Trigger::drag, 1, ActionType::mission_control_spaces),
-                          rule(Button::front_side, Trigger::click, 1, ActionType::back, command)});
-    config.buttons[3] = ButtonMode::button;
-    config.targets[3] = Button::middle;
-    ButtonEngine engine(config);
-    // Native left, remapped native rear->middle, and unclaimed front fallback
-    // all keep their real hold while middle recognition is discarded.
-    const uint8_t held = 1 | 4 | 8 | 16;
-    auto result = engine.process({held}, 0, 0);
-    assert(result.pointer.buttons == (1 | 4 | 16) && result.effects.empty());
-    result = engine.cancel_recognition(.3); // Past hold deadline: no timer fires.
-    assert(!result.emit_pointer && result.effects.empty());
-    assert(result.pointer.buttons == (1 | 4 | 16));
-    assert(engine.native_buttons() == (1 | 8 | 16) && !engine.idle());
-    assert(engine.tick(.4).effects.empty());
-    result = engine.process({held, 100, 0}, command, .5);
-    assert(result.pointer.buttons == (1 | 4 | 16) && result.effects.empty());
-    result = engine.cancel_recognition(.6);
-    assert(!result.emit_pointer && result.effects.empty());
-    assert(engine.process({uint8_t(4 | 8 | 16)}, 0, .7).pointer.buttons == (4 | 16));
-    assert(engine.process({uint8_t(4 | 16)}, 0, .8).pointer.buttons == 16);
-    assert(engine.process({4}, 0, .9).pointer.buttons == 0);
-    assert(engine.process({0}, 0, 1).effects.empty() && engine.idle());
-    // A new press after physical release may recognize normally.
-    assert(engine.process({4}, 0, 2).effects.empty());
-    effect(engine.process({0}, 0, 2.01), ActionType::middle_click);
-}
-
-static void recognition_cancellation_discards_actions_once() {
-    // A released pending multi-click must never fire on a later tick.
-    ButtonEngine clicks(mapped({rule(Button::middle, Trigger::click, 1, ActionType::back),
-                                rule(Button::middle, Trigger::click, 2, ActionType::forward)}));
-    clicks.process({4}, 0, 0); clicks.process({0}, 0, .01);
-    assert(!clicks.idle());
-    assert(clicks.cancel_recognition(.3).effects.empty() && clicks.idle());
-    assert(clicks.tick(.4).effects.empty());
-    assert(clicks.cancel_recognition(.5).effects.empty());
-
-    for (bool directional : {false, true}) {
-        auto drag = rule(Button::middle, Trigger::drag, 1,
-                         directional ? ActionType::forward : ActionType::mission_control_spaces,
-                         0, {}, directional ? Direction::right : Direction::none);
-        ButtonEngine engine(mapped({rule(Button::middle, Trigger::click, 1, ActionType::back), drag}));
-        engine.process({4}, 0, 0);
-        auto begin = engine.process({4, 8, 0}, 0, .01);
-        if (directional) assert(begin.effects.empty());
-        else effect(begin, ActionType::mission_control_spaces, Phase::begin);
-        auto cancelled = engine.cancel_recognition(.02);
-        if (directional) assert(cancelled.effects.empty());
-        else effect(cancelled, ActionType::mission_control_spaces, Phase::cancel);
-        assert(!cancelled.emit_pointer && engine.native_buttons() == 0);
-        assert(engine.cancel_recognition(.03).effects.empty());
-        assert(engine.process({4, 40, 0}, 0, .04).effects.empty());
-        assert(engine.tick(.3).effects.empty());
-        assert(engine.process({0}, 0, .4).effects.empty() && engine.idle());
-    }
-    ButtonEngine validation(Config{});
-    validation.tick(1);
-    for (double time : {-1.0, std::numeric_limits<double>::infinity(),
-                        std::numeric_limits<double>::quiet_NaN()}) {
-        bool threw = false;
-        try { validation.cancel_recognition(time); }
-        catch (const std::invalid_argument &) { threw = true; }
-        assert(threw);
-    }
-}
 int main(int argc, char **argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--benchmark") { benchmark(); return 0; }
     native_paths(); immediate_and_fallback(); click_sequences(); holds_and_arbitration();
     drags(); ordered_modifiers(); simultaneous_and_context_transitions(); drag_owner_handoff(); config_and_validation();
     native_button_targets(); mmf_unbound_modifier_semantics();
     directional_drags(); directional_drag_groups(); directional_drag_cancellation();
-    recognition_cancellation_preserves_native_holds(); recognition_cancellation_discards_actions_once();
-    supported_binding_matrix();
+    supported_binding_matrix(); raw_gesture_activation_counts();
     std::cout << "button engine tests passed\n";
 }

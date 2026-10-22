@@ -13,7 +13,7 @@ Button button_at(size_t index) { return static_cast<Button>(index + 1); }
 // Independently implemented from the behavior of Mac Mouse Fix 2.2.5
 // (Noah Nuebling, MIT): ButtonTriggerGenerator, ButtonTriggerHandler,
 // ButtonLandscapeAssessor and ModifiedDrag. The fixed 0.25-second recognition
-// window and >7 movement threshold deliberately match that reference.
+// window matches that reference; drag activation uses configured raw counts.
 ButtonEngine::ButtonEngine(const Config &config) : config_(config) {}
 
 bool ButtonEngine::idle() const {
@@ -251,7 +251,7 @@ void ButtonEngine::move(int x, int y, EngineResult &result) {
     } else {
         state.x += x;
         state.y += y;
-        if (std::max(std::abs(state.x), std::abs(state.y)) <= 7) return;
+        if (std::max(std::abs(state.x), std::abs(state.y)) <= config_.gestures.activation_counts) return;
         for (size_t i = 0; i < states_.size(); ++i) {
             if (i == owner || states_[i].drag == missing) continue;
             cancel_drag(i, result);
@@ -348,23 +348,6 @@ EngineResult ButtonEngine::cancel(double now) {
     ignored_ |= physical_;
     physical_ = output_ = 0;
     states_ = {};
-    return result;
-}
-
-EngineResult ButtonEngine::cancel_recognition(double now) {
-    if (!std::isfinite(now) || now < now_) throw std::invalid_argument("button clock must be finite and monotonic");
-    now_ = now; // Do not advance timers while cancelling unverified input.
-    EngineResult result;
-    for (size_t i = 0; i < states_.size(); ++i) {
-        auto &state = states_[i];
-        if (state.native) continue;
-        if (state.drag != missing) cancel_drag(i, result);
-        const auto bit = uint8_t(1u << i);
-        ignored_ |= physical_ & bit;
-        physical_ &= uint8_t(~bit);
-        state = {};
-    }
-    result.pointer.buttons = output_;
     return result;
 }
 

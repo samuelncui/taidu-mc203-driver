@@ -20,6 +20,7 @@ bool permission = true, fail_action = false;
 uint32_t modifiers = 0;
 unsigned prompts = 0, capability_calls = 0, configurations = 0, cancellations = 0;
 std::vector<Effect> executions;
+std::vector<std::string> target_frames;
 std::vector<ScrollOutput> scroll_output;
 std::string unavailable_key;
 bool prompt_requested = false, pointer_available = true, pointer_busy = false;
@@ -34,7 +35,7 @@ void reset() {
     time = 1000; clock_step = 0;
     permission = true; fail_action = false; modifiers = 0;
     prompts = capability_calls = configurations = cancellations = 0;
-    executions.clear(); scroll_output.clear(); unavailable_key.clear(); prompt_requested = false;
+    executions.clear(); target_frames.clear(); scroll_output.clear(); unavailable_key.clear(); prompt_requested = false;
     pointer_available = true; pointer_busy = false; pointer_configurations = 0;
     pointer_observations = {}; pointer_diagnostic.clear();
     effect_ingress = {}; wheel_ingress = {}; display_frame = {};
@@ -131,6 +132,11 @@ PointerInput::PointerInput(EffectSink effect, WheelSink wheel, ModifierSink modi
     };
 }
 PointerInput::~PointerInput() = default;
+void PointerInput::target_report(std::string_view payload) {
+    assert(impl_->configured);
+    session_test::target_frames.emplace_back(payload);
+    if (payload.size()!=8) { impl_->failed=true; impl_->error="fake invalid target report"; }
+}
 bool PointerInput::ready(const Config &config) {
     return !needs_event_output(config) || (!impl_->failed && session_test::pointer_available && session_test::permission);
 }
@@ -161,7 +167,8 @@ struct Harness {
     LocalChannel receiver;
     std::vector<Message> messages;
 
-    explicit Harness(std::string_view initial = drag_source, bool permission = true) {
+    explicit Harness(std::string_view initial = drag_source, bool permission = true,
+                     uid_t expected_receiver = getuid()) {
         session_test::reset();
         session_test::permission = permission;
         char name[] = "/tmp/mc203se-session-XXXXXX";
@@ -171,10 +178,10 @@ struct Harness {
         assert(mkdir(state.c_str(), 0700) == 0);
         std::ofstream(state + "/config.yaml") << initial;
         listener = std::make_unique<LocalListener>(path, 0600);
-        session = std::make_unique<Session>(state, path, getuid(), session_test::clock);
+        session = std::make_unique<Session>(state, path, expected_receiver, session_test::clock);
         pump();
         receiver = listener->accept(getuid());
-        assert(receiver.connected());
+        assert(receiver.connected() == (expected_receiver == getuid()));
         collect();
     }
     ~Harness() {
@@ -256,6 +263,33 @@ struct Harness {
     }
 };
 
+void target_input_has_one_authenticated_ingress() {
+    const char data[]{32,0,0,char(128),char(255),127,0,0};
+    const std::string frame(data,sizeof(data));
+    {
+        Harness h;
+        h.activate();
+        assert(h.latest_context().version==3);
+        auto reply=h.request(MessageType::target_report,frame);
+        assert(![reply[@"ok"] boolValue] && session_test::target_frames.empty());
+        h.send(MessageType::target_report,frame);
+        assert(session_test::target_frames.size()==1 && session_test::target_frames[0]==frame);
+        h.send(MessageType::target_report,"bad");
+        assert(![h.request(MessageType::client_status)[@"error"] isEqualToString:@""]);
+        assert(h.latest_context().ready==0);
+    }
+    {
+        Harness h;
+        h.send(MessageType::target_report,frame); // Before activation is a protocol violation.
+        assert(session_test::target_frames.empty());
+        assert(![h.request(MessageType::client_status)[@"receiver_connected"] boolValue]);
+    }
+    {
+        Harness h(drag_source,true,getuid()+1000); // A different peer UID is refused.
+        assert(!h.receiver.connected() && session_test::target_frames.empty());
+        assert(![h.request(MessageType::client_status)[@"receiver_connected"] boolValue]);
+    }
+}
 void status_separates_activation_from_input_evidence() {
     Harness h;
     auto assert_unobserved = [&](NSDictionary *status) {
@@ -328,7 +362,7 @@ void actor_handles_permission_and_capability_requests() {
     h.pump(.1); assert(!h.has(MessageType::context));
     h.pump(.41);
     const auto heartbeat = h.latest_context();
-    assert(heartbeat.ready == 1 && heartbeat.version == 2);
+    assert(heartbeat.ready == 1 && heartbeat.version == 3);
     assert(session_test::prompts == 0);
     session_test::permission = false;
     const unsigned previous_capabilities = session_test::capability_calls;
@@ -488,6 +522,7 @@ void prepare_waits_for_pointer_idle_and_failed_source_is_not_ready() {
 
 int main() {
     @autoreleasepool {
+        target_input_has_one_authenticated_ingress();
         status_separates_activation_from_input_evidence();
         permission_loss_during_gesture_then_grant();
         nonpermission_failure_requires_apply();

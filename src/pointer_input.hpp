@@ -5,10 +5,12 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace mc203se::input {
-// Ordered, device-scoped CG input. The receiver preserves native HID buttons
-// and carries consuming physical sources 3..5 as virtual buttons 6..8.
+// Complete receiver frames own button/gesture recognition. The CG tap only
+// routes source-verified private markers, fallback holds and wheel events.
+// The receiver carries consuming physical sources 3..5 as HID buttons 6..8.
 class PointerInput {
 public:
     enum class Family { buttons, movement, dragged, vertical_wheel, horizontal_wheel, count };
@@ -25,6 +27,8 @@ public:
     // changing the active recognizer. Configuration changes require idle().
     bool ready(const Config &candidate);
     void configure(const Config &config);
+    // Only the session's UID-0 authenticated receiver connection supplies frames.
+    void target_report(std::string_view payload);
     bool tick(double time);
     void stop();
     bool idle() const;

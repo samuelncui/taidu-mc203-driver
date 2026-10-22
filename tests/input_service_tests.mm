@@ -13,6 +13,7 @@
 #include <iostream>
 #include <memory>
 #include <vector>
+#include <sys/socket.h>
 #include <unistd.h>
 
 using namespace mc203se;
@@ -68,6 +69,7 @@ struct Harness {
         assert(helper.connected());
         pump();
         assert(has(MessageType::status));
+        telemetry_only(false);
         messages.clear();
     }
     void read() {
@@ -109,6 +111,7 @@ struct Harness {
         assert(helper.send(MessageType::prepared, revision));
         pump();
         assert(take(MessageType::activated).payload == revision);
+        telemetry_only(false);
         messages.clear();
     }
     void report(uint8_t buttons, int x = 0, int y = 0, int wheel = 0, int pan = 0) {
@@ -121,9 +124,22 @@ struct Harness {
     void buttons(uint8_t expected) const {
         assert(!packets.empty() && packets.back()[0] == expected);
     }
-    void control_only() {
+    TargetReportWire target() {
+        TargetReportWire packet{};
+        assert(unpack(take(MessageType::target_report).payload, packet));
+        assert(packet[1] == 0);
+        return packet;
+    }
+    void telemetry_only(bool allow_reports = true) {
         read();
-        for (const auto &message : messages) assert(message.type == MessageType::status);
+        for (const auto &message : messages) {
+            if (message.type == MessageType::status) continue;
+            assert(allow_reports && message.type == MessageType::target_report);
+            TargetReportWire packet{};
+            assert(unpack(message.payload, packet) && packet[1] == 0);
+            // Every interleaved report must be an actual, complete sink frame.
+            assert(std::find(packets.begin(), packets.end(), packet) != packets.end());
+        }
     }
 };
 
@@ -148,6 +164,127 @@ void native_without_helper() {
     assert(!h.service->report(nullptr, 0));
 }
 
+void target_reports_preserve_bytes_and_skip_ordinary_motion() {
+    Harness h; h.connect(); h.activate(native_config);
+    h.report(0, -32768, 32767, -128, 127);
+    const TargetReportWire extrema = {0, 0, 0, 128, 255, 127, 128, 127};
+    assert(h.target() == extrema && h.packets.back() == extrema);
+    h.report(0, 32767, -32768, 127, -128);
+    h.report(0, 1, 1); h.report(0, 0, 0, 1, -1);
+    assert(!h.has(MessageType::target_report));
+    for (uint8_t buttons : {uint8_t(1), uint8_t(3), uint8_t(2), uint8_t(0)}) {
+        h.report(buttons, 123, -456, 2, -3);
+        assert(h.target() == h.packets.back());
+        h.report(buttons, 50, -20, 1, 1);
+        assert(!h.has(MessageType::target_report)); // Native hold motion is ordinary.
+    }
+    h.telemetry_only(false);
+    // Readiness loss and a new enable both reset the baseline, even at idle.
+    h.context(false); h.context(true);
+    h.report(0); assert(h.target() == h.packets.back());
+    h.report(0); assert(!h.has(MessageType::target_report));
+}
+
+void target_reports_use_mapped_buttons_and_marker_motion() {
+    Harness h; h.connect();
+    h.activate("version: 1\nbuttons: {front_side: {mode: button, target: middle}}\nbindings: [{button: middle, trigger: drag, action: mission_control_spaces}]\n");
+    h.report(20, -32768, 32767, -128, 127);
+    const TargetReportWire mapped = {36, 0, 0, 128, 255, 127, 128, 127};
+    assert(h.target() == mapped && h.packets.back() == mapped);
+    h.report(20, 32767, -32768, 127, -128);
+    assert(h.target() == h.packets.back());
+    h.report(20, 0, 0, 1, -1); h.report(20);
+    assert(!h.has(MessageType::target_report));
+    h.report(16); assert(h.target() == h.packets.back()); h.buttons(4);
+    h.report(16, 1, 1); assert(!h.has(MessageType::target_report));
+    h.report(0); assert(h.target() == h.packets.back());
+    h.telemetry_only(false);
+}
+
+void target_reports_share_configuration_ordering() {
+    Harness h; h.connect(); h.context();
+    const auto first = h.propose(click_config);
+    assert(h.take(MessageType::prepare).payload == first);
+    assert(h.helper.send(MessageType::prepared, first)); h.pump();
+    h.report(4); // Keep activated queued to verify its position before the frame.
+    std::vector<uint32_t> ordered;
+    for (const auto &message : h.messages) {
+        if (message.type != MessageType::status) ordered.push_back(message.type);
+    }
+    assert((ordered == std::vector<uint32_t>{MessageType::activated, MessageType::target_report}));
+    assert(h.take(MessageType::activated).payload == first);
+    assert(h.target() == h.packets.back());
+    const auto second = h.propose(native_config);
+    assert(!h.has(MessageType::prepare));
+    h.report(0); h.pump();
+    ordered.clear();
+    for (const auto &message : h.messages) {
+        if (message.type != MessageType::status) ordered.push_back(message.type);
+    }
+    assert((ordered == std::vector<uint32_t>{MessageType::target_report, MessageType::prepare}));
+    assert(h.target() == h.packets.back());
+    assert(h.take(MessageType::prepare).payload == second);
+    h.report(1); h.report(0); // Prepared pause sends no target reports.
+    assert(!h.has(MessageType::target_report));
+    assert(h.helper.send(MessageType::prepared, second)); h.pump();
+    assert(h.take(MessageType::activated).payload == second);
+    h.report(0); // New activation resets the already-zero output baseline.
+    assert(h.target() == h.packets.back());
+    h.telemetry_only(false);
+}
+
+void target_send_failure_recomputes_before_native_output() {
+    {
+        Harness h; h.connect(); h.activate(click_config);
+        h.helper.close(); // No poll: the first report discovers EPIPE itself.
+        h.report(5, -32768, 32767, -128, 127); h.buttons(1);
+        assert(h.packets.size() == 1 && h.packets.back()[2] == 0 && h.packets.back()[3] == 128);
+        assert(h.packets.back()[6] == 128 && h.packets.back()[7] == 127);
+        h.report(5); h.buttons(1); // Newly swallowed middle cannot become native.
+        h.report(4); h.buttons(0); // Left release remains balanced.
+        h.report(0); h.report(4); h.buttons(4);
+    }
+    {
+        Harness h; h.connect(); h.activate(drag_config);
+        h.report(5); h.buttons(33); h.helper.close();
+        const auto before = h.packets.size();
+        h.report(5, 77, -88, 2, -3);
+        assert(h.packets.size() == before + 2); // Immediate marker cleanup, then current motion.
+        assert(h.packets[before][0] == 1); h.buttons(1);
+        assert(h.packets.back()[2] == 77 && h.packets.back()[4] == uint8_t(-88));
+        h.report(1); h.buttons(1); h.report(0); h.buttons(0);
+    }
+    {
+        Harness h; h.connect();
+        h.activate("version: 1\nbuttons: {front_side: {mode: button, target: middle}}\nbindings: [{button: middle, trigger: drag, action: mission_control_spaces}]\n");
+        h.report(20); h.buttons(36); h.helper.close();
+        h.report(20, 1); h.buttons(4); // Mapped native target holds through failed send.
+        h.report(4); h.buttons(0); // Its source release ends only that native hold.
+        h.report(0); h.report(16); h.buttons(4); // Same user's native mapping persists.
+    }
+}
+
+void target_queue_exhaustion_preserves_native_holds() {
+    Harness h; h.connect(); h.activate(drag_config);
+    const int receive_bytes = 1024;
+    assert(setsockopt(h.helper.descriptor(), SOL_SOCKET, SO_RCVBUF, &receive_bytes, sizeof(receive_bytes)) == 0);
+    // Do not drain the helper. Both the kernel socket and LocalChannel's queue
+    // are bounded; a slow helper must disable markers without delaying HID.
+    const uint8_t held[] = {5, 0, 1, 0, 0, 0, 0, 0};
+    bool failed_closed = false;
+    for (unsigned i = 0; i < 100000; ++i) {
+        assert(h.service->report(held, sizeof(held)));
+        if (h.packets.back()[0] == 1) { failed_closed = true; break; }
+        assert(h.packets.back()[0] == 33);
+    }
+    assert(failed_closed && h.packets.size() > 2);
+    assert(h.packets[h.packets.size() - 2][0] == 1); // Marker cleanup preserves left.
+    const uint8_t left[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t released[] = {0, 0, 0, 0, 0, 0, 0, 0};
+    assert(h.service->report(left, sizeof(left))); h.buttons(1);
+    assert(h.service->report(released, sizeof(released))); h.buttons(0);
+}
+
 void configuration_waits_for_physical_release() {
     Harness h; h.connect(); h.context();
     h.report(4); h.buttons(4);
@@ -161,8 +298,8 @@ void configuration_waits_for_physical_release() {
     assert(!h.has(MessageType::activated));
     h.report(0); h.pump();
     assert(h.take(MessageType::activated).payload == revision);
-    h.report(4); h.buttons(32); h.control_only();
-    h.report(0); h.control_only();
+    h.report(4); h.buttons(32); h.telemetry_only();
+    h.report(0); h.telemetry_only();
 }
 
 void ordered_markers_motion_and_wheel() {
@@ -175,13 +312,13 @@ void ordered_markers_motion_and_wheel() {
     const auto &packet = h.packets.back();
     assert(packet[2] == 100 && packet[4] == uint8_t(-100));
     assert(packet[6] == 2 && packet[7] == uint8_t(-1));
-    h.control_only();
+    h.telemetry_only();
     h.report(0); h.context();
     h.report(4); h.buttons(32); h.report(0);
     const auto count = h.packets.size();
     h.messages.clear(); h.pump(.3);
     assert(h.packets.size() == count);
-    h.control_only();
+    h.telemetry_only();
 }
 
 void marker_sources_and_native_collisions() {
@@ -194,7 +331,7 @@ void marker_sources_and_native_collisions() {
         assert(h.packets.size() == count + 1); h.buttons(4);
         h.report(20); h.buttons(4); // Marker release preserves the colliding native target.
         h.report(16); h.buttons(4);
-        h.report(0); h.buttons(0); h.control_only();
+        h.report(0); h.buttons(0); h.telemetry_only();
     }
     {
         Harness h; h.connect();
@@ -202,13 +339,13 @@ void marker_sources_and_native_collisions() {
         h.report(28, -32768, 32767, -128, 127); h.buttons(224);
         h.report(12); h.buttons(96);
         h.report(8); h.buttons(64);
-        h.report(0); h.buttons(0); h.control_only();
+        h.report(0); h.buttons(0); h.telemetry_only();
     }
     {
         Harness h; h.connect();
         h.activate("version: 1\nbuttons: {middle: {mode: remap}}\nbindings: []\n");
         h.report(28); h.buttons(28); // Empty bindings leave unclaimed remap sources native.
-        h.report(0); h.control_only();
+        h.report(0); h.telemetry_only();
     }
 }
 
@@ -223,11 +360,19 @@ void context_version_and_ready_gate_markers() {
         assert(!h.helper.connected() && !h.has(MessageType::prepare) && !h.has(MessageType::activated));
         h.report(4); h.buttons(4);
     }
-    for (const auto invalid : {ContextWire{1, 1}, ContextWire{2, 2}}) {
+    for (const auto invalid : {ContextWire{1, 1}, ContextWire{1, 2}, ContextWire{2, 3}}) {
         Harness h; h.connect();
         assert(h.helper.send(MessageType::context, bytes(invalid)));
         h.pump(); assert(!h.helper.connected());
         h.report(4); h.buttons(4);
+    }
+    {
+        Harness h; h.connect(); h.activate(click_config);
+        h.report(5); h.buttons(33);
+        const TargetReportWire forged = {255, 0, 0, 0, 0, 0, 0, 0};
+        assert(h.helper.send(MessageType::target_report, bytes(forged)));
+        h.pump(); assert(!h.helper.connected()); h.buttons(1);
+        h.report(5); h.buttons(1); // Target reports are receiver-to-helper only.
     }
     {
         Harness h; h.connect(); h.context(false);
@@ -239,7 +384,7 @@ void context_version_and_ready_gate_markers() {
         h.report(0);
         assert(h.helper.send(MessageType::prepared, revision)); h.pump();
         assert(h.take(MessageType::activated).payload == revision);
-        h.report(4); h.buttons(32); h.control_only();
+        h.report(4); h.buttons(32); h.telemetry_only();
     }
 }
 
@@ -250,7 +395,7 @@ void disabled_scroll_enhancements_keep_native_wheel() {
     h.report(4, 19, -23, 3, -2); h.buttons(4);
     const auto &packet = h.packets.back();
     assert(packet[6] == 3 && packet[7] == uint8_t(-2));
-    h.control_only();
+    h.telemetry_only();
     h.report(0);
 }
 
@@ -259,7 +404,7 @@ void invalid_update_keeps_active_and_busy_pending() {
     const auto invalid = h.propose("version: 1\nscroll: {pixels_per_step: 999}\n");
     assert(h.take(MessageType::rejected).payload.starts_with(invalid + "\n"));
     assert(!h.has(MessageType::prepare));
-    h.report(4); h.buttons(32); h.control_only(); h.report(0);
+    h.report(4); h.buttons(32); h.telemetry_only(); h.report(0);
     // One in-flight proposal remains authoritative; a conflicting proposal is
     // rejected explicitly rather than invalidating a prepare acknowledgement.
     h.report(1);
@@ -272,7 +417,7 @@ void invalid_update_keeps_active_and_busy_pending() {
     assert(h.take(MessageType::prepare).payload == first);
     assert(h.helper.send(MessageType::prepared, first)); h.pump();
     assert(h.take(MessageType::activated).payload == first);
-    h.report(4); h.buttons(4); h.control_only(); h.report(0);
+    h.report(4); h.buttons(4); h.telemetry_only(); h.report(0);
 }
 
 void directional_conflict_keeps_active() {
@@ -287,14 +432,14 @@ void directional_conflict_keeps_active() {
     assert(rejected.find("$.bindings[1]") != std::string::npos);
     assert(!h.has(MessageType::prepare) && !h.has(MessageType::activated));
     // Native middle remains native, rather than becoming a remap marker.
-    h.report(4); h.buttons(4); h.control_only();
+    h.report(4); h.buttons(4); h.telemetry_only();
     h.report(0); h.buttons(0);
 }
 
 void disconnect_during_gesture() {
     Harness h; h.connect(); h.activate(drag_config);
     h.report(5); h.buttons(33); // Native left plus marker for consuming middle.
-    h.report(5, 20); h.buttons(33); h.control_only();
+    h.report(5, 20); h.buttons(33); h.telemetry_only();
     const auto count = h.packets.size();
     h.helper.close(); h.pump();
     assert(h.packets.size() == count + 1); h.buttons(1); // Immediate marker release.
@@ -338,7 +483,7 @@ void stop_immediately_clears_markers() {
     for (size_t i = 1; i < 8; ++i) assert(h.packets.back()[i] == 0);
     h.report(5); h.buttons(1);
     h.report(0); h.report(4); h.buttons(4);
-    h.control_only();
+    h.telemetry_only();
 }
 
 void permission_loss_and_regrant() {
@@ -346,13 +491,13 @@ void permission_loss_and_regrant() {
     h.report(5); h.report(5, 20); h.buttons(33);
     const auto count = h.packets.size();
     h.context(false);
-    assert(h.packets.size() == count + 1); h.buttons(1); h.control_only();
+    assert(h.packets.size() == count + 1); h.buttons(1); h.telemetry_only();
     h.report(5); h.buttons(1);
     h.context(true); h.report(5, 2); h.buttons(1);
     h.report(1); h.buttons(1);
     h.report(0); h.buttons(0); h.pump();
     h.report(4); h.buttons(32);
-    h.report(0); h.control_only();
+    h.report(0); h.telemetry_only();
 }
 void marker_cleanup_output_failure_is_terminal() {
     Harness h; h.connect(); h.activate(click_config);
@@ -433,6 +578,11 @@ void timeout_and_console_authority() {
 int main() {
     @autoreleasepool {
         native_without_helper(); configuration_waits_for_physical_release();
+        target_reports_preserve_bytes_and_skip_ordinary_motion();
+        target_reports_use_mapped_buttons_and_marker_motion();
+        target_reports_share_configuration_ordering();
+        target_send_failure_recomputes_before_native_output();
+        target_queue_exhaustion_preserves_native_holds();
         ordered_markers_motion_and_wheel(); marker_sources_and_native_collisions();
         context_version_and_ready_gate_markers(); disabled_scroll_enhancements_keep_native_wheel();
         invalid_update_keeps_active_and_busy_pending(); directional_conflict_keeps_active();
