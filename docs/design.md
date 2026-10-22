@@ -183,14 +183,6 @@ not manual movement. Service identity is rechecked every 0.5 seconds. CG routing
 cannot distinguish another utility writing to that same virtual service;
 avoid simultaneously transforming its output elsewhere.
 
-The superseded timestamp-continuity design required every raw movement to have
-an exact CG counterpart. Physical acceptance on 2026-10-22 triggered its known-gap
-cancellation despite a reacting gesture. Increasing its cache or accepting all
-movement during a hold would not fix that contract. The ledger and its special
-recognition-cancellation path have been removed. A device-scoped accelerated
-HID stream remains unqualified and Apple's monitor API requires a private
-entitlement; raw-report recognition avoids depending on it.
-
 Both control channels use bounded local Unix sockets with peer-UID checks. Only the
 current console user may configure the root receiver. A configuration is parsed
 and validated before it becomes pending. At button idle the receiver prepares a
@@ -279,4 +271,4 @@ current implementation and requires Apple's driver permissions.
 The project is unreleased. Receiver/session protocol and installation receipt
 readers accept only the current format; update both executables together.
 Current source behavior and physical acceptance are separate: see
-[validation](validation.md) for the installed build and pending gesture/scroll tests.
+[validation](validation.md) for the installed build and remaining acceptance.

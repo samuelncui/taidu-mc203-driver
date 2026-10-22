@@ -8,7 +8,8 @@ gestures:
   # 1 为 MMF 增益；0.95 将输入降低 5%。范围：大于 0 且不超过 10。
   pointer_scale: 0.95
 bindings:
-  - {button: middle, trigger: click, action: original_click}
-  - {button: middle, trigger: drag, action: mission_control_spaces}
-  - {button: rear_side, trigger: click, action: back}
+  # Rear side: click for Mission Control; hold and move for Mission Control / Spaces.
+  # 后侧键（靠手掌）：短按打开调度中心，按住并移动操作调度中心／桌面；中键保持原生。
+  - {button: rear_side, trigger: click, action: mission_control}
+  - {button: rear_side, trigger: drag, action: mission_control_spaces}
   - {button: front_side, trigger: click, action: forward}

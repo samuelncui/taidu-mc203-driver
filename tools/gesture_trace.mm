@@ -46,6 +46,7 @@ void usage() {
         "N is an integer from 1 to 600. Observe only the exact Karabiner virtual\n"
         "pointing device and helper PID's CG event types 29/30, without injection\n"
         "or permission requests. Missing access fails without prompting.\n"
+        "Held-marker counts cover middle only (HID usage 6), not side-button holds.\n"
         "Times are callback arrivals on one monotonic clock, not USB-to-app latency.\n"
         "Each 10ms bin retains exact per-type phase132/134 pair counts; ordering\n"
         "within a bin is not retained. Type30 is labelled primary30 and type29\n"
@@ -177,7 +178,7 @@ struct Trace {
         return event;
     }
     void print() const {
-        std::puts("TRACE units=ms bin=10 clock=monotonic-callback-arrival HID=relative-axis-values-not-reports "
+        std::puts("TRACE units=ms bin=10 clock=monotonic-callback-arrival HID=relative-axis-values-not-reports marker=middle "
             "phase-format=(132,134):count fields=last-value flagsOR=all-values");
         for (size_t i = 0; i < bins.size(); ++i) {
             const auto &b = bins[i];
@@ -220,6 +221,7 @@ struct Trace {
 } // namespace
 
 int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--help") == 0) { usage(); return 0; }
     if (argc == 2 && std::strcmp(argv[1], "--help") == 0) { usage(); return 0; }
     unsigned pid = 0, seconds = 0;
     for (int i = 1; i < argc; i += 2) {
@@ -280,7 +282,7 @@ int main(int argc, char **argv) {
         if (trace.ready) {
             trace.started = mach_absolute_time();
             std::printf("READY readOnly=1 pid=%u seconds=%u uniqueDeviceIDs=1 aliases=%zu deviceID=%llu "
-                "hidOpen=nonexclusive tap=session-tail-listen-only binMS=10\n", pid, seconds,
+                "hidOpen=nonexclusive tap=session-tail-listen-only binMS=10 marker=middle\n", pid, seconds,
                 trace.devices.size(), (unsigned long long)trace.target_id);
             std::fflush(stdout);
             const uint64_t limit = uint64_t(seconds) * 1000000000;

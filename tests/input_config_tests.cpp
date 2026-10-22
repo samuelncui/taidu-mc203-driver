@@ -99,18 +99,24 @@ static void gesture_configuration() {
     const auto system = parse_config(read("config/examples/system-pointer.yaml"));
     assert(system.gestures.motion_source == GestureMotion::system_pointer);
     assert(system.gestures.activation_pixels == 7 && system.gestures.pointer_scale == .95);
-    assert(system.bindings.size() == 4 && system.buttons[2] == ButtonMode::remap);
-    assert(system.bindings[0].button == Button::middle && system.bindings[0].trigger == Trigger::click &&
-           system.bindings[0].action.type == ActionType::original_click);
-    assert(system.bindings[1].button == Button::middle && system.bindings[1].trigger == Trigger::drag &&
+    assert(system.bindings.size() == 3 && system.buttons[2] == ButtonMode::passthrough);
+    assert(system.bindings[0].button == Button::rear_side && system.bindings[0].trigger == Trigger::click &&
+           system.bindings[0].action.type == ActionType::mission_control);
+    assert(system.bindings[1].button == Button::rear_side && system.bindings[1].trigger == Trigger::drag &&
            system.bindings[1].action.type == ActionType::mission_control_spaces);
     assert(std::none_of(system.bindings.begin(), system.bindings.end(), [](const Binding &rule) { return rule.trigger == Trigger::hold; }));
     ButtonEngine system_engine(system);
-    assert(system_engine.process({button_mask(Button::middle)}, 0, 0).effects.empty());
+    assert(system_engine.process({button_mask(Button::rear_side)}, 0, 0).effects.empty());
     assert(system_engine.tick(1).effects.empty()); // Holding still must not invoke Mission Control.
     const auto click = system_engine.process({0}, 0, 1.1);
-    assert(click.effects.size() == 1 && click.effects[0].action.type == ActionType::original_click);
+    assert(click.effects.size() == 1 && click.effects[0].action.type == ActionType::mission_control);
     assert(click.effects[0].phase == Phase::once && system_engine.idle());
+    assert(system_engine.process({button_mask(Button::rear_side)}, 0, 2).effects.empty());
+    const auto drag = system_engine.process({button_mask(Button::rear_side),0,-8}, 0, 2.01);
+    assert(drag.effects.size() == 1 && drag.effects[0].action.type == ActionType::mission_control_spaces &&
+           drag.effects[0].phase == Phase::begin);
+    const auto end = system_engine.process({0}, 0, 2.02);
+    assert(end.effects.size() == 1 && end.effects[0].phase == Phase::end && system_engine.idle());
     for (const char *alias : {"activation_threshold", "full_swipe_pixels", "pointer_units"})
         rejects(std::string("version: 1\ngestures: {") + alias + ": 50}\n", "unknown field");
     rejects("version: 1\ngesture: {activation_counts: 50}\n", "unknown field");

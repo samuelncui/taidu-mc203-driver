@@ -73,9 +73,6 @@ build/pointer-probe: tools/pointer_probe.mm src/pointer_source.hpp Makefile | bu
 build/gesture-trace: tools/gesture_trace.mm Makefile | build
 	$(CXX) $(CXXFLAGS) -fobjc-arc $< -framework Foundation -framework ApplicationServices -framework IOKit -o $@
 
-build/hid-stream-probe: tools/hid_stream_probe.mm Makefile | build
-	$(CXX) $(CXXFLAGS) -fobjc-arc $< -framework Foundation -framework IOKit -o $@
-
 build/report-tests: tests/report_tests.cpp src/report.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) $< -o $@
 

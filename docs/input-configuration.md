@@ -1,9 +1,10 @@
 # Physical controls and configurable input
 
 Status: unreleased source implementation with partial physical acceptance.
-Prior installed-build checks cover YAML changes, default input and front-side/
-middle interchange. The raw-report gesture and scroll paths still require
-physical acceptance; see the [acceptance matrix](validation.md). The target is
+Installed-build checks cover YAML changes, native input/interchange, action
+outputs and enhanced scrolling. System-pointer continuous gestures at gain 0.95
+also passed physical acceptance; interaction combinations and lifecycle checks
+remain in the [acceptance matrix](validation.md). The target is
 Mac Mouse Fix **2.2.5** input features plus explicit native passthrough, button
 interchange and directional actions. Configuration uses a file and CLI, with no settings UI.
 
@@ -41,45 +42,23 @@ buttons exist. Current `ReceiverState` and `InputGate` accept only bits 0–4;
 Consequently the existing five-button observer cannot establish that the DPI
 switch sends no input.
 
-## DPI investigation and experiment gate
+## DPI switch boundary
 
-Static evidence from the user-supplied MC203SE 1.3.1 package:
+The official MC203SE 1.3.1 profile exposes five configurable keys. Its mapping
+write template fixes the sixth action slot to `21 55 00 00` (DPI Loop +), and the
+UI provides no DPI-key remapping control. The shared state notification reports
+a DPI index, not verified physical press/release events.
 
-- Product selection maps MC203SE to `mouse_info_m9`, webpack module 5222/chunk
-  222. That profile has five `keysLayout` entries and five default key mappings.
-  Side-button dots are `(72,119)` for forward and `(72,179)` for backward.
-- `getMouseKeys` parses five slots; `setMouseKeys` replaces five slots. The full
-  write template fixes bytes 28–31 to `21 55 00 00`. The shared action table
-  labels this action DPI Loop +. The official UI therefore does not offer a
-  remapping control for the physical DPI switch.
-- The callback handles payload `data[0] == 0xfa` as a state notification:
-  DPI index is `data[8] - 1`, report-rate index is `data[9] - 1`. The FF01/10
-  collection has report ID `0xf0`. A raw `f0 fa ...` frame is inferred from
-  that framing, not yet observed in a dedicated DPI-button capture. A changed
-  DPI index is not a physical press/release and cannot implement hold or drag.
-- The sixth-slot candidate `10 00 68 00` follows the vendor keyboard-action
-  layout and its `KC_F13 = 0x68` constant. No direct F13 profile entry was found;
-  this is a derived candidate, not proof that firmware applies it to this key.
+Firmware remappability remains unknown. The production adapter reads only
+mouse endpoint `0x81`; a five-button observation cannot prove the auxiliary
+endpoints carry no DPI-key input. Consequently `dpi` supports hardware behavior
+only, and YAML rejects attempts to bind it.
 
-Conclusion: **official UI support is absent; firmware remappability is unknown**.
-There is a specific experiment worth preparing. Do not infer success from a
-successful write or matching readback alone.
-
-| Experiment field | Requirement |
-| --- | --- |
-| Prerequisites | Dedicated bounded diagnostic path owns the existing receiver safely, reads `0x81/0x82/0x83`, and distinguishes full raw reports from virtual output. It tolerates unassigned button bits in observation without forwarding them as arbitrary clicks or stopping the ordinary mouse path. Current production observer does not meet this gate. |
-| Baseline | Read and save the **current** full mapping and DPI settings, validate response framing, and establish that normal control reports are received. Do not use the old backup as a substitute for a fresh read. Mark one physical DPI press/release, checking full button mask, auxiliary reports and state notifications. |
-| Single changed variable | Only the sixth action slot, bytes 28–31 of the current 64-byte mapping write, changes from the observed original to candidate `10 00 68 00`. All other mapping/configuration bytes are preserved. No firmware write, protocol switch or reset. |
-| Required observation | After readback, one physical DPI press produces keyboard report ID 1 with usage `0x68` in its key array; release produces a corresponding report without that usage. Check whether DPI still changes independently. The report is observed, not forwarded as a shortcut to applications. |
-| Success | Repeated complete down/up cycles track this physical key; the other keys work; the default DPI action is displaced if that is the requested behavior. Only then may `dpi` be exposed as remappable. |
-| Negative or inconclusive | Rejected write, readback mismatch, only a state notification, or an unresponsive control path are different outcomes. No event with a healthy control path only rejects this candidate under this state; it does not prove all firmware solutions impossible. |
-| Restore/stop | Restore the freshly saved full mapping and any changed DPI selection; read back and verify. Stop on disconnect, descriptor change, failed control read or timeout. An interrupted restoration is explicitly unresolved and takes priority next time. |
-
-Reading the auxiliary endpoints is a transport change and must be prepared and
-reviewed before requesting another physical test. Do not repeatedly ask for
-five-button tests that cannot see the sixth-slot outcome. A hardware-remap mode,
-if verified, is an explicit installation/configuration transition; ordinary
-YAML action edits should not rewrite device memory.
+Further research needs a separate, bounded auxiliary-report diagnostic, a fresh
+mapping/settings backup, verified press/release evidence and verified restoration.
+A successful command or matching readback alone is insufficient. Ordinary YAML
+updates must not rewrite device memory. The earlier candidate experiment is
+retained in Git history rather than in the supported configuration instructions.
 
 Package provenance (no installer, extracted code, device serials or personal
 captures are included in this repository):
@@ -97,8 +76,8 @@ extracts and the downloaded extractor were deleted after inspection.
 
 ## 2.2.5 input feature target
 
-Every row is required for the baseline. Concrete implementations and offline
-tests exist; desktop/application behavior has not yet been accepted. Menus,
+Every row is required for the baseline. Implementations and offline tests exist;
+physical acceptance and its limits are recorded in [validation](validation.md). Menus,
 configuration and consumers were inspected together; commented-out entries are
 not treated as features. The tests distinguish pure recognition/math, real local
 control IPC and pointer-event fixtures, and actual operating-system behavior.
@@ -211,6 +190,10 @@ the activation threshold selects the dominant axis (horizontal on a tie).
 
 For pointer-relative gestures, opt in with the
 [system-pointer example](../config/examples/system-pointer.yaml):
+
+The example keeps native middle click and front-side click for forward.
+Click the rear side button to open Mission Control; hold it and move to control
+Mission Control and Spaces.
 
 ```yaml
 gestures:
