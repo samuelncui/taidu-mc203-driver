@@ -1,299 +1,74 @@
-# Physical controls and configurable input
+# Input configuration
 
-Status: unreleased source implementation with partial physical acceptance.
-Installed-build checks cover YAML changes, native input/interchange, action
-outputs and enhanced scrolling. System-pointer continuous gestures at gain 0.95
-also passed physical acceptance; interaction combinations and lifecycle checks
-remain in the [acceptance matrix](validation.md). The target is
-Mac Mouse Fix **2.2.5** input features plus explicit native passthrough, button
-interchange and directional actions. Configuration uses a file and CLI, with no settings UI.
+[Getting started](getting-started.md) · [Troubleshooting](troubleshooting.md)
 
-The upstream reference is Mac Mouse Fix 2.2.5, build 7631, source
-`c4340078240f19e3ad457de8289179c5a7c096ed`. The 3.1.0 differences below use
-`603646cdb5200eb9d0db0afdb5967c7ec41c5de0`. They are reference material outside
-the selected scope, not additional acceptance requirements or 2.x behavior.
+Configure the mouse with YAML; no settings GUI is required. The feature baseline
+is Mac Mouse Fix **2.2.5**, with native button swaps and directional actions added.
+This is not a Mac Mouse Fix configuration file, and it does not provide every
+feature from later MMF releases.
 
-## MC203SE physical names
+## Edit, validate and apply
 
-The receiver profile owns physical-name-to-report translation. Users and agents
-configure names, not USB bit numbers. This table describes the official default
-mapping; a deliberately changed hardware mapping is not the same profile.
+Set the CLI path once in your Terminal session:
 
-| Name | Physical control | Default hardware mapping | Evidence |
-| --- | --- | --- | --- |
-| `left` | Main left button | Button 1, mask `0x01` | Vendor profile; raw press/release observed |
-| `right` | Main right button | Button 2, mask `0x02` | Vendor profile; raw press/release observed |
-| `middle` | Press the wheel | Button 3, mask `0x04` | Vendor profile; raw press/release observed |
-| `rear_side` | Side button nearer the palm | Button 4, mask `0x08` | Vendor profile and physical diagram |
-| `front_side` | Side button nearer the mouse front/wheel | Button 5, mask `0x10` | Vendor profile and physical diagram |
-| `dpi` | Speed/DPI switch | Sixth vendor action slot: `21 55 00 00` | Default action is DPI Loop +; remapping the physical key is unverified |
+```sh
+mc203se='/Library/Application Support/MC203SE/MC203SE.app/Contents/MacOS/mc203se'
+```
 
-The two side usages have balanced real HID press/release observations. The
-physical order from the vendor diagram was subsequently confirmed during v0.2
-acceptance: rear-side Back and front-side Forward both worked in the browser.
-The requested defaults are `front_side` → forward and `rear_side` → back.
-Both reference MMF versions exclude the main left/right buttons from remapping;
-preserving their ordinary behavior is consistent with parity.
+Copy the saved configuration to a working file, edit that copy, then validate
+and apply it. For a fresh profile, use one of the examples below instead.
 
-The stored receiver report descriptor declares **16 button bits** followed by
-signed 16-bit X/Y and signed 8-bit wheel/pan. This does not prove 16 physical
-buttons exist. Current `ReceiverState` and `InputGate` accept only bits 0–4;
-`receiver.mm` owns all three interfaces but reads only endpoint `0x81`.
-Consequently the existing five-button observer cannot establish that the DPI
-switch sends no input.
+```sh
+cp "$HOME/Library/Application Support/MC203SE/config.yaml" "$HOME/mc203se.yaml"
+"$mc203se" config validate "$HOME/mc203se.yaml" --json
+"$mc203se" capabilities --json
+"$mc203se" config apply "$HOME/mc203se.yaml" --json
+"$mc203se" status --json
+```
 
-## DPI switch boundary
+`validate` checks YAML and conflicting rules offline. `capabilities` checks what
+the running session can provide; availability is not proof that a particular app
+will respond. `apply` checks runtime requirements and waits for buttons,
+gestures and scrolling to become idle. Wait until `pending_revision` is empty
+and check `error`. Only an accepted, activated configuration is saved for the
+next login. Invalid updates preserve the active configuration. Do not edit the
+saved startup copy directly; saving a working file alone does not apply it.
 
-The official MC203SE 1.3.1 profile exposes five configurable keys. Its mapping
-write template fixes the sixth action slot to `21 55 00 00` (DPI Loop +), and the
-UI provides no DPI-key remapping control. The shared state notification reports
-a DPI index, not verified physical press/release events.
+Every file requires `version: 1`. Other root fields are optional:
+`buttons`, `bindings`, `gestures`, `scroll`, `applications`.
+Omitted settings use defaults, with two important replacement rules:
 
-Firmware remappability remains unknown. The production adapter reads only
-mouse endpoint `0x81`; a five-button observation cannot prove the auxiliary
-endpoints carry no DPI-key input. Consequently `dpi` supports hardware behavior
-only, and YAML rejects attempts to bind it.
+- Supplying `bindings` replaces the entire built-in Back/Forward binding list.
+  `bindings: []` clears actions; it does not disable physical buttons.
+- Supplying `applications` replaces all built-in application exceptions.
+  `applications: []` removes them.
 
-Further research needs a separate, bounded auxiliary-report diagnostic, a fresh
-mapping/settings backup, verified press/release evidence and verified restoration.
-A successful command or matching readback alone is insufficient. Ordinary YAML
-updates must not rewrite device memory. The earlier candidate experiment is
-retained in Git history rather than in the supported configuration instructions.
+Unknown or duplicate fields, YAML anchors, aliases, tags and merge keys are
+rejected. This unreleased schema does not accept older field aliases.
 
-Package provenance (no installer, extracted code, device serials or personal
-captures are included in this repository):
+## Physical buttons and native mapping
 
-| Artifact | SHA-256 |
-| --- | --- |
-| MC203SE 1.3.1 installer | `27e04afe8b9e88fda4e5e7e7c70c82f11e90af5ca3d97b57e583de047ef084c0` |
-| Embedded `MC203SE.exe` | `c0880d03d2893d6bfd666edce09e068694e1864f39cf5d28e2c800459b7daa97` |
-| `222.d3915e61e8a4c719.js` (physical profile) | `bbc01a097367985a85d09a92065470df1edd4368251bc63031abb52df460cdfc` |
-| `515-8a4605e1a14e9f06.js` (product/protocol/action tables) | `48cdaed7f8ba7d206b2851be12e8914b242a57c50a894532618063b764871a5b` |
-
-The installer was extracted as data using 7-Zip. Tauri assets were decoded with
-Brotli from the embedded executable. No vendor executable was run. Temporary
-extracts and the downloaded extractor were deleted after inspection.
-
-## 2.2.5 input feature target
-
-Every row is required for the baseline. Implementations and offline tests exist;
-physical acceptance and its limits are recorded in [validation](validation.md). Menus,
-configuration and consumers were inspected together; commented-out entries are
-not treated as features. The tests distinguish pure recognition/math, real local
-control IPC and pointer-event fixtures, and actual operating-system behavior.
-
-| Category | Required behavior | Acceptance detail |
+| Name | Physical control | Default |
 | --- | --- | --- |
-| Click triggers | Single, double and triple click | Resolve competing mappings using the actual click sequence; do not add the full multi-click wait when no higher-level mapping needs it. |
-| Hold triggers | Press-and-hold after one, two or three clicks | Correct cancellation/release; upstream timers are fixed at 0.25 s rather than user-facing settings. |
-| Keyboard preconditions | Modifier combinations | Match the normalized modifier set, filter Caps Lock as upstream does, and retain the no-modifier fallback. |
-| Mouse preconditions | One or more held buttons, each with a click level | Preserve press order; a button consumed as a modifier must not additionally run its standalone click. |
-| System/window actions | Mission Control, Application Windows, Show Desktop, Launchpad, Look Up | Actual system behavior on the target macOS; unavailable actions must report unavailable rather than silently substitute. |
-| Navigation/zoom | Back, Forward, Smart Zoom, Move Left/Right a Space | Navigation swipe and touch zoom semantics are distinct from a fixed keyboard shortcut. |
-| Mouse output | Middle Click; original triggering button click through the Option menu | Preserve complete output press/release. This is different from forwarding the original physical hold. |
-| Keyboard output | Custom key plus modifiers | Respect keyboard layout and live modifier state; balanced release on completion/cancellation. |
-| Apple function keys | Brightness down/up, previous track, play/pause, next track, mute, volume down/up | All eight actions, including the alternative menu choices. |
-| Continuous drag | Mission Control & Spaces | Up/down control Mission Control/Application Windows; left/right control Spaces, with continuous begin/change/end/cancel semantics. |
-| Global wheel | Smooth on/off, reverse direction, speed | Use direct `pixels_per_step` 20–80 (default 40), ordinary wheel behavior and display-frame smoothing. |
-| Wheel modifiers | Shift → horizontal scroll; Command → pinch zoom | Work through both smooth and rough paths, including modifier changes and cancellation. |
-| Application overrides | Per-bundle-ID smooth, horizontal-modifier and zoom-modifier enablement | Select the application under the pointer, not automatically the foreground app; exact match and default fallback. |
-| Native paths | Unmapped buttons, main left/right, continuous scroll and unrelated senders | Avoid double scrolling/injection and preserve other mice and the trackpad. |
+| `left` | Left main button | Native |
+| `right` | Right main button | Native |
+| `middle` | Wheel press | Native |
+| `rear_side` | Side button nearer your palm | Back action |
+| `front_side` | Side button nearer the wheel | Forward action |
+| `dpi` | Speed/DPI switch | Hardware DPI change |
 
-Source anchors at the fixed 2.2.5 revision:
+| `buttons` mode | Behavior |
+| --- | --- |
+| `passthrough` | Preserve that button's native press, hold, drag and release |
+| `button` with `target` | Send the same physical press/release as another native button |
+| `remap` | Recognize actions from `bindings`; middle and side buttons only |
+| `hardware` | DPI only; keeps the existing hardware behavior |
 
-- [Action and drag menus](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/App/RemapTable/RemapTableTranslator.m#L80), including the Option alternatives and eight function keys.
-- [Button recognition](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/InputTransformation/Buttons/ButtonTriggerGenerator.m#L144) and [left/right input exclusions](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/InputTransformation/Buttons/ButtonInputReceiver.m#L25).
-- [Modifier composition](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/InputTransformation/Modifiers/ModifierManager.m#L226) and [mapping fallback/override](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/InputTransformation/Utility/Utility_Transformation.m#L132).
-- [Global scroll controls](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/App/AppDelegate.m#L322), [application override columns](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/App/Overrides/OverridePanel.m#L58) and [application-under-pointer selection](https://github.com/noah-nuebling/mac-mouse-fix/blob/c4340078240f19e3ad457de8289179c5a7c096ed/Helper/Config/ConfigFileInterface_Helper.m#L103).
+Native targets can be `left`, `right`, `middle`, `rear_side` or `front_side`.
+Left/right sources support native modes only. DPI cannot be a target or an
+action source; DPI remapping has not been established for this mouse.
 
-Hidden but consumed smoothing/friction/acceleration parameters should remain
-internal unless exposing one serves a real requirement. Dead settings and
-placeholder effects must not become accepted YAML that does nothing. In 2.2.5,
-arbitrary click-and-scroll bindings, Scroll & Navigate drag, fake middle drag,
-arbitrary macros and keyboard-only drag are not public supported features.
-
-## Scroll configuration and gesture units
-
-```yaml
-version: 1
-scroll:
-  smooth: true
-  reverse: true # Invert the system wheel direction / 反转系统滚轮方向
-  # Base pixels per detent; smaller is slower. Smooth mode only.
-  # 每格基础像素；越小越慢，仅用于平滑滚动。
-  pixels_per_step: 40
-  horizontal_modifier: true # Shift → horizontal / 横向
-  zoom_modifier: true # Command → pinch / 双指缩放
-```
-
-`pixels_per_step` accepts any integer from **20 to 80**, with **40** as the MMF
-2.2.5 default. It is the base pixel buffer added per incoming wheel event in
-smooth mode, using the event's direction rather than its accelerated magnitude.
-Consecutive-event acceleration and the inertia tail add travel, so it is not a
-fixed final pixel distance per physical detent. With `smooth: false` this setting
-does not scale the wheel: the original system event retains its acceleration and
-fractional deltas, with configured direction/axis changes. `reverse: true`
-inverts the already system-processed wheel direction, including natural scrolling.
-
-默认开启平滑、反向滚动、Shift 横向和 Command 缩放。`pixels_per_step` 为 20–80 的整数，
-默认 40；它只控制平滑路径的每格基础像素，加速与惯性会增加实际距离，不是每格最终位移。
-关闭平滑时保留系统加速与小数滚动量，此设置不缩放普通滚轮事件。
-
-Default application overrides follow the effective MMF 2.2.5 defaults:
-Photoshop (`com.adobe.Photoshop`), Photoshop Elements
-(`com.adobe.PhotoshopElements`) and Reader (`com.adobe.Reader`) disable smoothing,
-Shift horizontal and Command zoom; Preview (`com.apple.Preview`) disables only
-smoothing. An omitted `applications` list retains them; a supplied list replaces
-them and `applications: []` removes them. Overrides select the exact bundle ID
-under the pointer; an unknown application uses global settings. They can override
-only `smooth`, `horizontal_modifier` and `zoom_modifier`.
-
-Smoothing advances once per measured display frame: a 90 ms integer-buffer
-phase followed by Euler friction with coefficient 2.3 and depth 1. Ordinary
-smooth wheel events have both scroll and momentum phase fields set to zero;
-Command pinch has begin/change/end/cancel phases. Command takes precedence over
-Shift; pressing it discards buffered scrolling, while releasing it ends pinch
-and lets remaining animation scroll normally. Detailed arithmetic and source
-anchors are in [effects provenance](../compat/mac-mouse-fix/effects-provenance.md).
-
-Gesture distance has its own configuration, independent of scroll settings:
-
-```yaml
-gestures:
-  motion_source: receiver
-  activation_counts: 50
-  full_swipe_counts: 1200
-```
-
-Both values use **TAIDU receiver raw X/Y counts**, before macOS pointer processing.
-`activation_counts` accepts integers from **1 to 10000** and sets the accumulated
-movement threshold for a continuous or directional drag. Activation requires
-`max(abs(total_x), abs(total_y)) > activation_counts`; equality does not activate. Its default
-**50** is a project choice. MMF 2.2.5's inactive raw-input branch also used 50;
-this is not an equivalence to its active path's processed pointer units.
-`full_swipe_counts` accepts integers from **50 to 1000000** and defaults to
-**1200**, a starting raw distance for a full horizontal continuous swipe.
-`activation_counts` must be less than `full_swipe_counts`. The section and each
-field are optional; omitted fields keep these defaults. Unknown fields and
-alternate names are rejected; the schema version remains 1.
-
-Smaller activation values make a drag easier to start; smaller full-swipe values
-make continuous horizontal swipes more sensitive. Both distances depend on
-mouse DPI and should be tuned for the hardware setting. Ordinary cursor motion
-and scrolling retain their own paths and speeds. The first movement crossing
-the activation threshold selects the dominant axis (horizontal on a tie).
-
-手势使用接收器原始计数，不是经过系统处理的指针单位。`activation_counts` 默认为 50，
-范围 1–10000；`full_swipe_counts` 默认为 1200，范围 50–1000000，且前者必须小于后者。
-50 是本项目的起点，不能据此声称与 MMF 的指针阈值等价；1200 是完整横向连续滑动的
-初始距离。数值越小越灵敏，实际手感随鼠标 DPI 改变；普通光标和滚动速度不受影响。
-
-For pointer-relative gestures, opt in with the
-[system-pointer example](../config/examples/system-pointer.yaml):
-
-The example keeps native middle click and front-side click for forward.
-Click the rear side button to open Mission Control; hold it and move to control
-Mission Control and Spaces.
-
-```yaml
-gestures:
-  motion_source: system_pointer
-  activation_pixels: 7
-  pointer_scale: 0.95
-```
-
-This mode uses CG pointer deltas, the same input as MMF 2.2.5. Activation is
-strictly greater than `activation_pixels` (integer 1–10000, default 7).
-`pointer_scale` is a finite decimal greater than zero and at most 10; 1 is the
-MMF gain and 0.95 reduces continuous-gesture input by 5%. Both axes use MMF's
-unique-Spaces factor divided by main-screen width plus 63. Raw-count settings
-do not scale this mode. Directional drags use the pixel activation threshold;
-the scale applies only to continuous `mission_control_spaces` output.
-
-**Motion is global while a source-verified TAIDU remapped button is held.**
-Another mouse or trackpad can therefore move an eligible TAIDU gesture during
-that interval. Foreign buttons and wheel events are not remapped. Press,
-movement and release recognition share CG ordering; raw reports cannot add
-distance or invent a system-mode transition. Raw edges authorize the matching
-CG marker; queued CG inputs retain order/time until that edge arrives. Pending
-transitions block configuration changes. Shutdown cancels pending releases.
-Outside the held interval, global
-movement does not enter recognition. Keep `motion_source: receiver` for strict
-motion isolation. The default remains receiver mode with native middle.
-
-系统模式按系统位移计算，`pointer_scale: 0.95` 表示把 MMF 的连续手势输入降低 5%。
-按住 TAIDU 手势键时，其他鼠标或触控板的移动也可能推动该手势；其他设备的按键和
-滚轮不参与映射。上下动画由 Dock 解释，输入比例不等于每帧画面位移的精确比例。
-
-## Project extension: actions by drag direction
-
-The [directional gesture example](../config/examples/directional-gestures.yaml)
-binds four different actions to middle-button drags. Add `direction: up`, `down`,
-`left` or `right` to a `trigger: drag` binding. These bindings accept discrete
-actions, including a keyboard shortcut, but not `mission_control_spaces`.
-
-The first movement crossing the selected source's activation threshold
-raw-count threshold locks the dominant direction (horizontal on a tie).
-The action runs once when the physical
-button is released; later movement does not change the selected direction or
-repeat the action. An unconfigured direction consumes the gesture without an
-action or fallback click. Below the threshold, ordinary click/hold arbitration
-still applies; an already recognized hold prevents a later drag. Pointer motion
-continues normally. Switching to different binding conditions, releasing a
-required modifier, consuming the button in another action, ownership handoff
-or cancellation discards a pending directional action.
-
-Without `direction`, `drag` retains continuous `mission_control_spaces` tracking.
-For the same button, click level, keyboard modifiers and ordered held-button
-conditions, configuration validation rejects:
-
-- Continuous dragging combined with any directional binding.
-- Two bindings for the same direction.
-
-The error identifies both YAML binding paths and line numbers. `config apply`
-rejects such updates before contacting the running service; receiver-side
-validation also retains the active configuration. Different buttons, click
-levels or modifier conditions can select different modes. An exact modifier
-context selects its entire drag group; missing directions do not borrow a
-binding from the unmodified fallback group. Click and hold bindings can coexist
-with either drag mode because the recognizer arbitrates those triggers.
-
-四方向自定义属于本项目扩展：识别方向后松开执行一次；原有连续拖动则实时控制系统动画。
-同一按键、点击次数与修饰条件下，两种模式不能混用，同一方向也不能重复绑定。
-配置冲突会报出两条规则的位置，并保留正在运行的配置。
-
-## Project extension: explicit native passthrough
-
-In addition to 2.2.5 parity, a supported physical button can explicitly retain
-its ordinary behavior. In particular, `middle` can select a special action or
-native passthrough:
-
-```yaml
-buttons:
-  middle:
-    mode: passthrough
-```
-
-Passthrough forwards the actual down and up through the existing virtual-HID
-path, including a sustained press and movement while held. It adds no intentional
-click/hold recognition delay, substitutes no action and generates no extra click.
-It does not mean releasing the physical USB interface back to the macOS driver.
-Whether middle-drag has an application effect remains up to the application.
-
-This is distinct from the 2.2.5 **Middle Click** action, which generates a click
-after a trigger is recognized. Explicit passthrough overrides a button's built-in
-action default; unclaimed inputs can retain ordinary input through tap rewriting.
-Reject configuration that claims the same input for both passthrough and a consuming click/hold/drag
-rule: a later gesture cannot retract an already-delivered native button-down.
-The policy also applies to `front_side` and `rear_side`; native side-button output
-does not itself guarantee application Back/Forward behavior. Hardware DPI stays
-unchanged and is not treated as a native mouse button without further evidence.
-
-## Project extension: native button interchange
-
-`mode: button` selects a native output while retaining physical down/up, hold
-and drag. For example, swap front-side and middle without converting either
-physical hold into a generated click:
+For example, swap front side and middle while retaining holds and dragging:
 
 ```yaml
 version: 1
@@ -302,127 +77,220 @@ buttons:
   middle: {mode: button, target: front_side}
 ```
 
-All five verified physical buttons can target any of the same five native
-outputs, including main left/right. Targets resolve once, so a swap does not
-recurse. When two physical buttons target one output, that output remains down
-until both release. A native side output is HID button 4/5; it is distinct from
-a Back/Forward gesture action. Explicit native modes remove the corresponding
-default action and conflict with consuming bindings/held-button preconditions.
-Neither `dpi` as a source nor as a target is accepted without hardware evidence.
+Targets are resolved once, so this is a swap rather than a mapping loop. Two
+physical buttons targeting the same native button keep it down until both are
+released. Explicit native modes cannot also have action bindings or act as
+held-button modifiers. A native mode removes that button's built-in action
+when `bindings` is omitted.
 
-Tests exercise all 25 source/target pairs, simultaneous swaps, shared targets,
-press/release identity and fallback after helper loss. Configuration changes
-wait for release; source identities, rather than mapped output bits, determine
-which held inputs must stay suppressed during fallback.
+A native side-button output is mouse button 4/5. Whether it navigates is up to
+the app. Use the `back` / `forward` actions for navigation. Likewise, use
+`passthrough` for an ordinary middle hold; `middle_click` and `original_click`
+generate clicks after recognition and do not preserve a physical hold.
 
-## 3.1.0 differences (reference only, outside scope)
+## Click, hold and drag bindings
 
-| Feature | Difference from 2.2.5 |
+A binding's source is `middle`, `rear_side` or `front_side`. It implies `remap`
+for that button unless an explicit native mode conflicts. Example: middle short
+click plus hold and continuous desktop drag, with side navigation retained:
+
+```yaml
+version: 1
+bindings:
+  - {button: middle, trigger: click, action: middle_click}
+  - {button: middle, trigger: hold, action: mission_control}
+  - {button: middle, trigger: drag, action: mission_control_spaces}
+  - {button: rear_side, trigger: click, action: back}
+  - {button: front_side, trigger: click, action: forward}
+```
+
+| Field | Values and meaning |
 | --- | --- |
-| Button plus scroll | Fully connected trigger, including multi-click and modifier preconditions. Actions: Desktop & Launchpad, Move Between Spaces, Zoom, Horizontal, Rotate, Swift and Precise scrolling. |
-| Scroll & Navigate drag | Continuous two-finger style scrolling and application navigation. |
-| Scroll options | Off/Regular/High smoothness; Trackpad Simulation; macOS/Low/Medium/High speed; precision option. Experimental Low smoothness is hidden in release builds. |
-| Wheel modifier configuration | Editable modifier sets for horizontal, zoom, swift and precise; defaults Shift/Command/Control/Option. |
-| Drag pointer lock | Exposed setting for locking the pointer during modified drag. |
-| Mouse click output | Additional left/right output actions; left/right input remapping remains excluded. |
-| Per-app profiles | 3.x does not expose the 2.x application override UI. Preserve the user's needed 2.x capability rather than describing it as a 3.x addition. |
+| `button` | Physical source name, required |
+| `trigger` | `click`, `hold` or `drag`, required |
+| `clicks` | `1`–`3`, default `1`; for hold/drag, hold the last press of the sequence |
+| `modifiers` | Keyboard conditions: `shift`, `control`, `option`, `command`, `fn` |
+| `held` | Up to two other middle/side buttons, in press order, each with optional `clicks` |
+| `action` | Action name or keyboard shortcut object, required |
+| `direction` | `up`, `down`, `left`, `right`; discrete drag actions only |
 
-Evidence: [3.1.0 menus](https://github.com/noah-nuebling/mac-mouse-fix/blob/603646cdb5200eb9d0db0afdb5967c7ec41c5de0/App/UI/Main/Tabs/ButtonTab/RemapTable/RemapTableTranslator.m#L74),
-[scroll controls](https://github.com/noah-nuebling/mac-mouse-fix/blob/603646cdb5200eb9d0db0afdb5967c7ec41c5de0/App/UI/Main/Tabs/ScrollTabController.swift#L17),
-[pointer lock](https://github.com/noah-nuebling/mac-mouse-fix/blob/603646cdb5200eb9d0db0afdb5967c7ec41c5de0/App/UI/Main/Tabs/ButtonTab/Options/ButtonOptionsViewController.swift#L19),
-and [3.0 feature introduction](https://github.com/noah-nuebling/mac-mouse-fix/releases/tag/3.0.0).
-The hidden Pointer tab and commented-out App Switcher action are not public
-features. The 3.1.0 release repairs OS-specific three-finger gesture simulation;
-behavior must be tested against the target macOS, not inferred from compilation.
+Exact keyboard/held-button conditions take priority, with an unmodified rule as
+fallback. For a double-click-and-hold, click once, then press again and keep it
+down. The recognition interval is fixed at 0.25 seconds; it is not a YAML setting.
+Higher click-count bindings can delay a lower-count click while the recognizer
+waits. Native passthrough and native swaps have no intentional recognition wait.
+A hold recognized before movement prevents that press becoming a drag.
 
-## Configuration and execution contract
+`held` order matters. For example, this shortcut requires holding rear side
+before clicking front side with Shift:
 
-Use one versioned YAML file in the current user's application-support directory.
-The device profile resolves `front_side`, `rear_side`, `middle` and `dpi`;
-unsupported `dpi` remapping returns a capability error until the experiment
-above establishes support. Preserving hardware DPI remains the default. The
-project is unreleased and retains no old configuration or internal-protocol
-compatibility path.
+```yaml
+version: 1
+bindings:
+  - button: front_side
+    trigger: click
+    modifiers: [shift]
+    held: [{button: rear_side}]
+    action: {type: keyboard_shortcut, key: a, modifiers: [command]}
+```
 
-Represent bindings as fixed records of trigger, keyboard/ordered-button
-preconditions and semantic action. A simple `button: action` dictionary alone
-cannot express the required multi-click, hold and modifier behavior. Keep scroll
-settings and per-application overrides as separate typed sections. Do not expose
-raw USB commands, CGEvent field numbers or executable scripts in YAML.
+The modifier button is consumed by the combination. A button used only as a
+mouse modifier has no standalone action unless you also map one. The trigger
+cannot appear in `held`, and held buttons must be distinct.
 
-`config validate FILE --json`, `config apply FILE --json`, `capabilities --json`
-and `status --json` are implemented CLI interfaces. Validation rejects duplicate
-and unknown fields, invalid trigger/action combinations and ambiguous rules;
-apply also checks runtime prerequisites. Schema validity alone is not proof of
-action availability or application behavior. YAML parsing
-occurs on configuration load only. Parse and resolve into an immutable bounded
-runtime structure; switch after current button/gesture/momentum activity ends.
-Status identifies active and pending revisions, and an invalid update keeps the
-active configuration unchanged. The receiver prepares a switch at idle, pauses
-new transformations while the session drains its gesture/scroll state, and
-commits only with buttons released. Ordinary native input continues during this
-exchange. Applying a configuration does not restart USB acquisition.
+### Different actions by direction
 
-The existing root capture path owns device validation and ordinary forwarding.
-Receiver mode recognizes button and drag gestures from complete, ordered reports
-from the TAIDU receiver. System-pointer mode instead recognizes source-verified
-TAIDU marker transitions and held-interval global movement in one CG stream. The
-continuous Dock output combines selected-axis movement once per session tick
-(approximately 120 Hz), preserving total displacement and flushing before
-release. It does not post two synthetic events for every raw USB movement report.
-Cancellation discards unrendered motion; ordinary native HID movement is unchanged.
-The session also owns desktop actions, modifiers, application selection and
-Accessibility permission. System wheel input remains a separate exact-sender
-path and cannot borrow gesture-motion evidence to establish its source.
-`input_observations` records input separately from configuration activation;
-see the transport and cancellation boundaries in
-[design](design.md#input-provenance-and-interaction-cancellation).
-No synchronous file access, YAML parse, application query or cross-process wait belongs in the USB callback. Continuous
-gesture output may require asynchronous updates, but ordinary reports do not
-require a round trip. Keep root's control channel limited to validated policy
-and bounded messages from the authorized user session.
+For discrete directions, hold, move beyond the activation threshold, then
+release to run one action. This complete example uses the default receiver
+threshold of more than 50 raw movement counts:
 
-Enhancement failure should stop new transformations and retain ordinary input
-where possible. A swallowed click cannot always be reconstructed, and a crash
-of code sharing the USB process can still interrupt capture. Test these limits;
-do not advertise unconditional lossless recovery. MMF must not also transform
-the same output stream when built-in enhancements are enabled.
+```yaml
+version: 1
+bindings:
+  - {button: middle, trigger: click, action: middle_click}
+  - {button: middle, trigger: drag, direction: up, action: mission_control}
+  - {button: middle, trigger: drag, direction: down, action: application_windows}
+  - {button: middle, trigger: drag, direction: left, action: back}
+  - {button: middle, trigger: drag, direction: right, action: forward}
+  - {button: rear_side, trigger: click, action: back}
+  - {button: front_side, trigger: click, action: forward}
+```
 
-## Delivery and validation
+The first qualifying direction locks; the larger axis wins, horizontal on a tie.
+It does not change when you reverse direction. An unmapped direction produces
+no action or fallback click. Releasing a required modifier or cancellation
+abandons the pending directional action.
 
-Implementation can be incremental; completion requires every 2.2.5 parity row
-and the native passthrough/interchange extensions, not merely schema acceptance. Maintain one
-acceptance matrix with separate states for schema support, offline behavior,
-real macOS output and user-visible application behavior. No-op implementations
-must fail capability validation.
+Continuous `mission_control_spaces` dragging has no `direction` and follows
+movement before release. A configuration cannot combine it with discrete
+directions under the same button, click count, keyboard modifiers and ordered
+held-button conditions. Duplicate conditions/directions are also rejected, with
+the conflicting rule identified. Different modifier conditions may use different
+styles.
 
-- Test unconfigured input equivalence, multi-click/hold/drag arbitration,
-  ordered button modifiers, rule precedence and configuration changes during
-  held input. Verify all generated button/key/gesture lifecycles are balanced.
-- Test explicit middle passthrough with a click, sustained press and drag:
-  original down/up order, no recognition wait, no duplicate click or special
-  action, and balanced release. Test rejection of conflicting consuming rules
-  and that a configuration change waits for the held button to release.
-- Test native source/target swaps, two sources holding one target, and helper
-  loss while mapped buttons remain held. The output must release only with its
-  actual physical sources; never recurse through a target's own mapping.
-- Test wheel direction, speed, momentum, axis conversion, pinch, modifier
-  changes, pointer-targeted application overrides and other-device isolation.
-- Test permission loss, action-module disconnect, queue exhaustion, unplug and
-  sleep, distinguishing an enhancement failure from a USB failure.
-- Benchmark the complete added path with representative report streams and
-  large movement splitting. Backend enqueue time alone is not end-to-end latency.
-- Verify the physical side names once, DPI capability separately, and each real
-  action/scroll family in representative applications. Reuse successful evidence
-  rather than repeating whole-device tests after every configuration edit.
+## Actions
 
-2.2.5 is MIT licensed; any reused files require their notices. 3.1.0 uses a
-[different license](https://github.com/noah-nuebling/mac-mouse-fix/blob/603646cdb5200eb9d0db0afdb5967c7ec41c5de0/License).
-Choosing functional parity does not authorize relabeling copied 3.x code as MIT.
-Gesture execution also uses nonpublic CGS/CGEvent details, so release-specific
-compatibility is part of acceptance. The implementation follows MMF 2.2.5's
-integer-buffer/display-frame arithmetic and zero-phase wheel output. Horizontal input, native button mappings and source
-isolation are project integration choices; source alignment does not establish
-identical physical feel or application behavior. Offline tests do not
-alter mouse settings, install binaries or change running services. Real deployment
-and physical acceptance are recorded separately in [validation](validation.md).
+| Action | Result |
+| --- | --- |
+| `mission_control` | Open Mission Control |
+| `application_windows` | Show windows of the current application |
+| `show_desktop` | Show Desktop |
+| `launchpad` | Invoke Launchpad where available |
+| `look_up` | Look up content under the pointer, if supported by the app |
+| `smart_zoom` | Toggle app-supported smart zoom |
+| `back`, `forward` | Navigate backward/forward in a supporting app |
+| `space_left`, `space_right` | Switch one desktop left/right |
+| `middle_click` | Generate a middle click |
+| `original_click` | Generate a click of the binding's physical source button |
+| `keyboard_shortcut` | Send the configured key and modifiers |
+| `brightness_down`, `brightness_up` | Display brightness keys |
+| `previous_track`, `play_pause`, `next_track` | Media keys |
+| `mute`, `volume_down`, `volume_up` | Audio keys |
+| `mission_control_spaces` | Continuous vertical Mission Control / horizontal desktop gesture; drag only |
+
+Keyboard shortcuts use an object, for example
+`{type: keyboard_shortcut, key: a, modifiers: [command, shift]}`.
+`key` accepts one printable character available in the current keyboard layout,
+`f1`–`f20`, or `return`, `tab`, `space`, `delete`, `escape`, `left`, `right`, `up`,
+`down`, `home`, `end`, `page_up`, `page_down`, `forward_delete`.
+Shortcut modifiers use the same five names as binding conditions. `key` and
+shortcut `modifiers` are valid only for `keyboard_shortcut`.
+
+Actions depend on macOS, the active app and sometimes hardware. An unavailable
+action reports an error rather than substituting another. Check `capabilities`
+and then try it in an appropriate app. Some desktop actions briefly reserve a
+system shortcut and restore its previous setting; avoid pressing that same
+shortcut simultaneously.
+
+## Gesture sensitivity
+
+These settings affect gesture recognition or continuous gesture travel, not
+ordinary cursor or scroll speed. Choose one motion source:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `motion_source` | `receiver` | TAIDU-only raw movement, or opt-in `system_pointer` |
+| `activation_counts` | `50` | Receiver mode: start after either axis exceeds this many counts; integer 1–10,000 |
+| `full_swipe_counts` | `1200` | Receiver mode: horizontal full-swipe distance; integer 50–1,000,000, greater than `activation_counts` |
+| `activation_pixels` | `7` | System-pointer mode: start after either axis exceeds this distance; integer 1–10,000 |
+| `pointer_scale` | `0.95` | System-pointer continuous gesture gain; greater than 0 and at most 10 |
+
+Receiver counts depend on mouse DPI. Smaller distances increase sensitivity;
+receiver distances do not control system-pointer mode. Both activation
+thresholds use strict **greater than**, not greater than or equal.
+
+For movement close to MMF's pointer-based feel, use:
+
+```yaml
+version: 1
+gestures:
+  motion_source: system_pointer
+  activation_pixels: 7
+  pointer_scale: 0.95 # 1 is reference gain; 0.95 reduces gesture input by 5%.
+bindings:
+  - {button: rear_side, trigger: click, action: mission_control}
+  - {button: rear_side, trigger: drag, action: mission_control_spaces}
+  - {button: front_side, trigger: click, action: forward}
+```
+
+System-pointer mode follows macOS-processed movement. **While a TAIDU gesture
+button is held, movement from another mouse or trackpad can also drive the
+gesture.** Buttons and scrolling remain specific to TAIDU. The gain describes
+input scaling, not a guaranteed on-screen animation-to-cursor speed ratio.
+
+## Scrolling
+
+```yaml
+version: 1
+scroll:
+  smooth: true
+  reverse: true
+  pixels_per_step: 40 # Normal base value; lower is slower, higher is faster.
+  horizontal_modifier: true # Shift + wheel scrolls horizontally.
+  zoom_modifier: true # Command + wheel sends pinch zoom to supporting apps.
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `smooth` | `true` | Smooth wheel movement with acceleration and deceleration |
+| `reverse` | `true` | Invert the direction macOS supplies, including its Natural Scrolling setting |
+| `pixels_per_step` | `40` | Base pixels per wheel step; integer 20–80, used only with `smooth: true` |
+| `horizontal_modifier` | `true` | Shift temporarily changes vertical wheel movement to horizontal |
+| `zoom_modifier` | `true` | Command temporarily changes wheel input to pinch zoom |
+
+40 is the MMF 2.2.5 base value, not a 1–7 speed preset. For example, try 30 for
+slower smooth scrolling or 50 for faster scrolling. Acceleration and inertia
+change actual travel; each step does not always move exactly that many pixels.
+With smoothing disabled, `pixels_per_step` does not rescale native wheel input.
+Command zoom takes priority over Shift scrolling if both are held. Pinch zoom
+is app-dependent; it is not the browser's Command-plus/minus keyboard shortcut.
+
+## Application exceptions
+
+Scroll exceptions select the application **under the pointer**, using its exact
+bundle ID. They can override only `smooth`, `horizontal_modifier` and
+`zoom_modifier`; scroll speed and reversal remain global. For example:
+
+```yaml
+version: 1
+applications:
+  - bundle_id: com.apple.Terminal
+    smooth: false
+    horizontal_modifier: false
+    zoom_modifier: false
+```
+
+This list replaces all built-in exceptions. Omitted fields in an entry inherit
+the global scroll settings. By default Photoshop, Photoshop Elements and Adobe
+Reader disable smoothing, Shift scrolling and Command zoom; Preview disables
+only smoothing. Use `applications: []` for the global settings in every app.
+
+## Complete examples
+
+- [Default profile](../config/default.yaml): native middle, side navigation, annotated scroll settings.
+- [Rear-side system-pointer gestures](../config/examples/system-pointer.yaml): click Mission Control, drag Mission Control / Spaces.
+- [Native button swap](../config/examples/native-button-swap.yaml): front side ↔ middle with real holds.
+- [Click, hold, drag and modifiers](../config/examples/gestures.yaml).
+- [Directional actions](../config/examples/directional-gestures.yaml).
+- [Native middle and an app exception](../config/examples/native-middle.yaml).
+- [Schema coverage](../config/examples/full-coverage.yaml): demonstrates action syntax, not a recommended everyday profile or a claim of full physical acceptance.

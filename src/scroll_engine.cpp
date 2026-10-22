@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Integer buffer, acceleration and friction follow MMF 2.2.5 (c434007);
-// see compat/mac-mouse-fix/effects-provenance.md and effects-MIT.txt.
+// See .agents/mmf-provenance.md and compat/mac-mouse-fix/effects-MIT.txt.
 #include "scroll_engine.hpp"
 #include <algorithm>
 #include <cmath>

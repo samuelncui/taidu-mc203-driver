@@ -18,9 +18,8 @@ gestures:
   # receiver keeps source-specific raw motion; system_pointer is an opt-in global path.
   # receiver 保留设备专属原始位移；system_pointer 为可选的全局系统位移路径。
   motion_source: receiver
-  # Project activation threshold. MMF 2.2.5's inactive raw branch also used 50;
-  # this does not make these counts equivalent to MMF's processed pointer units.
-  # 本项目激活阈值；MMF 未启用的 raw 分支也使用 50，但两者不代表相同的指针距离。
+  # Start a gesture when either axis exceeds this many receiver counts.
+  # 任一轴的位移严格超过此接收器计数时开始手势。
   activation_counts: 50
   # Starting raw distance for a full horizontal swipe; tune for the mouse's DPI.
   # 完整横向滑动的初始计数距离，需按鼠标 DPI 调整。
