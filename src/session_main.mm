@@ -166,6 +166,8 @@ class Session {
         case MessageType::prepare:
             if (!pending_ || message.payload != pending_->revision) { disconnected(); break; }
             pending_->preparing = true;
+            // Readiness withdrawal can make the receiver restart this handshake.
+            pending_->prepared = false;
             break;
         case MessageType::activated:
             if (!pending_ || message.payload != pending_->revision || !pending_->prepared) {
@@ -301,7 +303,7 @@ public:
                 checked_revision_ = revision;
                 capability_error_ = capability_problem(candidate, effects_, false);
             }
-            const bool ready = !action_failed_ && capability_error_.empty() &&
+            const bool ready = (pending_ || !active_revision_.empty()) && !action_failed_ && capability_error_.empty() &&
                 (!needs_event_output(candidate) || permission_) && pointer_.ready(candidate);
             if (!capability_error_.empty()) error_ = capability_error_;
             else if (!ready && !pointer_.error().empty()) error_ = pointer_.error();

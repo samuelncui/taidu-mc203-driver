@@ -445,7 +445,6 @@ bool PointerInput::ready(const Config &candidate) {
     if (!needs_tap(candidate)) return true;
     if (s.failed) return false;
     if (s.tap) {
-        if (!CGEventTapIsEnabled(s.tap)) return s.fail("Pointer event tap is unavailable");
         if (!s.validate_sender(s.clock())) return false;
         s.error.clear(); return true;
     }
