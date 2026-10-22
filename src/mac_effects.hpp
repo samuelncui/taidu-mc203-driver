@@ -17,7 +17,9 @@ std::string application_under_pointer();
 
 // User-session only. Input and tick run on one serial run loop. Smooth scrolling
 // advances in the display callback under its own state lock; tick services
-// link shutdown and delayed restoration. Modifier changes follow delivered
+// link shutdown, batched Dock movement and delayed restoration. Dock deltas are
+// combined per input-loop tick; release flushes before completion. Recognition
+// still processes every raw report. Modifier changes follow delivered
 // wheel/flagsChanged events; display callbacks do not sample global key state.
 // Construction/capability queries do not post events or request TCC.
 // macOS enforces event-posting permission; only capabilities() queries access.
