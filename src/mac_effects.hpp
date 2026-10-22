@@ -2,6 +2,7 @@
 #pragma once
 #include "input_types.hpp"
 #include <ApplicationServices/ApplicationServices.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,7 +23,11 @@ std::string application_under_pointer();
 // Construction/capability queries do not post events or request TCC.
 class MacEffects {
 public:
-    explicit MacEffects(const Config &config);
+    // The session supplies its periodically refreshed atomic permission state;
+    // input/display callbacks must not query TCC for every update. Standalone
+    // callers may use the direct check, or provide their own thread-safe state.
+    using PermissionSource = std::function<bool()>;
+    explicit MacEffects(const Config &config, PermissionSource permissions = accessibility_allowed);
     ~MacEffects();
     MacEffects(const MacEffects &) = delete;
     MacEffects &operator=(const MacEffects &) = delete;

@@ -7,6 +7,7 @@
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include "../src/mac_effects.hpp"
 #include <cassert>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -408,6 +409,36 @@ void continuous_dock() {
     assert(effects.idle());
 }
 
+void session_permission_snapshot_covers_high_rate_output() {
+    std::atomic<bool> allowed{true};
+    std::atomic<unsigned> snapshot_reads{0};
+    Config config; config.scroll.smooth = true; config.scroll.reverse = false;
+    MacEffects effects(config,[&] { ++snapshot_reads; return allowed.load(); });
+    const auto ax_before=accessibility_calls, preflight_before=preflight_calls;
+    clear_events();
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,-51)));
+    const auto start=std::chrono::steady_clock::now();
+    for (unsigned i=0;i<1000;++i)
+        assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-1)));
+    const auto duration=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    assert(posted.size()==2000 && integer(posted[0].event,132)==1 && integer(posted.back().event,55)==29);
+    assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
+    assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1)); // Delayed completion uses the same source.
+    assert(effects.idle());
+    clear_events();
+    assert(wheel_input(effects,1,0,0,10));
+    frame(); // Display callback must use the atomic source, not system queries.
+    assert(!posted.empty());
+    allowed=false; const auto count=posted.size();
+    frame(); assert(posted.size()==count);
+    assert(!effects.tick(NSProcessInfo.processInfo.systemUptime));
+    clear_events();
+    assert(!effects.execute(action(ActionType::back)) && posted.empty());
+    effects.cancel(); assert(effects.idle() && posted.empty());
+    assert(snapshot_reads>1000 && accessibility_calls==ax_before && preflight_calls==preflight_before);
+    std::printf("1000 Dock updates: %.3f ms; 0 system permission queries (intercepted posting, not desktop latency)\n",duration);
+}
+
 void wheel() {
     struct Input { int v, h; uint32_t modifiers; };
     const Input inputs[] = {{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},
@@ -677,7 +708,8 @@ int main() { @autoreleasepool {
     assert(dlsym(RTLD_DEFAULT,"CVDisplayLinkStart") == reinterpret_cast<void *>(&CVDisplayLinkStart));
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRegisterReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRegisterReconfigurationCallback));
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRemoveReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRemoveReconfigurationCallback));
-    symbolic_hotkeys(); navigation_and_zoom(); continuous_dock(); mouse_keyboard_consumer(); wheel(); display_cadence_and_failure();
+    symbolic_hotkeys(); navigation_and_zoom(); continuous_dock(); session_permission_snapshot_covers_high_rate_output();
+    mouse_keyboard_consumer(); wheel(); display_cadence_and_failure();
     ordered_scroll_modifiers(); display_topology_and_callback_shutdown();
     clear_events(); permission = false;
     { MacEffects effects(Config{}); assert(!effects.execute(action(ActionType::back))); assert(posted.empty()); }

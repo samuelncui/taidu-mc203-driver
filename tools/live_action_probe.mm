@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
                 "No installation, root, or permission prompts. --check only prints access and pointer context.\n"
                 "Request: {\"id\":1,\"action\":\"middle_click\",\"button\":\"middle\",\"application\":\"com.google.Chrome\"}\n"
                 "Keyboard action: {\"type\":\"keyboard_shortcut\",\"key\":\"a\",\"modifiers\":[\"command\"]}\n"
-                "Continuous mission_control_spaces: phase begin/change/end/cancel, x/y pointer deltas.\n"
+                "Continuous mission_control_spaces: phase begin/change/end/cancel, x/y receiver raw counts.\n"
                 "dispatched means execute accepted, not observed application success. EOF/SIGINT cancels.\n");
             return argc == 2 && std::strcmp(argv[1], "--help") == 0 ? 0 : 2;
         }

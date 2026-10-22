@@ -64,6 +64,9 @@ build/button-probe: tools/button_probe.cpp Makefile | build
 build/live-action-probe: tools/live_action_probe.mm build/mac_effects.o build/scroll_engine.o build/input_config.o $(YAML_OBJECTS)
 	$(CXX) $(CXXFLAGS) -fobjc-arc $^ $(SESSION_FRAMEWORKS) -o $@
 
+build/permission-cost-probe: tools/permission_cost_probe.mm Makefile | build
+	$(CXX) $(CXXFLAGS) $< -framework ApplicationServices -o $@
+
 build/pointer-probe: tools/pointer_probe.mm src/pointer_source.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) -fobjc-arc $< -framework Foundation -framework ApplicationServices -framework IOKit -o $@
 

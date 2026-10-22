@@ -19,6 +19,7 @@ double clock_step = 0;
 bool permission = true, fail_action = false;
 uint32_t modifiers = 0;
 unsigned prompts = 0, capability_calls = 0, configurations = 0, cancellations = 0;
+unsigned permission_queries = 0;
 std::vector<Effect> executions;
 std::vector<std::string> target_frames;
 std::vector<ScrollOutput> scroll_output;
@@ -35,6 +36,7 @@ void reset() {
     time = 1000; clock_step = 0;
     permission = true; fail_action = false; modifiers = 0;
     prompts = capability_calls = configurations = cancellations = 0;
+    permission_queries = 0;
     executions.clear(); target_frames.clear(); scroll_output.clear(); unavailable_key.clear(); prompt_requested = false;
     pointer_available = true; pointer_busy = false; pointer_configurations = 0;
     pointer_observations = {}; pointer_diagnostic.clear();
@@ -55,15 +57,17 @@ extern "C" Boolean AXIsProcessTrustedWithOptions(CFDictionaryRef options) {
 }
 
 namespace mc203se::input {
-bool accessibility_allowed() { return session_test::permission; }
+bool accessibility_allowed() { ++session_test::permission_queries; return session_test::permission; }
 std::string application_under_pointer() { return "test.application"; }
 struct MacEffects::Impl {
     bool busy = false;
     std::string error;
     ScrollEngine scrolling;
-    explicit Impl(const Config &config) : scrolling(config) {}
+    PermissionSource permissions;
+    explicit Impl(const Config &config, PermissionSource source) : scrolling(config), permissions(std::move(source)) {}
 };
-MacEffects::MacEffects(const Config &config) : impl_(std::make_unique<Impl>(config)) {
+MacEffects::MacEffects(const Config &config, PermissionSource permissions)
+    : impl_(std::make_unique<Impl>(config, std::move(permissions))) {
     session_test::display_frame = [this](double time, double period) {
         session_test::record_scroll(impl_->scrolling.tick(time,session_test::modifiers,period));
     };
@@ -85,7 +89,7 @@ std::string MacEffects::action_problem(const Action &action) const {
         "fake unavailable keyboard-layout key" : "";
 }
 bool MacEffects::execute(const Effect &effect) {
-    if (!session_test::permission) { impl_->error = "fake permission lost"; return false; }
+    if (!impl_->permissions()) { impl_->error = "fake permission lost"; return false; }
     if (session_test::fail_action) { impl_->error = "fake action failure"; return false; }
     session_test::executions.push_back(effect);
     if (effect.action.type == ActionType::mission_control_spaces)
@@ -104,7 +108,7 @@ bool MacEffects::modifiers_changed(uint32_t modifiers) {
 }
 bool MacEffects::tick(double time) {
     assert(time <= session_test::time);
-    if (!idle() && !session_test::permission) { impl_->error = "fake permission lost"; return false; }
+    if (!idle() && !impl_->permissions()) { impl_->error = "fake permission lost"; return false; }
     session_test::record_scroll(impl_->scrolling.modifiers_changed(session_test::modifiers));
     return true;
 }
@@ -289,6 +293,19 @@ void target_input_has_one_authenticated_ingress() {
         assert(!h.receiver.connected() && session_test::target_frames.empty());
         assert(![h.request(MessageType::client_status)[@"receiver_connected"] boolValue]);
     }
+}
+void permission_queries_do_not_scale_with_gesture_input() {
+    Harness h; h.activate();
+    const auto queries=session_test::permission_queries;
+    h.effect(ActionType::mission_control_spaces,Phase::begin);
+    for (unsigned i=0;i<1000;++i) h.effect(ActionType::mission_control_spaces,Phase::change);
+    assert(session_test::executions.size()==1001 && session_test::permission_queries==queries);
+    // Permission changes are owned by the existing half-second session poll.
+    session_test::permission=false; h.pump(.6);
+    assert(h.latest_context().ready==0);
+    const auto count=session_test::executions.size();
+    h.effect(ActionType::mission_control_spaces,Phase::change);
+    assert(session_test::executions.size()==count);
 }
 void status_separates_activation_from_input_evidence() {
     Harness h;
@@ -523,6 +540,7 @@ void prepare_waits_for_pointer_idle_and_failed_source_is_not_ready() {
 int main() {
     @autoreleasepool {
         target_input_has_one_authenticated_ingress();
+        permission_queries_do_not_scale_with_gesture_input();
         status_separates_activation_from_input_evidence();
         permission_loss_during_gesture_then_grant();
         nonpermission_failure_requires_apply();
