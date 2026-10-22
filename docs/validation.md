@@ -16,15 +16,11 @@ receiver  db88e49474458312045c94b01ee6a8c096a305fedd45c6cc711eeb224cc9f9df
 session   4256fa712696f562352ed36088f2a58f63943e93cf4359cb9751c35d183b8d64
 ```
 
-The prior 0.2.6 fresh insertion in confirmed 2.4 GHz mode acquired all three receiver
-interfaces (`heldMask=7`, `hidMask=0`) without USB control writes. The receiver
-reached `forwarding`, with Accessibility retained, no pending revision and no
-runtime error. One insertion was sufficient. Repeated certificate-signed
-upgrades retained permission without a TCC reset or another user grant.
-
-The 0.2.7 upgrade also retained Accessibility and the active YAML revision below,
-with no pending configuration or runtime error. The receiver is waiting for the
-requested fresh insertion; its physical input check is pending.
+After the 0.2.7 upgrade, one fresh insertion in confirmed 2.4 GHz mode acquired
+all three receiver interfaces (`heldMask=7`, `hidMask=0`) without USB control
+writes. The receiver reached `forwarding`, with Accessibility retained, no
+pending revision and no runtime error. Repeated certificate-signed upgrades
+retained permission without a TCC reset or another user grant.
 
 The active [system-pointer configuration](../config/examples/system-pointer.yaml)
 uses `pointer_scale: 0.95` and activation strictly above 7 system-pointer units.
@@ -36,15 +32,17 @@ At the user's request it now assigns:
 
 The active YAML revision is
 `42597f36e8fa822c9c813b60e720a6a0a6a74ef7b4ce2c878f8a669132abebfc`.
-This button reassignment passed configuration/recognition checks and activated
-without USB reacquisition or a permission change. Physical gesture acceptance
-below used the same output path on middle before that reassignment.
+The rear-side assignment passed configuration/recognition checks and the 0.2.7
+physical check: basic input, rear-side click and continuous gestures were normal.
+The user felt no stutter during this short check. The earlier 0.2.6 trace below
+covered the same gesture output path on middle before the reassignment.
 
 The installed 0.2.7 / build 9 additionally repairs startup-load failure,
 resumed configuration preparation and installer publication rollback, and removes
 the repeated tap-state RPC described below. The same certificate-pinned identity
-was verified before and after replacement. One temporary checked 0.2.6 rollback
-copy is retained until the physical check completes.
+was verified before and after replacement. After physical acceptance, the
+temporary rollback/staging copies, stack sample and administrator session were
+removed. Production services and the active user configuration were preserved.
 
 ## Automated checks
 
@@ -119,7 +117,7 @@ button/trigger/action combination was physically tested.
 | --- | --- | --- |
 | Native input | Left/right/middle, double-click, drag, wheel and balanced five-button HID transitions worked | Default receiver profile only |
 | Native button interchange | Front-side/middle swap preserved down/up, hold and drag | One representative physical swap; all mappings offline-tested |
-| Continuous gestures | 0.2.6 system-pointer mode at 0.95 followed the hand in both axes, with suitable speed; trial included a pause and reversal | Accepted on middle; rear-side reassignment is configuration-tested |
+| Continuous gestures | System-pointer mode at 0.95 followed the hand in both axes, with suitable speed; trials included a pause and reversal | Accepted on middle in 0.2.6 and on rear-side in 0.2.7; rear-side click also opened Mission Control |
 | Smooth/modified scrolling | Bidirectional smoothing/deceleration, Shift horizontal scroll and Command pinch worked | Pinch accepted on another webpage after the original fixture failed |
 | Desktop actions | Mission Control, Application Windows, Show Desktop, Launchpad, Look Up and Smart Zoom worked | Application Windows initially showed no effect, then worked without a code change |
 | Navigation and Spaces | Back/Forward and left/right desktop switching worked | Observed application context |
@@ -140,18 +138,16 @@ mouse was in Bluetooth mode. It is not used as receiver evidence. The controlled
 
 ## Remaining work
 
-1. Complete the installed 0.2.7 physical input check after one fresh insertion;
-   retained authorization is already confirmed.
-2. Run one orthogonal interaction check: distinguish click levels, hold, drag,
+1. Run one orthogonal interaction check: distinguish click levels, hold, drag,
    one keyboard modifier and one ordered mouse chord. Test four directional
    actions and cancellation once; do not repeat each output on every button.
-3. Physically check sleep/wake, login with an already-connected receiver,
+2. Physically check sleep/wake, login with an already-connected receiver,
    display changes, long sessions and unrelated-device isolation. A fresh
    insertion may be required after wake/startup; automatic late recovery is not
    implemented.
-4. Run remote CI and validate other supported macOS/hardware targets before a
+3. Run remote CI and validate other supported macOS/hardware targets before a
    public release. No remote run or publication is claimed by local checks.
-5. **Before release only; deferred until release is requested:** separate user
+4. **Before release only; deferred until release is requested:** separate user
    documentation into `docs/` and developer documentation into `.agents/`.
    Use two new, empty-context subagents to review each complete set respectively
    as a user and a developer. User material should explain use; developer
@@ -194,13 +190,17 @@ At that point the helper had active configuration and permission, while the
 receiver still awaited insertion. This checks removal of the readiness hot poll,
 not active-input latency or disappearance of intermittent stalls.
 
+After insertion, the user accepted basic input and rear-side gestures and felt
+no stutter during the short 0.2.7 trial. This does not establish long-session
+behavior or prove that the removed RPC caused every earlier stall.
+
 No receiver/backend input failure appeared in the inspected 35-minute runtime
 log. Backend report submission does not wait for acknowledgements; IPC is
 nonblocking and receive work is bounded. The receiver's synchronous console-user
 query and shared read-completion queue remain an unmeasured boundary. There is
 no evidence yet to justify a new queue/cache architecture. If stalls persist
 after upgrading, capture a short stack sample during an occurrence before making
-further changes. No real input content was collected; the temporary sample was
+further changes. No real input content was collected; the temporary samples were
 removed after review.
 
 `make benchmark` measures the production input service, local IPC and a fake
