@@ -60,7 +60,7 @@ struct PointingServices { uint64_t id = 0; unsigned count = 0; bool readable = f
 PointingServices pointing_services() {
     io_iterator_t iterator = 0;
     if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleUserHIDEventService"), &iterator)) return {};
-    if (!iterator) return {0,0,true}; // Successful empty query, as in receiver_count().
+    if (!iterator) return {0,0,true}; // Successful empty query.
     PointingServices result{0,0,true};
     while (io_service_t service = IOIteratorNext(iterator)) {
         CFTypeRef name = IORegistryEntryCreateCFProperty(service, CFSTR("Product"), kCFAllocatorDefault, 0);
