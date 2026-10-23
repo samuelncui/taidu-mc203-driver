@@ -49,6 +49,38 @@ gestures in both axes with stop/hold behavior. Live device-removal fault injecti
 was not performed; automatic recovery is verified at the inert test boundary.
 The temporary installer copy was removed after verification.
 
+## Receiver interruption and reacquisition in 0.2.10
+
+A later 0.2.9 failure on 2026-10-23 affected basic buttons as well as gestures.
+The receiver logged `kIOReturnNotResponding` and stopped. On the next device
+arrival it observed all three native HID bindings before acquiring any interface;
+the replacement process then waited for a fresh insertion. Accessibility and the
+saved policy remained valid. The underlying USB interruption is not explained by
+this evidence; no sleep/wake transition was found in the relevant power log.
+
+0.2.10 / build 12 uses `kIOFirstPublishNotification` instead of first-match. The
+SDK defines first-match as occurring after driver probing/start, which was too
+late in this incident. Publication notification is earlier; it is not a guarantee
+that user-space acquisition always wins. All existing identity, descriptor,
+configuration and three-interface ownership checks remain required. Late takeover,
+automatic reset and firmware changes remain outside this fix.
+
+A failed read now stops the run loop and lets the owner close the backend after
+the completion returns. It no longer synchronously waits for backend IPC inside
+the USB completion. Owner cleanup still performs best-effort release and draining.
+The maintained fake-pipe regression failed against the old callback and passed
+after this change; it also checks cancellation without rearming. It exercises
+production completion handling with inert USB/backend boundaries, not real USB
+reconnection or main-queue scheduling. Independent review found no functional
+blocker; two comments were narrowed to match those boundaries.
+
+The final `make -j4 check` passed, including maintained tests, static analysis,
+packaging and signing fixtures; the optional native Keychain smoke was skipped.
+0.2.10 was installed from verified temporary staging, and installed artifact bytes
+matched the tested candidate. The existing signing identity, Accessibility grant
+and configuration were preserved. Runtime reports first-publish listening; fresh
+receiver insertion and physical acceptance are pending.
+
 ## Documentation review
 
 On 2026-10-23, separate new, empty-context agents reviewed the complete user and

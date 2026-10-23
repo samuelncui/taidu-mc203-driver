@@ -218,7 +218,9 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
             if (reader.failed) {
                 reader.active = NO;
                 reader.state->stop();
-                native_mouse_close();
+                // Backend shutdown can wait for IPC. Request owner cleanup
+                // after this completion returns.
+                CFRunLoopStop(CFRunLoopGetCurrent());
                 return;
             }
             [reader arm];
@@ -359,7 +361,9 @@ static int run(double run_for) {
                 if (removal_match) CFRelease(removal_match);
                 reason = "matching-dictionary-failed"; break;
             }
-            kern_return_t status = IOServiceAddMatchingNotification(port, kIOFirstMatchNotification,
+            // First-match arrives after driver probing. Observe publication earlier
+            // and retain the strict ownership checks below.
+            kern_return_t status = IOServiceAddMatchingNotification(port, kIOFirstPublishNotification,
                 addition_match, attached, &notifications, &added);
             if (status != KERN_SUCCESS) { CFRelease(removal_match); reason = "attach-notification-failed"; break; }
             status = IOServiceAddMatchingNotification(port, kIOTerminatedNotification,
@@ -371,7 +375,8 @@ static int run(double run_for) {
             while ((service = IOIteratorNext(added))) { ++existing; IOObjectRelease(service); }
             while ((service = IOIteratorNext(removed))) IOObjectRelease(service);
             if (!IOIteratorIsValid(added) || !IOIteratorIsValid(removed)) { reason = "notification-iterator-invalid"; break; }
-            mc203se::log("%s", existing ? "STATE needs-replug reason=receiver-already-connected" : "STATE waiting-for-receiver");
+            mc203se::log("%s attachNotification=first-publish",
+                existing ? "STATE needs-replug reason=receiver-already-connected" : "STATE waiting-for-receiver");
             input_service->receiver_state(existing ? "needs-replug" : "waiting-for-receiver");
             while (!notifications.matched && !notifications.invalid && !notifications.sleeping && !stop_signal && !expired()) {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
