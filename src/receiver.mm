@@ -42,20 +42,33 @@ static BOOL is_receiver(io_service_t service) {
 }
 
 // No strings, serial numbers or registry paths are read or logged.
-static unsigned receiver_count() {
+static unsigned receiver_count(io_service_t expected = IO_OBJECT_NULL) {
     CFMutableDictionaryRef match = receiver_match();
     if (!match) return UINT_MAX;
+    // Normal matching queries require completed driver matching. Count the same
+    // publication phase as our arrival notification, including early candidates.
+    IONotificationPortRef port = IONotificationPortCreate(kIOMainPortDefault);
+    if (!port) { CFRelease(match); return UINT_MAX; }
     io_iterator_t iterator = IO_OBJECT_NULL;
-    if (IOServiceGetMatchingServices(kIOMainPortDefault, match, &iterator) != KERN_SUCCESS)
-        return UINT_MAX;
-    // IOKit may return a null iterator on success when no device matches.
-    if (!iterator) return 0;
+    kern_return_t status = IOServiceAddMatchingNotification(port, kIOFirstPublishNotification,
+        match, +[](void *, io_iterator_t) {}, nullptr, &iterator);
     unsigned count = 0;
-    io_service_t service;
-    while ((service = IOIteratorNext(iterator))) { ++count; IOObjectRelease(service); }
-    BOOL valid = IOIteratorIsValid(iterator);
-    IOObjectRelease(iterator);
-    return valid ? count : UINT_MAX;
+    BOOL expected_found = expected == IO_OBJECT_NULL;
+    BOOL valid = status == KERN_SUCCESS && iterator != IO_OBJECT_NULL;
+    if (valid) {
+        io_service_t service;
+        while ((service = IOIteratorNext(iterator))) {
+            ++count;
+            if (expected && IOObjectIsEqualTo(expected, service)) expected_found = YES;
+            IOObjectRelease(service);
+        }
+        valid = IOIteratorIsValid(iterator);
+    }
+    // This port is never scheduled. Release the iterator before destroying the
+    // port; only the initial snapshot is used, with no asynchronous callbacks.
+    if (iterator) IOObjectRelease(iterator);
+    IONotificationPortDestroy(port);
+    return valid && expected_found ? count : UINT_MAX;
 }
 
 struct Registry {
@@ -266,7 +279,7 @@ static BOOL initial_configuration_ready(Notifications &notifications, Clock::tim
 }
 
 static BOOL ownership_valid(Notifications &notifications, uint64_t parent, const uint64_t expected[3]) {
-    unsigned count = receiver_count();
+    unsigned count = receiver_count(notifications.matched);
     if (notifications.invalid || notifications.removed || notifications.sleeping || count != 1) {
         mc203se::log("OWNERSHIP_FAILED receiverCount=%u notificationsInvalid=%d removed=%d sleeping=%d",
             count, notifications.invalid, notifications.removed, notifications.sleeping);
@@ -385,7 +398,10 @@ static int run(double run_for) {
             if (stop_signal || expired()) { reason = "stopped-while-waiting"; result = 0; break; }
             if (notifications.sleeping) { reason = "system-sleep"; break; }
             if (!native_mouse_ready()) { reason = "backend-lost-while-waiting"; break; }
-            if (!notifications.matched || notifications.invalid || receiver_count() != 1) {
+            const unsigned published_count = receiver_count(notifications.matched);
+            mc203se::log("ACQUISITION_CANDIDATE present=%d notificationInvalid=%d removed=%d publishedCount=%u",
+                notifications.matched != IO_OBJECT_NULL, notifications.invalid, notifications.removed, published_count);
+            if (!notifications.matched || notifications.invalid || notifications.removed || published_count != 1) {
                 reason = "receiver-not-unique-or-notification-failed"; break;
             }
             if (!state.begin(native_mouse_ready()) || !is_receiver(notifications.matched) ||

@@ -1,6 +1,6 @@
 # Validation and remaining acceptance
 
-The project is unreleased. Distinguish schema support, offline behavior, OS output and observed application behavior. The most recent recorded runtime acceptance is **0.2.9 / build 11**, implementation `f4fb71e`. Its final full local `make -j4 check` gate passed on 2026-10-23. The installed artifact matched the tested candidate and retained the existing Accessibility grant and active configuration. After a fresh 2.4 GHz receiver insertion, the user accepted basic input, rear-side Mission Control click and continuous dragging in both axes, including stopping when the hand stops. These are short physical checks, not long-session or exhaustive recovery proof.
+The project is unreleased. Distinguish schema support, offline behavior, OS output and observed application behavior. The most recent recorded runtime acceptance is **0.2.11 / build 13**. Its final full local `make -j4 check` gate passed on 2026-10-23. The installed artifact matched the tested candidate and retained the existing Accessibility grant and active configuration. After a fresh 2.4 GHz receiver insertion, all three interfaces were acquired before native HID binding; the user accepted basic input, rear-side Mission Control click and continuous dragging with following/stopping behavior. These are short physical checks, not long-session or exhaustive recovery proof.
 
 The shipped [default policy](../config/default.yaml) uses receiver motion, rear-side Back and front-side Forward. The user's tested active policy is separate: `system_pointer`, `pointer_scale: 0.95`, rear-side click Mission Control, rear-side drag Mission Control/Spaces, middle native passthrough and front-side Forward. Do not describe that active policy as the shipped default.
 
@@ -8,7 +8,7 @@ The shipped [default policy](../config/default.yaml) uses receiver motion, rear-
 
 `make -j4 check` builds with warnings as errors and runs the maintained C++/Objective-C++ and Python suites, Clang analysis, shell syntax and plist checks. It does not open the receiver, install services, request permission or post input. The gate covered report splitting and transport bounds; configuration combinations and balanced native mappings; source attribution, raw/CG ordering and pending-edge cleanup; authenticated IPC, prepare/commit and recovery; MMF-derived scroll/effect output; and inert installer/signature rollback fixtures. The regressions for CG-first native history and installation publication failed before their respective fixes. The default gate skips the optional native Keychain signing smoke described in [development](development.md).
 
-Physical acceptance on this MC203SE in 2.4 GHz mode covers ordinary five-button input, hold/drag, double-click, wheel, one native front/middle swap, representative enhanced scrolling and modifier behavior, representative desktop/navigation/media actions, and system-pointer continuous gestures in both axes. Rear-side gesture and click acceptance was repeated on 0.2.9. Earlier action observations are reused where their implementation has not changed; they do not mean every trigger/action pair was physically tested. Event dispatch alone is not application behavior.
+Physical acceptance on this MC203SE in 2.4 GHz mode covers ordinary five-button input, hold/drag, double-click, wheel, one native front/middle swap, representative enhanced scrolling and modifier behavior, representative desktop/navigation/media actions, and system-pointer continuous gestures in both axes. Rear-side gesture and click acceptance was repeated on 0.2.11. Earlier action observations are reused where their implementation has not changed; they do not mean every trigger/action pair was physically tested. Event dispatch alone is not application behavior.
 
 Responsiveness checks covered removal of synchronous tap-state polling from the input thread; a later read-only sample did not show that stack, and a short physical check felt normal. The source-attribution regression reproduces the former native CG-first/HID-late cache failure with 40 inert clicks and passes after the fix. Neither an inert regression nor the sample measures USB-to-application latency or proves every intermittent stall is gone. Extended use remains unverified.
 
@@ -81,10 +81,49 @@ The final `make -j4 check` passed, including maintained tests, static analysis,
 packaging and signing fixtures; the optional native Keychain smoke was skipped.
 0.2.10 was installed from verified temporary staging, and installed artifact bytes
 matched the tested candidate. The existing signing identity, Accessibility grant
-and configuration were preserved. Runtime reports first-publish listening; fresh
-receiver insertion and physical acceptance are pending. The user deferred this
-check until convenient; resume with one fresh insertion, verify acquisition, then
-check basic input and the existing rear-side click/drag policy.
+and configuration were preserved. The deferred fresh-insertion check subsequently
+failed before interface acquisition with `receiver-not-unique-or-notification-failed`.
+0.2.10 therefore did not pass physical reconnection acceptance; see the correction
+below.
+
+## Publication-phase discovery in 0.2.11
+
+0.2.10 changed arrival notifications to first-publication but kept
+`IOServiceGetMatchingServices` for uniqueness. Apple XNU's `IOService.cpp`
+implements that query with `kIOServiceMatchedState`, after driver probing/start;
+first-publication can already have delivered the candidate. The old check could
+therefore reject a real candidate as zero devices. The recorded hardware failure
+combines several conditions and does not identify which one fired; the missing
+scalar diagnostics are now recorded at acquisition.
+
+0.2.11 / build 13 counts the initial snapshot of an unscheduled first-publication
+notifier, including during ownership checks. It requires the selected object to
+be present in that same snapshot. Every object, iterator and temporary port is
+released; no extra callback is scheduled. Missing candidates, multiple devices,
+invalid/missing iterators and query failures still prevent forwarding. All USB
+ownership/descriptor checks and the no-late-takeover boundary remain in force.
+
+The new production-helper regression failed against the old query and passes
+with publication discovery. Fake IOKit cases cover early and completed matching,
+a second receiver in either phase, equivalent object handles, absent candidate,
+empty snapshots, allocation/query/iterator errors and teardown. Independent review
+found the API-specific null-iterator distinction; it was fixed before the final
+`make -j4 check`, which passed. The optional native Keychain smoke remains skipped.
+
+A one-time native read-only sample of 100 calls per method on this Mac measured
+old/new query means of 15.567/17.316 microseconds and maxima of 37.750/40.334
+microseconds. This measures registry enumeration only, on a stable connected
+device, not hotplug timing or input latency. Discovery runs in ownership polling,
+not once per USB input report. The installed 0.2.11 artifact matched the tested
+candidate, retained the signing identity, Accessibility grant and saved policy,
+and its temporary installer copy was removed. One fresh 2.4 GHz insertion then
+reported one valid published candidate, all three interfaces acquired, no native
+HID binding and forwarding without error. Button, movement and wheel observations
+were present. The user then confirmed basic input, rear-side Mission Control click
+and continuous dragging all worked. Final status remained forwarding with active
+enhancements, unchanged configuration and no error. This validates one real
+reconnection and the resulting application behavior; repeated hotplug and
+sleep/wake reliability remain unverified.
 
 ## Documentation review
 
