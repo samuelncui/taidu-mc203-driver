@@ -55,8 +55,11 @@ A later 0.2.9 failure on 2026-10-23 affected basic buttons as well as gestures.
 The receiver logged `kIOReturnNotResponding` and stopped. On the next device
 arrival it observed all three native HID bindings before acquiring any interface;
 the replacement process then waited for a fresh insertion. Accessibility and the
-saved policy remained valid. The underlying USB interruption is not explained by
-this evidence; no sleep/wake transition was found in the relevant power log.
+saved policy remained valid. The user subsequently confirmed unplugging a dock,
+receiver or connection cable before the failure, consistent with the recorded USB
+interruption; the exact connector was not identified. The observed recovery defect
+is losing acquisition to native HID on reconnection. No sleep/wake transition was
+found in the relevant power log.
 
 0.2.10 / build 12 uses `kIOFirstPublishNotification` instead of first-match. The
 SDK defines first-match as occurring after driver probing/start, which was too
@@ -79,7 +82,9 @@ packaging and signing fixtures; the optional native Keychain smoke was skipped.
 0.2.10 was installed from verified temporary staging, and installed artifact bytes
 matched the tested candidate. The existing signing identity, Accessibility grant
 and configuration were preserved. Runtime reports first-publish listening; fresh
-receiver insertion and physical acceptance are pending.
+receiver insertion and physical acceptance are pending. The user deferred this
+check until convenient; resume with one fresh insertion, verify acquisition, then
+check basic input and the existing rear-side click/drag policy.
 
 ## Documentation review
 
