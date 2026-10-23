@@ -16,8 +16,10 @@ namespace {
 double time_now = 1000;
 double clock_now() { return time_now; }
 bool permission = true, enabled = false, effect_ok = true, matching_vendor = true, tap_enable_ok = true;
+bool sender_query_ok = true, sender_iterator_valid = true, sender_id_readable = true, sender_properties_readable = true;
+bool sender_empty_iterator = false;
 unsigned candidates = 1, cursor = 0, tap_creations = 0, tap_enabled_queries = 0, wheel_calls = 0;
-uint64_t target = 12345;
+uint64_t target = 12345, hid_generation = 0;
 CGEventTapCallBack tap_callback = nullptr;
 void *tap_context = nullptr, *value_context = nullptr, *removal_context = nullptr;
 IOHIDValueCallback value_callback = nullptr;
@@ -172,22 +174,27 @@ uint32_t IOHIDElementGetUsagePage(IOHIDElementRef element) { return reinterpret_
 uint32_t IOHIDElementGetUsage(IOHIDElementRef element) { return reinterpret_cast<const HIDElement *>(element)->usage; }
 Boolean IOHIDElementIsRelative(IOHIDElementRef element) { return reinterpret_cast<const HIDElement *>(element)->relative; }
 kern_return_t IOServiceGetMatchingServices(mach_port_t, CFDictionaryRef dictionary, io_iterator_t *iterator) {
-    CFRelease(dictionary); cursor = 0; *iterator = 99; return KERN_SUCCESS;
+    CFRelease(dictionary); cursor = 0;
+    *iterator = sender_query_ok && !sender_empty_iterator ? 99 : 0;
+    return sender_query_ok ? KERN_SUCCESS : kIOReturnError;
 }
 io_object_t IOIteratorNext(io_iterator_t iterator) { assert(iterator == 99); return cursor < candidates ? 100 + cursor++ : 0; }
+boolean_t IOIteratorIsValid(io_iterator_t iterator) { assert(iterator == 99); return sender_iterator_valid; }
 kern_return_t IOObjectRelease(io_object_t) { return KERN_SUCCESS; }
 kern_return_t IORegistryEntryGetRegistryEntryID(io_registry_entry_t entry, uint64_t *id) {
     if (entry >= 200 && entry < 203) {
         const unsigned index = entry - 200;
-        *id = 50000 + (hid_aliases && index == 2 ? 0 : index);
+        *id = 50000 + hid_generation + (hid_aliases && index == 2 ? 0 : index);
     } else {
         assert(entry >= 100 && entry < 100 + candidates);
+        if (!sender_id_readable) return kIOReturnError;
         *id = target + entry - 100;
     }
     return KERN_SUCCESS;
 }
 CFTypeRef IORegistryEntryCreateCFProperty(io_registry_entry_t, CFStringRef key, CFAllocatorRef, IOOptionBits) {
     if (CFEqual(key,CFSTR("Product"))) return CFRetain(CFSTR("Karabiner DriverKit VirtualHIDPointing 1.8.0"));
+    if (!sender_properties_readable) return nullptr;
     int64_t value = CFEqual(key,CFSTR("VendorID")) ? (matching_vendor ? 0x16c0 : 0x1234) : CFEqual(key,CFSTR("ProductID")) ? 0x27da :
         CFEqual(key,CFSTR("PrimaryUsagePage")) ? 1 : 2;
     return CFNumberCreate(nullptr,kCFNumberSInt64Type,&value);
@@ -426,11 +433,80 @@ void failures_stop_without_manufacturing_actions() {
             p.target_report(bad);
         } else removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device());
         assert(!p.tick(time_now) && !p.error().empty());
-        p.stop(); assert(effects.size()==2 && effects.back().phase==Phase::cancel && p.idle());
+        assert(p.device_removed()==(problem==3));
+        if (problem<3) {
+            removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device());
+            assert(!p.device_removed()); // A later removal cannot reclassify a real input fault.
+        }
+        p.stop(); assert(effects.size()==2 && effects.back().phase==Phase::cancel && p.idle() && !p.device_removed());
     }
     auto p=input(); auto c=drag_config(); assert(p.ready(c)); p.configure(c);
     packet(p,7010,4); marker(true,7010); effect_ok=false;
     time_now+=.3; assert(!p.tick(time_now)); p.stop();
+}
+void selected_device_rebind_requires_unique_identity() {
+    auto p=input(); const auto c=drag_config(); assert(p.ready(c)); p.configure(c);
+    packet(p,7100,4); marker(true,7100);
+    packet(p,7101,4,8); assert(effects.size()==1 && effects[0].phase==Phase::begin);
+    removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device(1));
+    assert(!p.device_removed() && p.tick(time_now)); // Foreign unplug is not a recovery signal.
+    removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device());
+    assert(p.device_removed() && !p.tick(time_now));
+    p.stop();
+    assert(p.idle() && effects.size()==2 && effects.back().phase==Phase::cancel);
+    for (unsigned count : {0u,2u}) { candidates=count; assert(!p.ready(c)); }
+    candidates=1;
+    for (unsigned count : {0u,2u}) { hid_candidates=count; assert(!p.ready(c)); }
+    hid_candidates=1;
+    matching_vendor=false; assert(!p.ready(c)); matching_vendor=true;
+    const auto old_sender=target;
+    target+=100; hid_generation+=100;
+    assert(p.ready(c)); p.configure(c); prior_markers=0;
+    release(cg(kCGEventOtherMouseDown,7100,5,old_sender));
+    release(cg(kCGEventOtherMouseDown,7100)); // Old anonymous identity was cleared.
+    assert(effects.size()==2 && p.idle());
+    packet(p,7200,4); marker(true,7200);
+    packet(p,7201,4,8);
+    packet(p,7202); marker(false,7202);
+    assert(effects.size()==4 && effects[2].phase==Phase::begin && effects[3].phase==Phase::end);
+    p.stop(); target=old_sender; hid_generation=0;
+}
+void sender_lifecycle_does_not_depend_on_removal_callback_order() {
+    for (unsigned problem=0;problem<8;++problem) {
+        auto p=input(); const auto c=drag_config(); assert(p.ready(c)); p.configure(c);
+        packet(p,7250,4); marker(true,7250);
+        packet(p,7251,4,8); assert(effects.size()==1);
+        const auto original_sender=target;
+        if (problem==0) candidates=0;
+        if (problem==1) ++target;
+        if (problem==2) candidates=2;
+        if (problem==3) sender_query_ok=false;
+        if (problem==4) sender_iterator_valid=false;
+        if (problem==5) sender_id_readable=false;
+        if (problem==6) sender_properties_readable=false;
+        if (problem==7) { candidates=0; sender_empty_iterator=true; }
+        time_now+=.6; // Registry change precedes the queued HID removal callback.
+        assert(!p.tick(time_now) && p.device_removed()==(problem<2 || problem==7));
+        p.stop();
+        assert(effects.size()==2 && effects.back().phase==Phase::cancel && p.idle());
+        candidates=1; target=original_sender;
+        sender_query_ok=sender_iterator_valid=sender_id_readable=sender_properties_readable=true;
+        sender_empty_iterator=false;
+    }
+}
+void foreign_removal_preserves_pending_target_identity() {
+    for (const auto motion : {GestureMotion::receiver,GestureMotion::system_pointer}) {
+        auto p=input(); auto c=drag_config(); c.gestures.motion_source=motion;
+        assert(p.ready(c)); p.configure(c);
+        packet(p,7300,4); // Raw marker and exact target HID evidence precede CG.
+        removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device(1));
+        marker(true,7300);
+        packet(p,7301);
+        removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device(1));
+        marker(false,7301);
+        assert(effects.size()==1 && effects[0].action.type==ActionType::back);
+        assert(p.idle() && p.tick(time_now) && !p.device_removed());
+    }
 }
 void direction_and_hold_are_orthogonal() {
     auto p=input(); auto c=drag_config();
@@ -523,8 +599,8 @@ void anonymous_buttons_need_exact_unambiguous_evidence() {
         pass(stamp); // A target-involved conflict cannot authorize rewriting.
     }
     foreign_value(12007,5,true,0);
-    removal_callback(removal_context,kIOReturnSuccess,nullptr,hid_device(1));
-    pass(12007); // A removed observer invalidates retained identity evidence.
+    p.stop(); assert(p.ready(c)); p.configure(c);
+    pass(12007); // Closing the selected observer invalidates its retained evidence.
     assert(p.tick(time_now));
 }
 void native_button_history_does_not_disable_remapping() {
@@ -631,7 +707,7 @@ void pending_identity_loss_still_balances_owned_output() {
         }
     }
 }
-void observer_cache_clear_preserves_native_delivery_order() {
+void foreign_removal_preserves_native_delivery_order() {
     auto p=input(); auto c=drag_config(); assert(p.ready(c)); p.configure(c);
     for (uint64_t stamp=30600;stamp<30606;stamp+=2) {
         foreign_value(stamp,0,true,0); release(native_edge(0,true,stamp));
@@ -1109,6 +1185,9 @@ int main() { @autoreleasepool {
     complete_reports_own_gestures(); raw_layout_release_and_modifiers();
     unrelated_input_never_runs_recognition(); fallback_is_balanced_in_both_callback_orders();
     native_collision_and_shutdown(); failures_stop_without_manufacturing_actions();
+    selected_device_rebind_requires_unique_identity();
+    sender_lifecycle_does_not_depend_on_removal_callback_order();
+    foreign_removal_preserves_pending_target_identity();
     direction_and_hold_are_orthogonal(); wheel_needs_its_own_identity(); modifier_snapshot_and_duplicate_events();
     exact_hid_selection_and_aliases(); anonymous_buttons_need_exact_unambiguous_evidence();
     native_button_history_does_not_disable_remapping();
@@ -1116,7 +1195,7 @@ int main() { @autoreleasepool {
     native_late_identity_does_not_replay_or_reorder_input();
     consumed_native_identity_does_not_claim_foreign_replay();
     pending_identity_loss_still_balances_owned_output();
-    observer_cache_clear_preserves_native_delivery_order();
+    foreign_removal_preserves_native_delivery_order();
     anonymous_native_edges_cannot_overtake_retained_native_input();
     axis_bursts_cannot_strand_a_fallback_release(); fallback_motion_repair_requires_its_own_identity();
     stalled_marker_queues_fail_explicitly();

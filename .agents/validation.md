@@ -14,6 +14,34 @@ Responsiveness checks covered removal of synchronous tap-state polling from the 
 
 `make benchmark` covers production service, local IPC and native report splitting into a fake sink. It excludes USB, the official daemon, CG processing and application delivery. Read-only probes in `tools/` can inspect bounded virtual-HID/button and gesture evidence; `live-action-probe` is opt-in and posts real output. Keep personal captures and raw input logs private. Diagnostic results should name the build, command, mode, input source and observable boundary.
 
+## Virtual-device recovery in 0.2.9
+
+On 2026-10-23, the 0.2.8 session remained running with Accessibility granted and
+receiver forwarding, but reported `Virtual pointing button device was removed`.
+A backend restart had recreated the virtual mouse; the session retained a
+permanent action-failure latch while reproposing its saved configuration.
+Restarting only the user helper restored active enhancements with the same
+configuration and permission, without reinserting the receiver.
+
+The 0.2.9 / build 11 fix treats selected-device/service loss as a lifecycle
+boundary, cancels before withdrawing readiness, and reselects through the same
+uniqueness checks. Foreign removal no longer discards in-flight target evidence.
+Three regressions failed before their fixes: the session stayed unready after
+replacement, foreign unplug lost an exact marker identity, and a successful
+null iterator was passed to iterator APIs. Final `make -j4 check` passed on
+2026-10-23, including pointer/session regressions, all maintained suites, static
+analysis, packaging and signing fixtures. The optional native Keychain smoke
+remains skipped by the default gate. Candidate signing identity continuity with
+the installed app was separately verified.
+
+The pointer tests use real recognition with inert registry/HID/CG boundaries;
+the session tests use real polling/IPC and fake OS output. They cover receiver
+reconnection, immediate replacement, cancellation, eight registry-result cases,
+foreign input and stale evidence. They do not establish real USB-to-application
+latency or exhaustive physical sleep/wake recovery. The built 0.2.9 candidate still awaits local administrator installation; it has
+no recorded physical acceptance yet. The installed 0.2.8 helper was restored to
+active enhancements with its existing configuration and permission.
+
 ## Documentation review
 
 On 2026-10-23, separate new, empty-context agents reviewed the complete user and

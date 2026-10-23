@@ -24,7 +24,7 @@ std::vector<Effect> executions;
 std::vector<std::string> target_frames;
 std::vector<ScrollOutput> scroll_output;
 std::string unavailable_key;
-bool prompt_requested = false, pointer_available = true, pointer_busy = false;
+bool prompt_requested = false, pointer_available = true, pointer_busy = false, remove_pointer = false;
 unsigned pointer_configurations = 0;
 std::array<PointerInput::Observation, unsigned(PointerInput::Family::count)> pointer_observations{};
 std::string pointer_diagnostic;
@@ -38,7 +38,7 @@ void reset() {
     prompts = capability_calls = configurations = cancellations = 0;
     permission_queries = 0;
     executions.clear(); target_frames.clear(); scroll_output.clear(); unavailable_key.clear(); prompt_requested = false;
-    pointer_available = true; pointer_busy = false; pointer_configurations = 0;
+    pointer_available = true; pointer_busy = remove_pointer = false; pointer_configurations = 0;
     pointer_observations = {}; pointer_diagnostic.clear();
     effect_ingress = {}; wheel_ingress = {}; display_frame = {};
 }
@@ -118,11 +118,11 @@ const std::string &MacEffects::error() const { return impl_->error; }
 // real ingress/recognizer independently with an inert tap and registry.
 struct PointerInput::Impl {
     EffectSink effect; WheelSink wheel; ModifierSink modifiers; Clock clock;
-    bool configured = false, failed = false;
+    bool configured = false, failed = false, removed = false;
     std::string error;
 };
 PointerInput::PointerInput(EffectSink effect, WheelSink wheel, ModifierSink modifiers, Clock clock)
-    : impl_(std::make_unique<Impl>(Impl{std::move(effect),std::move(wheel),std::move(modifiers),clock,false,false,{}})) {
+    : impl_(std::make_unique<Impl>(Impl{std::move(effect),std::move(wheel),std::move(modifiers),clock,false,false,false,{}})) {
     session_test::effect_ingress = [this](const Effect &value) {
         if (!impl_->configured || impl_->failed) return;
         if (!impl_->effect(value)) { impl_->failed = true; impl_->error = "fake pointer action failure"; }
@@ -142,12 +142,23 @@ bool PointerInput::ready(const Config &config) {
     return !needs_event_output(config) || (!impl_->failed && session_test::pointer_available && session_test::permission);
 }
 void PointerInput::configure(const Config &) {
-    assert(idle()); impl_->configured = true; impl_->failed = false;
+    assert(idle()); impl_->configured = true; impl_->failed = false; impl_->error.clear();
     ++session_test::pointer_configurations;
 }
-bool PointerInput::tick(double time) { assert(time <= session_test::time); return !impl_->failed; }
-void PointerInput::stop() { impl_->configured = false; impl_->failed = false; session_test::pointer_busy = false; }
+bool PointerInput::tick(double time) {
+    assert(time <= session_test::time);
+    if (session_test::remove_pointer && impl_->configured && !impl_->failed) {
+        session_test::remove_pointer = false;
+        impl_->failed = impl_->removed = true;
+        impl_->error = "Virtual pointing button device was removed";
+    }
+    return !impl_->failed;
+}
+void PointerInput::stop() {
+    impl_->configured = impl_->failed = impl_->removed = false; session_test::pointer_busy = false;
+}
 bool PointerInput::idle() const { return !session_test::pointer_busy; }
+bool PointerInput::device_removed() const { return impl_->removed; }
 const std::string &PointerInput::error() const { return impl_->error; }
 const std::string &PointerInput::diagnostic() const { return session_test::pointer_diagnostic; }
 std::array<PointerInput::Observation, unsigned(PointerInput::Family::count)> PointerInput::observations() const {
@@ -392,6 +403,52 @@ void nonpermission_failure_requires_apply() {
     assert(h.latest_context().ready == 1);
     h.activate();
     assert([h.request(MessageType::client_status)[@"error"] length] == 0);
+}
+
+void selected_device_replacement_recovers_without_apply_or_permission_change() {
+    for (const bool reconnect : {false, true}) {
+        Harness h; const auto revision = h.activate(); h.latest_context();
+        h.effect(ActionType::mission_control_spaces, Phase::begin);
+        session_test::pointer_busy = true;
+        const auto cancelled = session_test::cancellations;
+        session_test::remove_pointer = true;
+        session_test::pointer_available = false;
+        h.pump(.1);
+        assert(h.latest_context().ready == 0);
+        assert(session_test::cancellations == cancelled + 1 && !session_test::pointer_busy);
+        h.effect(ActionType::back); // A forced old release cannot finish an action.
+        assert(session_test::executions.size() == 1);
+        h.pump(.6);
+        assert(h.latest_context().ready == 0); // No replacement yet.
+        if (reconnect) {
+            h.receiver.close(); h.pump();
+            assert(h.active_revision().empty());
+            h.pump(1.1);
+            h.receiver = h.listener->accept(getuid());
+            assert(h.receiver.connected()); h.collect();
+            assert(h.latest_context().ready == 0);
+        }
+        session_test::pointer_available = true;
+        h.pump(.6);
+        assert(h.latest_context().ready == 1);
+        if (reconnect) assert(h.activate() == revision);
+        assert(h.active_revision() == revision);
+        assert([h.request(MessageType::client_status)[@"error"] length] == 0);
+        h.effect(ActionType::mission_control_spaces, Phase::begin);
+        h.effect(ActionType::mission_control_spaces, Phase::end);
+        assert(session_test::executions.size() == 3 && session_test::prompts == 0);
+        assert(read_config(h.state + "/config.yaml") == drag_source);
+    }
+}
+void selected_device_loss_with_replacement_still_withdraws_readiness() {
+    Harness h; const auto revision=h.activate(); h.latest_context();
+    const auto configured=session_test::pointer_configurations;
+    session_test::remove_pointer=true; // A replacement is already enumerable.
+    h.pump();
+    assert(h.latest_context().ready==0 && session_test::pointer_configurations==configured);
+    h.pump();
+    assert(h.latest_context().ready==1 && session_test::pointer_configurations==configured+1);
+    assert(h.active_revision()==revision && [h.request(MessageType::client_status)[@"error"] length]==0);
 }
 
 void actor_handles_permission_and_capability_requests() {
@@ -651,6 +708,8 @@ int main() {
         permission_loss_during_gesture_then_grant();
         withdrawn_readiness_cancels_before_forcing_marker_release();
         nonpermission_failure_requires_apply();
+        selected_device_replacement_recovers_without_apply_or_permission_change();
+        selected_device_loss_with_replacement_still_withdraws_readiness();
         actor_handles_permission_and_capability_requests();
         prepare_waits_for_effect_idle_and_activation_saves();
         startup_load_failure_keeps_transformations_disabled();

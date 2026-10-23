@@ -34,6 +34,8 @@ public:
     bool tick(double time);
     void stop();
     bool idle() const;
+    // Selected device/service loss permits rebinding; ambiguity and input faults do not.
+    bool device_removed() const;
     const std::string &error() const;
     const std::string &diagnostic() const;
     // Observed input is evidence for that family, not a guarantee of future

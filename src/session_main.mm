@@ -140,8 +140,12 @@ class Session {
         last_ready_ = UINT32_MAX;
     }
     void effect_failure() {
-        error_ = effects_.error().empty() ? pointer_.error() : effects_.error();
-        pointer_.stop(); pointer_configured_ = false; effects_.cancel(); action_failed_ = true;
+        const bool removed = pointer_.device_removed();
+        error_ = (removed || effects_.error().empty()) ? pointer_.error() : effects_.error();
+        pointer_.stop(); pointer_configured_ = false; effects_.cancel();
+        // Device replacement is a lifecycle boundary, not an action failure.
+        // ready() must select a unique current device again before rearming.
+        action_failed_ = !removed;
         permission_failed_ = !accessibility_allowed();
         ContextWire context{0};
         receiver_.send(MessageType::context, bytes(context));
@@ -295,7 +299,8 @@ public:
         }
         // CG callbacks and action handlers take their own timestamps. Tick with
         // fresh time after input handling so recognition cannot run backwards.
-        if ((!pointer_.tick(clock_()) || !effects_.tick(clock_())) && !action_failed_) effect_failure();
+        const bool input_failed = !pointer_.tick(clock_()) || !effects_.tick(clock_());
+        if (input_failed && !action_failed_) effect_failure();
         if (receiver_.connected()) {
             const Config &candidate = pending_ ? pending_->config : active_;
             const std::string &revision = pending_ ? pending_->revision : active_revision_;
@@ -303,12 +308,15 @@ public:
                 checked_revision_ = revision;
                 capability_error_ = capability_problem(candidate, effects_, false);
             }
-            const bool ready = (pending_ || !active_revision_.empty()) && !action_failed_ && capability_error_.empty() &&
+            // Keep readiness withdrawn for the whole failure poll. The root
+            // must suppress old held markers before a fresh binding is used.
+            const bool ready = !input_failed && (pending_ || !active_revision_.empty()) && !action_failed_ && capability_error_.empty() &&
                 (!needs_event_output(candidate) || permission_) && pointer_.ready(candidate);
             if (!capability_error_.empty()) error_ = capability_error_;
             else if (!ready && !pointer_.error().empty()) error_ = pointer_.error();
             if (ready && !pending_ && !pointer_configured_ && pointer_.idle()) {
                 pointer_.configure(active_); pointer_configured_ = true;
+                error_.clear();
             }
             if (!ready && last_ready_ == 1) {
                 // Context 0 can force marker releases in the receiver. Cancel
