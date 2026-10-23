@@ -24,6 +24,14 @@ The gate builds the receiver, CLI and app; runs C++/Objective-C++ and Python tes
 
 Offline builds may use ad-hoc signing. Installation requires a persistent certificate configured through [setup-signing.py](../scripts/setup-signing.py); [sign-app.sh](../scripts/sign-app.sh) pins the app identifier and certificate leaf. The [installer](../scripts/install.sh) rejects ad-hoc or weaker requirements and checks the candidate against the installed certificate-pinned identity. Candidate and installed code hashes may differ; a preflight snapshot records both, and staged publication must match that snapshot. Ordinary publication failure restores the previous app. A signing change is an explicit one-time migration and may require a new manual Accessibility grant. Signing configuration failure must invalidate the build, never reuse stale output. Do not commit keys, exported identities, Keychain passwords or local signing profiles.
 
+A privileged AppleScript process may be denied access to a checkout under
+Documents even after administrator authorization. For that execution path, stage
+the required installer scripts, launchd templates and tested binaries in a
+private temporary directory, verify byte identity and signing, and invoke the
+existing installer there. Enable/disable the helper as the logged-in user. Remove
+the staging directory after verification; no Documents or TCC permission change
+is needed for this installation path.
+
 The optional native signing smoke uses the existing Keychain identity to sign two different inert executables without installation or TCC changes:
 
 ```sh
