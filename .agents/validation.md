@@ -144,8 +144,18 @@ Session and receiver-service tests pass with inert OS output. The final full
 signing fixtures; the optional native Keychain smoke was skipped. The expected
 failing regression's private fixture was removed. The separate anonymous-marker
 release review finding is excluded by the user's explicit
-decision and is unchanged. Installed physical acceptance remains 0.2.11; this
-code change has not replaced the running app.
+decision and is unchanged.
+
+The fix from `5a223ef` was packaged and installed as **0.2.12 / build 14** on
+2026-10-23. Only version metadata changed after the full gate; packaging rebuilt,
+plist validation and certificate continuity checks passed. Installed bytes matched
+the candidate, and the saved policy and Accessibility grant were preserved. After
+one fresh insertion, runtime showed all three interfaces held, no native HID
+binding, forwarding, active enhancements and no error. Button, movement, drag
+and wheel observations were present. The private installer staging and publication
+backups were removed. No live action failure was injected; P2 recovery remains
+verified by the automated Session/IPC regression. The prior 0.2.11 physical action
+acceptance is reused for unchanged input/effect behavior.
 
 ## Documentation review
 
