@@ -1,14 +1,14 @@
 # Validation and remaining acceptance
 
-The project is unreleased. Distinguish schema support, offline behavior, OS output and observed application behavior. The most recent recorded runtime acceptance is **0.2.8 / build 10**, implementation `4b0def7`; its full local `make -j4 check` gate passed on 2026-10-22. This is historical implementation evidence, not a claim that every later documentation worktree ran the full gate. The 0.2.8 fix corrected the 0.2.7 native CG-first/HID-late callback history failure. The installed candidate retained the existing Accessibility grant and active configuration. After a fresh 2.4 GHz receiver insertion, the user accepted basic input, rear-side Mission Control click and rear-side Mission Control/Spaces drag. These are short physical checks, not long-session proof.
+The project is unreleased. Distinguish schema support, offline behavior, OS output and observed application behavior. The most recent recorded runtime acceptance is **0.2.9 / build 11**, implementation `f4fb71e`. Its final full local `make -j4 check` gate passed on 2026-10-23. The installed artifact matched the tested candidate and retained the existing Accessibility grant and active configuration. After a fresh 2.4 GHz receiver insertion, the user accepted basic input, rear-side Mission Control click and continuous dragging in both axes, including stopping when the hand stops. These are short physical checks, not long-session or exhaustive recovery proof.
 
 The shipped [default policy](../config/default.yaml) uses receiver motion, rear-side Back and front-side Forward. The user's tested active policy is separate: `system_pointer`, `pointer_scale: 0.95`, rear-side click Mission Control, rear-side drag Mission Control/Spaces, middle native passthrough and front-side Forward. Do not describe that active policy as the shipped default.
 
 ## Repeatable evidence
 
-`make -j4 check` builds with warnings as errors and runs the maintained C++/Objective-C++ and Python suites, Clang analysis, shell syntax and plist checks. It does not open the receiver, install services, request permission or post input. The 0.2.8 gate covered report splitting and transport bounds; configuration combinations and balanced native mappings; source attribution, raw/CG ordering and pending-edge cleanup; authenticated IPC, prepare/commit and recovery; MMF-derived scroll/effect output; and inert installer/signature rollback fixtures. The regressions for CG-first native history and installation publication failed before their respective fixes. The default gate skips the optional native Keychain signing smoke described in [development](development.md).
+`make -j4 check` builds with warnings as errors and runs the maintained C++/Objective-C++ and Python suites, Clang analysis, shell syntax and plist checks. It does not open the receiver, install services, request permission or post input. The gate covered report splitting and transport bounds; configuration combinations and balanced native mappings; source attribution, raw/CG ordering and pending-edge cleanup; authenticated IPC, prepare/commit and recovery; MMF-derived scroll/effect output; and inert installer/signature rollback fixtures. The regressions for CG-first native history and installation publication failed before their respective fixes. The default gate skips the optional native Keychain signing smoke described in [development](development.md).
 
-Physical acceptance on this MC203SE in 2.4 GHz mode covers ordinary five-button input, hold/drag, double-click, wheel, one native front/middle swap, representative enhanced scrolling and modifier behavior, representative desktop/navigation/media actions, and system-pointer continuous gestures in both axes. Rear-side gesture and click acceptance was repeated on 0.2.8. Earlier action observations are reused where their implementation has not changed; they do not mean every trigger/action pair was physically tested. Event dispatch alone is not application behavior.
+Physical acceptance on this MC203SE in 2.4 GHz mode covers ordinary five-button input, hold/drag, double-click, wheel, one native front/middle swap, representative enhanced scrolling and modifier behavior, representative desktop/navigation/media actions, and system-pointer continuous gestures in both axes. Rear-side gesture and click acceptance was repeated on 0.2.9. Earlier action observations are reused where their implementation has not changed; they do not mean every trigger/action pair was physically tested. Event dispatch alone is not application behavior.
 
 Responsiveness checks covered removal of synchronous tap-state polling from the input thread; a later read-only sample did not show that stack, and a short physical check felt normal. The source-attribution regression reproduces the former native CG-first/HID-late cache failure with 40 inert clicks and passes after the fix. Neither an inert regression nor the sample measures USB-to-application latency or proves every intermittent stall is gone. Extended use remains unverified.
 
@@ -38,9 +38,16 @@ The pointer tests use real recognition with inert registry/HID/CG boundaries;
 the session tests use real polling/IPC and fake OS output. They cover receiver
 reconnection, immediate replacement, cancellation, eight registry-result cases,
 foreign input and stale evidence. They do not establish real USB-to-application
-latency or exhaustive physical sleep/wake recovery. The built 0.2.9 candidate still awaits local administrator installation; it has
-no recorded physical acceptance yet. The installed 0.2.8 helper was restored to
-active enhancements with its existing configuration and permission.
+latency or exhaustive physical sleep/wake recovery.
+
+The tested 0.2.9 artifact was installed on 2026-10-23 and its installed code
+hash and certificate-pinned identity matched the candidate. The existing
+Accessibility grant and active configuration were retained. After one receiver
+reinsertion, status reported forwarding, active enhancements and no error; the
+user confirmed basic input, rear-side Mission Control click and continuous
+gestures in both axes with stop/hold behavior. Live device-removal fault injection
+was not performed; automatic recovery is verified at the inert test boundary.
+The temporary installer copy was removed after verification.
 
 ## Documentation review
 
@@ -57,8 +64,8 @@ Documentation-only verification checked 116 local links/fragments, validated
 27 shell snippets without executing them. The shared `audience-doc-review` skill
 passed structural validation and an isolated end-to-end trial with two fresh
 reviewers. Documentation delivery is complete; the trial and these checks do
-not replace runtime acceptance. This change did not rerun the full build gate
-or modify the installed services, permissions or active configuration.
+not replace runtime acceptance. That documentation-only update did not rerun
+the full build gate or modify the installed services, permissions or active configuration.
 
 ## Work before release
 
