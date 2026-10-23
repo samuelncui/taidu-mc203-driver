@@ -50,6 +50,10 @@ second receiver service manually.
 
 Check `accessibility`, `error`, `input_diagnostic` and `capabilities --json` first.
 If permission remains true, do not reset it merely because an action failed.
+When the virtual mouse disappears or is replaced, the helper automatically
+reattaches once the replacement passes device checks and all held mouse buttons
+are released. This needs no new Accessibility grant. If the error persists, retain it and use the steps below.
+
 Try reapplying your last known-good working YAML after all buttons are released:
 
 ```sh

@@ -27,13 +27,14 @@ uint32_t modifiers(CGEventFlags flags) {
     if (flags & kCGEventFlagMaskSecondaryFn) result |= fn;
     return result;
 }
-bool property(io_service_t service, CFStringRef key, int64_t expected) {
+bool property(io_service_t service, CFStringRef key, int64_t expected, bool &readable) {
     CFTypeRef value = IORegistryEntryCreateCFProperty(service, key, kCFAllocatorDefault, 0);
     int64_t number = 0;
-    bool matches = value && CFGetTypeID(value) == CFNumberGetTypeID() &&
-        CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberSInt64Type, &number) && number == expected;
+    const bool valid = value && CFGetTypeID(value) == CFNumberGetTypeID() &&
+        CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberSInt64Type, &number);
+    if (!valid) readable = false;
     if (value) CFRelease(value);
-    return matches;
+    return valid && number == expected;
 }
 bool button_device_matches(IOHIDDeviceRef device) {
     CFTypeRef name = IOHIDDeviceGetProperty(device, CFSTR(kIOHIDProductKey));
@@ -55,26 +56,31 @@ uint64_t button_device_id(IOHIDDeviceRef device) {
     const io_service_t service = IOHIDDeviceGetService(device);
     return service && IORegistryEntryGetRegistryEntryID(service, &id) == KERN_SUCCESS ? id : 0;
 }
-uint64_t unique_sender() {
+struct PointingServices { uint64_t id = 0; unsigned count = 0; bool readable = false; };
+PointingServices pointing_services() {
     io_iterator_t iterator = 0;
-    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleUserHIDEventService"), &iterator)) return 0;
-    uint64_t found = 0;
-    unsigned count = 0;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleUserHIDEventService"), &iterator)) return {};
+    if (!iterator) return {0,0,true}; // Successful empty query, as in receiver_count().
+    PointingServices result{0,0,true};
     while (io_service_t service = IOIteratorNext(iterator)) {
         CFTypeRef name = IORegistryEntryCreateCFProperty(service, CFSTR("Product"), kCFAllocatorDefault, 0);
         const bool matches = name && CFGetTypeID(name) == CFStringGetTypeID() &&
             CFEqual(name, CFSTR("Karabiner DriverKit VirtualHIDPointing 1.8.0")) &&
-            property(service, CFSTR("VendorID"), 0x16c0) && property(service, CFSTR("ProductID"), 0x27da) &&
-            property(service, CFSTR("PrimaryUsagePage"), 1) && property(service, CFSTR("PrimaryUsage"), 2);
+            property(service, CFSTR("VendorID"), 0x16c0, result.readable) &&
+            property(service, CFSTR("ProductID"), 0x27da, result.readable) &&
+            property(service, CFSTR("PrimaryUsagePage"), 1, result.readable) &&
+            property(service, CFSTR("PrimaryUsage"), 2, result.readable);
         if (matches) {
-            ++count;
-            if (IORegistryEntryGetRegistryEntryID(service, &found) != KERN_SUCCESS) found = 0;
+            ++result.count;
+            if (IORegistryEntryGetRegistryEntryID(service, &result.id) != KERN_SUCCESS || !result.id)
+                result.readable = false;
         }
         if (name) CFRelease(name);
         IOObjectRelease(service);
     }
+    if (!IOIteratorIsValid(iterator)) result.readable = false;
     IOObjectRelease(iterator);
-    return count == 1 ? found : 0;
+    return result;
 }
 bool down(CGEventType type) {
     return type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown || type == kCGEventOtherMouseDown;
@@ -126,7 +132,7 @@ struct PointerInput::Impl {
     uint8_t held = 0, cg_held = 0, report_markers = 0, report_native = 0, native = 0, fallback = 0;
     uint32_t flags = 0;
     double sender_check_at = 0;
-    bool failed = false, configured = false;
+    bool failed = false, configured = false, device_removed = false;
     std::string error, diagnostic;
     Impl(EffectSink effect_sink, WheelSink wheel_sink, ModifierSink modifier_sink, Clock time)
         : effects(std::move(effect_sink)), wheel(std::move(wheel_sink)),
@@ -314,8 +320,15 @@ struct PointerInput::Impl {
     bool validate_sender(double time) {
         if (!tap || time < sender_check_at) return true;
         sender_check_at = time + .5;
-        if (unique_sender() != sender) return fail("Virtual pointing service changed or is ambiguous");
-        return true;
+        const auto current = pointing_services();
+        if (current.readable && current.count == 1 && current.id == sender) return true;
+        // The registry can change before the run loop delivers HID removal.
+        // Only a complete, unambiguous scan proves a lifecycle replacement.
+        if (current.readable && current.count <= 1) {
+            device_removed = true;
+            return fail("Virtual pointing service was removed or replaced");
+        }
+        return fail("Virtual pointing service is unreadable or ambiguous");
     }
     static void button_value(void *context, IOReturn status, void *, IOHIDValueRef value) {
         if (status != kIOReturnSuccess || !value) return;
@@ -341,8 +354,11 @@ struct PointerInput::Impl {
     }
     static void button_removed(void *context, IOReturn, void *, IOHIDDeviceRef device) {
         auto &s = *static_cast<Impl *>(context);
-        s.sources.clear();
-        if (button_device_id(device) == s.button_device) s.fail("Virtual pointing button device was removed");
+        if (!s.failed && s.button_device && button_device_id(device) == s.button_device) {
+            s.sources.clear();
+            s.device_removed = true;
+            s.fail("Virtual pointing button device was removed");
+        }
     }
     bool open_buttons() {
         button_manager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
@@ -467,8 +483,11 @@ bool PointerInput::ready(const Config &candidate) {
     s.error.clear();
     if (!s.copy_hid || !s.sender_id) { s.error = "Required pointer source APIs are unavailable"; return false; }
     if (!AXIsProcessTrusted()) { s.error = "Accessibility permission is unavailable for pointer input"; return false; }
-    s.sender = unique_sender();
-    if (!s.sender) { s.error = "Expected one matching Karabiner virtual pointing service"; return false; }
+    const auto current = pointing_services();
+    if (!current.readable || current.count != 1) {
+        s.error = "Expected one readable matching Karabiner virtual pointing service"; return false;
+    }
+    s.sender = current.id;
     s.sender_check_at = s.clock() + .5;
     // Bootstrap modifiers already held when the observer starts. Subsequent
     // changes come only from delivered keyboard flagsChanged events, never
@@ -494,7 +513,7 @@ bool PointerInput::ready(const Config &candidate) {
 void PointerInput::configure(const Config &config) {
     auto &s = *impl_;
     if (!idle()) throw std::logic_error("pointer configuration requires idle input");
-    s.engine.configure(config); s.config = config; s.failed = false; s.configured = true; s.error.clear(); s.diagnostic.clear();
+    s.engine.configure(config); s.config = config; s.failed = s.device_removed = false; s.configured = true; s.error.clear(); s.diagnostic.clear();
     s.sources.clear(); s.clear_markers(); s.observed = {}; s.native_orders = {};
     if (!needs_tap(config)) s.close_tap();
 }
@@ -514,13 +533,14 @@ void PointerInput::stop() {
     (void)s.deliver(s.engine.cancel(time),time);
     (void)s.engine.process({}, 0, s.clock());
     s.held = s.cg_held = s.report_markers = s.report_native = s.native = s.fallback = 0; s.flags = 0;
-    s.failed = false; s.configured = false;
+    s.failed = false; s.configured = false; s.device_removed = false;
 }
 bool PointerInput::idle() const {
     return !impl_->held && !impl_->cg_held && !impl_->report_markers && !impl_->report_native && !impl_->native && !impl_->fallback &&
         impl_->decisions.empty() && impl_->marker_events.empty() && impl_->system_inputs.empty() && impl_->engine.idle();
 }
 const std::string &PointerInput::error() const { return impl_->error; }
+bool PointerInput::device_removed() const { return impl_->device_removed; }
 const std::string &PointerInput::diagnostic() const { return impl_->diagnostic; }
 std::array<PointerInput::Observation, unsigned(PointerInput::Family::count)> PointerInput::observations() const {
     return impl_->observed;
