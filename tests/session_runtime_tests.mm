@@ -500,6 +500,58 @@ void prepare_waits_for_effect_idle_and_activation_saves() {
     assert(session_test::configurations == 2);
 }
 
+void failed_pending_update_can_be_retried() {
+    for (const bool preparing : {false, true}) {
+        Harness h;
+        const auto old_revision = h.activate();
+        h.latest_context();
+        h.effect(ActionType::mission_control_spaces, Phase::begin);
+        assert([h.request(MessageType::client_apply, native_source)[@"ok"] boolValue]);
+        h.pump();
+        const auto pending_revision = config_revision(h.take(MessageType::configure).payload);
+        if (preparing) h.send(MessageType::prepare, pending_revision);
+        assert(!h.has(MessageType::prepared));
+        // A healthy update still owns the handshake, even while waiting for idle.
+        assert(![h.request(MessageType::client_apply, drag_source)[@"ok"] boolValue]);
+
+        if (preparing) {
+            session_test::fail_action = true;
+            h.effect(ActionType::mission_control_spaces, Phase::end);
+            session_test::fail_action = false;
+        } else {
+            h.send(MessageType::target_report, "bad"); // Input failure before prepare.
+        }
+        assert(h.latest_context().ready == 0);
+        h.pump(5);
+        assert(h.latest_context().ready == 0 && !h.has(MessageType::prepared));
+        assert(h.active_revision() == old_revision);
+        assert(read_config(h.state + "/config.yaml") == drag_source);
+        assert([h.request(MessageType::client_status)[@"error"] length] > 0);
+
+        // Invalid retries cannot abandon the proposal or clear the fault.
+        assert(![h.request(MessageType::client_apply, "version: 1\nunknown: true\n")[@"ok"] boolValue]);
+        assert(h.receiver.connected());
+        assert([h.request(MessageType::client_status)[@"pending_revision"] isEqualToString:@(pending_revision.c_str())]);
+        assert([h.request(MessageType::client_status)[@"error"] length] > 0);
+
+        // Retry the same proposal, or explicitly return to the previous policy.
+        const auto retry_source = preparing ? native_source : drag_source;
+        const auto reply = h.request(MessageType::client_apply, retry_source);
+        assert([reply[@"ok"] boolValue]);
+        assert(!h.receiver.connected()); // Discard the root's obsolete handshake too.
+        assert(read_config(h.state + "/config.yaml") == drag_source);
+        h.pump(1.1);
+        h.receiver = h.listener->accept(getuid());
+        assert(h.receiver.connected());
+        h.collect();
+        assert(h.latest_context().ready == 1);
+        assert(h.activate() == config_revision(retry_source));
+        assert(read_config(h.state + "/config.yaml") == retry_source);
+        assert([h.request(MessageType::client_status)[@"pending_revision"] length] == 0);
+        assert([h.request(MessageType::client_status)[@"error"] length] == 0);
+    }
+}
+
 void renewed_prepare_revalidates_after_readiness_withdrawal() {
     for (const bool replacing_active : {false, true}) {
         Harness h(replacing_active ? native_source : drag_source);
@@ -712,6 +764,7 @@ int main() {
         selected_device_loss_with_replacement_still_withdraws_readiness();
         actor_handles_permission_and_capability_requests();
         prepare_waits_for_effect_idle_and_activation_saves();
+        failed_pending_update_can_be_retried();
         startup_load_failure_keeps_transformations_disabled();
         renewed_prepare_revalidates_after_readiness_withdrawal();
         invalid_updates_preserve_active_configuration();

@@ -125,6 +125,28 @@ enhancements, unchanged configuration and no error. This validates one real
 reconnection and the resulting application behavior; repeated hotplug and
 sleep/wake reliability remain unverified.
 
+## Explicit retry after a failed configuration update
+
+The whole-repository review of `573f836` reproduced an input/action failure while
+a new configuration was pending: failure withdrew readiness, but apply rejected
+every replacement before clearing that failure. The fix allows explicit retry
+only for a failed update (or the already-supported initial configuration wait).
+It validates first and reuses control-channel disconnect/reconnect to discard the
+receiver's obsolete handshake. It does not restart USB capture or automatically
+resume effects; normal release/idle and commit gates remain required.
+
+The new Session/IPC regression failed on the previous implementation. It covers
+input failure before prepare and action failure while awaiting effect idle, retry
+of the same proposal or the old policy, rejection of a healthy concurrent update,
+invalid retry preserving the failed proposal, and saving only after activation.
+Session and receiver-service tests pass with inert OS output. The final full
+`make -j4 check` passed on 2026-10-23, including static analysis and installation/
+signing fixtures; the optional native Keychain smoke was skipped. The expected
+failing regression's private fixture was removed. The separate anonymous-marker
+release review finding is excluded by the user's explicit
+decision and is unchanged. Installed physical acceptance remains 0.2.11; this
+code change has not replaced the running app.
+
 ## Documentation review
 
 On 2026-10-23, separate new, empty-context agents reviewed the complete user and

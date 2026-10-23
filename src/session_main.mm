@@ -234,15 +234,15 @@ class Session {
                 else if (messages[0].type == MessageType::client_capabilities && messages[0].payload.empty()) reply = capabilities_value();
                 else if (messages[0].type == MessageType::client_permissions && messages[0].payload.empty()) reply = request_permissions();
                 else if (messages[0].type == MessageType::client_apply) {
-                    if (pending_ && !active_source_.empty())
+                    if (pending_ && !active_source_.empty() && !action_failed_)
                         throw std::runtime_error("A configuration is pending; wait for it to become active");
                     if (!receiver_.connected()) throw std::runtime_error("Receiver service is unavailable; configuration was not applied");
                     Pending next(messages[0].payload);
                     const auto problem = capability_problem(next.config, effects_, true);
                     if (!problem.empty()) throw std::runtime_error(problem);
-                    // An initial configuration waiting for permission must not
-                    // prevent replacing it with a native-only configuration.
-                    // There is no active transformed input to interrupt yet.
+                    // Initial permission waits and failed updates may be retried.
+                    // Validate first, then discard the receiver's old handshake
+                    // through the existing disconnect path before sending a new one.
                     if (pending_) disconnected();
                     error_.clear(); action_failed_ = permission_failed_ = false;
                     pending_ = std::move(next);
