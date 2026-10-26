@@ -44,12 +44,11 @@ input or application action will succeed.
 
 Release all buttons, move slightly and check status. The service remains running
 across reconnection, sleep and output interruptions, and retries automatically.
-There is no required unplug/reinsert sequence after an update or wake.
-
-If status says `forwarding` but buttons still fail, keep the receiver connected
-and save the status before making changes. Recovery of a receiver already
-initialized by macOS is not yet physically validated. Repeated unplugging can
-hide the failure; report what happened just before it stopped working.
+If status says `forwarding` but buttons still fail, save the status, then reinsert
+the receiver once and check a real click. Late acquisition of a receiver already
+initialized by macOS did not restore buttons in the recorded trial; physical
+reinsertion was still needed. If that does not help, report the status and what
+happened before the failure instead of repeatedly unplugging.
 
 If forwarding never starts, retain the service's reported reason rather than
 repeatedly reinstalling. Check the official driver version and approval using

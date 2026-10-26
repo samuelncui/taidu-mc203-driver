@@ -1,6 +1,6 @@
 # Validation and remaining acceptance
 
-The project is unreleased. Distinguish schema support, offline behavior, OS output and observed application behavior. The most recent recorded runtime acceptance is **0.2.11 / build 13**. Its final full local `make -j4 check` gate passed on 2026-10-23. The installed artifact matched the tested candidate and retained the existing Accessibility grant and active configuration. After a fresh 2.4 GHz receiver insertion, all three interfaces were acquired before native HID binding; the user accepted basic input, rear-side Mission Control click and continuous dragging with following/stopping behavior. These are short physical checks, not long-session or exhaustive recovery proof.
+The project is unreleased. The latest physical acceptance is **0.2.13 / build 15**, implementation `9edd09f`, on 2026-10-26. Basic buttons, wheel and rear-side click/drag worked **only after the user physically reinserted the receiver**. The same receiver process handled that removal and arrival without exiting. The preceding late Capture/configuration attempt reached forwarding but did not restore buttons. This distinguishes persistent reconnection from repair of the already-initialized device state; long-session and exhaustive recovery remain unverified.
 
 The shipped [default policy](../config/default.yaml) uses receiver motion, rear-side Back and front-side Forward. The user's tested active policy is separate: `system_pointer`, `pointer_scale: 0.95`, rear-side click Mission Control, rear-side drag Mission Control/Spaces, middle native passthrough and front-side Forward. Do not describe that active policy as the shipped default.
 
@@ -8,7 +8,7 @@ The shipped [default policy](../config/default.yaml) uses receiver motion, rear-
 
 `make -j4 check` builds with warnings as errors and runs the maintained C++/Objective-C++ and Python suites, Clang analysis, shell syntax and plist checks. It does not open the receiver, install services, request permission or post input. The gate covered report splitting and transport bounds; configuration combinations and balanced native mappings; source attribution, raw/CG ordering and pending-edge cleanup; authenticated IPC, prepare/commit and recovery; MMF-derived scroll/effect output; and inert installer/signature rollback fixtures. The regressions for CG-first native history and installation publication failed before their respective fixes. The default gate skips the optional native Keychain signing smoke described in [development](development.md).
 
-Physical acceptance on this MC203SE in 2.4 GHz mode covers ordinary five-button input, hold/drag, double-click, wheel, one native front/middle swap, representative enhanced scrolling and modifier behavior, representative desktop/navigation/media actions, and system-pointer continuous gestures in both axes. Rear-side gesture and click acceptance was repeated on 0.2.11. Earlier action observations are reused where their implementation has not changed; they do not mean every trigger/action pair was physically tested. Event dispatch alone is not application behavior.
+Physical acceptance on this MC203SE in 2.4 GHz mode covers ordinary five-button input, hold/drag, double-click, wheel, one native front/middle swap, representative enhanced scrolling and modifier behavior, representative desktop/navigation/media actions, and system-pointer continuous gestures in both axes. Rear-side gesture and click acceptance was repeated on 0.2.13 after physical reinsertion. Earlier action observations are reused where their implementation has not changed; they do not mean every trigger/action pair was physically tested. Event dispatch alone is not application behavior.
 
 Responsiveness checks covered removal of synchronous tap-state polling from the input thread; a later read-only sample did not show that stack, and a short physical check felt normal. The source-attribution regression reproduces the former native CG-first/HID-late cache failure with 40 inert clicks and passes after the fix. Neither an inert regression nor the sample measures USB-to-application latency or proves every intermittent stall is gone. Extended use remains unverified.
 
@@ -202,8 +202,13 @@ the optional native Keychain smoke remains skipped. Installed 0.2.13 / build 15
 matched the tested artifacts and preserved the existing signing identity, TCC
 grant and YAML. Without user reinsertion, runtime captured the already-bound
 receiver (`priorHidMask=7`), configured value 1 without interface matching,
-acquired all interfaces and entered forwarding. Movement was observed; physical
-button/gesture acceptance is pending. Installer staging was removed.
+acquired all interfaces and entered forwarding. The user clarified that buttons
+only recovered after a physical reinsertion. Logs confirm the same process then
+handled removal, waiting and early acquisition (`lateCapture=0`) and returned to
+forwarding without exiting. Basic buttons, wheel and rear-side click/drag were
+accepted after that reinsertion. Thus the persistent process passes this one
+reconnection, but late Capture/configuration alone failed to restore button use.
+Installer staging was removed.
 
 ## Documentation review
 
@@ -225,7 +230,7 @@ the full build gate or modify the installed services, permissions or active conf
 
 ## Work before release
 
-1. **Stability and lifecycle:** observe extended use, sleep/wake, login with an already-connected receiver and display changes. Check basic input, effects, recovery/replug needs, stuck buttons and permission continuity. Persistent reconnection and late-capture recovery need physical acceptance; previous versions required a fresh insertion.
+1. **Stability and lifecycle:** observe extended use, sleep/wake, login with an already-connected receiver and display changes. Check basic input, effects, recovery/replug needs, stuck buttons and permission continuity. One same-process physical reconnection passed. Late Capture/configuration alone did not restore buttons; recovery without physical reinsertion remains unresolved.
 2. **Orthogonal input acceptance:** on a selected button, check click multiplicity, hold/drag, one keyboard modifier, an ordered mouse chord, independently configured directions and cancellation. Verify intended output and absence of duplicate action, then restore the active policy. Check button and wheel isolation with another pointing device; held-interval global movement is the documented `system_pointer` exception.
 3. **Release gate:** run remote CI and check the macOS/hardware targets proposed for release. Local checks do not certify remote CI, notarization or untested targets.
 
