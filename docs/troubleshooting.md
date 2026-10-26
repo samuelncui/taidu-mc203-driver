@@ -23,7 +23,10 @@ input is ready. Check these values together:
 | Value | Meaning / next step |
 | --- | --- |
 | `receiver_connected: false` | The session cannot reach the receiver service; inspect `scripts/status.sh` output |
-| `receiver.receiver: "waiting-for-receiver"` or `"needs-replug"` | Service is waiting; reinsert the receiver after this state appears |
+| `receiver.receiver: "waiting-for-receiver"` | No receiver selected; insert it if disconnected |
+| `receiver.receiver: "acquiring"` | Receiver is connected; the service is trying to acquire its interfaces |
+| `receiver.receiver: "waiting-for-backend"` | USB input is acquired; the output service is reconnecting |
+| `receiver.receiver: "sleeping"` | Input is paused for system sleep and will be retried after wake |
 | `receiver.receiver: "acquired"` | Release every mouse button and move slightly |
 | `receiver.receiver: "forwarding"` | Receiver input is being forwarded |
 | `accessibility: false` | Check MC203SE's Accessibility grant below |
@@ -31,15 +34,22 @@ input is ready. Check these values together:
 | Nonempty `pending_revision` | Release buttons and let gestures/scrolling stop so configuration can switch |
 | Nonempty `error` or `input_diagnostic` | Save the exact message before restarting or changing configuration |
 
+While the output service reconnects, receiver status may be unavailable in JSON.
+Use the `STATE` entries in `scripts/status.sh` output to see current progress.
+
 Input observations are evidence of what was seen, not a guarantee every future
 input or application action will succeed.
 
 ## Main buttons or all input fail
 
-Wait for the receiver service's waiting/replug state, then unplug and reinsert
-only the TAIDU receiver. Release all buttons and move slightly. Repeat the status
-check. This can be needed after startup, wake or service restart. Automatic late
-recovery without a replug is not implemented.
+Release all buttons, move slightly and check status. The service remains running
+across reconnection, sleep and output interruptions, and retries automatically.
+There is no required unplug/reinsert sequence after an update or wake.
+
+If status says `forwarding` but buttons still fail, keep the receiver connected
+and save the status before making changes. Recovery of a receiver already
+initialized by macOS is not yet physically validated. Repeated unplugging can
+hide the failure; report what happened just before it stopped working.
 
 If forwarding never starts, retain the service's reported reason rather than
 repeatedly reinstalling. Check the official driver version and approval using
@@ -50,11 +60,14 @@ second receiver service manually.
 
 Check `accessibility`, `error`, `input_diagnostic` and `capabilities --json` first.
 If permission remains true, do not reset it merely because an action failed.
-When the virtual mouse disappears or is replaced, the helper automatically
-reattaches once the replacement passes device checks and all held mouse buttons
-are released. This needs no new Accessibility grant. If the error persists, retain it and use the steps below.
+After an input or action failure, the helper cancels the current gesture and
+automatically tries to re-enable enhancements. It also reattaches when the virtual
+mouse is replaced. Release all mouse buttons and check status again. Recovery
+requires the input source and permission to be available; no configuration apply
+or new Accessibility grant is needed for a transient failure.
 
-Try reapplying your last known-good working YAML after all buttons are released:
+If the problem began with a configuration change, reapply your last known-good
+working YAML after all buttons are released:
 
 ```sh
 "$mc203se" config apply "$HOME/mc203se.yaml" --json
@@ -69,9 +82,8 @@ sh scripts/session.sh disable
 sh scripts/session.sh enable
 ```
 
-Check status afterward; reinsert the receiver only if the receiver state asks
-for it. If a new configuration or session still fails, report the error and
-shortest reproduction. Do not clear Keychain or Accessibility records as a
+Check status afterward. If a new configuration or session still fails, report
+the error and shortest reproduction. Do not clear Keychain or Accessibility records as a
 routine recovery step.
 
 ## Accessibility is enabled but reports false

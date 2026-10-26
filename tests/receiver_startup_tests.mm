@@ -1,299 +1,523 @@
 // SPDX-License-Identifier: MIT
-// Native run-loop publication timing with an intercepted registry property.
-// Never invoke receiver run(), open USB, construct a backend or inject input.
-// A fake pipe exercises the production completion/abort path.
-#define main receiver_program_main
-#include "../src/receiver.mm"
-#undef main
+// Compile the production owner loop with inert USB objects, registry/power APIs,
+// backend and InputService. No test opens USB, registers an OS notification,
+// creates the production IPC service, or posts input to the desktop.
+#import <Foundation/Foundation.h>
+#import <IOUSBHost/IOUSBHost.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
+#include "../src/input_service.hpp"
 #include <cassert>
+#include <array>
+#include <cstring>
+#include <map>
 #include <vector>
+#include <unistd.h>
+
+namespace fixture {
+constexpr io_service_t receiver = 101, alias = 102, other = 103, foreign = 104;
+constexpr io_iterator_t added = 801, removed = 802;
+struct Iterator { std::vector<io_object_t> values; size_t next = 0; bool valid = true; };
+struct State {
+    bool native_bound = false, device_available = true, configure_available = true;
+    bool pipe_available = true, enqueue_available = true, backend_available = true, backend_failed = false;
+    bool output_available = true, service_poll = true, stall_available = true;
+    int missing_interface = -1;
+    unsigned generation = 0, interface_opens = 0, interface_destroys = 0;
+    unsigned device_opens = 0, device_destroys = 0, configure_calls = 0;
+    unsigned starts = 0, closes = 0, service_stops = 0, power_acks = 0, resets = 0;
+    unsigned ports_created = 0, ports_destroyed = 0;
+    io_iterator_t next_iterator = 1000;
+    std::map<io_iterator_t, Iterator> iterators;
+    std::map<io_object_t, unsigned> releases;
+    std::vector<io_service_t> interfaces_opened;
+    std::vector<std::array<uint8_t, 8>> reports;
+    std::vector<std::string> states;
+    IOServiceMatchingCallback arrival = nullptr, removal = nullptr;
+    IOServiceInterestCallback power = nullptr;
+    void *notification_context = nullptr, *power_context = nullptr;
+    CFRunLoopSourceRef source = nullptr;
+} state;
+void reset() {
+    assert(!state.source);
+    state = {};
+    state.iterators[added].values = {receiver};
+    state.iterators[removed] = {};
+}
+io_iterator_t iterator(std::vector<io_object_t> values) {
+    const auto result = state.next_iterator++;
+    state.iterators[result] = {std::move(values)};
+    return result;
+}
+uid_t root_for_owner_loop() { return 0; }
+bool sink(const uint8_t *bytes, size_t length) {
+    assert(length == 8);
+    std::array<uint8_t, 8> report;
+    memcpy(report.data(), bytes, 8);
+    state.reports.push_back(report);
+    return state.output_available;
+}
+} // namespace fixture
 
 @interface FakePipe : NSObject
 @property(copy) IOUSBHostCompletionHandler completion;
+@property NSMutableData *data;
 @property unsigned submissions;
+@property unsigned stall_clears;
 - (BOOL)enqueueIORequestWithData:(NSMutableData *)data completionTimeout:(NSTimeInterval)timeout
     error:(NSError **)error completionHandler:(IOUSBHostCompletionHandler)completion;
 - (BOOL)abortWithError:(NSError **)error;
-- (void)complete:(IOReturn)status length:(NSUInteger)length;
+- (BOOL)clearStallWithError:(NSError **)error;
+- (void)complete:(IOReturn)status length:(NSUInteger)length buttons:(uint16_t)buttons;
 @end
+static __weak FakePipe *last_pipe;
 @implementation FakePipe
 - (BOOL)enqueueIORequestWithData:(NSMutableData *)data completionTimeout:(NSTimeInterval)timeout
     error:(NSError **)error completionHandler:(IOUSBHostCompletionHandler)completion {
-    (void)error;
     assert(data.length == 8 && timeout == 0 && !self.completion);
-    ++self.submissions;
-    self.completion = completion;
+    if (!fixture::state.enqueue_available) {
+        if (error) *error = [NSError errorWithDomain:@"test" code:kIOReturnBusy userInfo:nil];
+        return NO;
+    }
+    ++self.submissions; self.data = data; self.completion = completion;
     return YES;
+}
+- (BOOL)clearStallWithError:(NSError **)error {
+    (void)error; ++self.stall_clears; return fixture::state.stall_available;
 }
 - (BOOL)abortWithError:(NSError **)error {
     (void)error;
-    if (self.completion) [self complete:kIOReturnAborted length:0];
+    if (self.completion) [self complete:kIOReturnAborted length:0 buttons:0];
     return YES;
 }
-- (void)complete:(IOReturn)status length:(NSUInteger)length {
+- (void)complete:(IOReturn)status length:(NSUInteger)length buttons:(uint16_t)buttons {
     auto completion = self.completion;
     assert(completion);
+    auto bytes = static_cast<uint8_t *>(self.data.mutableBytes);
+    memset(bytes, 0, 8); bytes[0] = buttons; bytes[1] = buttons >> 8;
     self.completion = nil;
     completion(status, length);
 }
 @end
 
-namespace {
-constexpr io_service_t test_receiver = 123;
-int configuration = -1;
-unsigned property_reads = 0;
-unsigned backend_closes = 0, backend_reads = 0;
+@interface FakeInterface : NSObject
+@property io_service_t service;
+- (instancetype)initWithIOService:(io_service_t)service options:(IOUSBHostObjectInitOptions)options
+    queue:(dispatch_queue_t)queue error:(NSError **)error interestHandler:(IOUSBHostInterestHandler)handler;
+- (FakePipe *)copyPipeWithAddress:(NSUInteger)address error:(NSError **)error;
+- (void)destroy;
+@end
+@implementation FakeInterface
+- (instancetype)initWithIOService:(io_service_t)service options:(IOUSBHostObjectInitOptions)options
+    queue:(dispatch_queue_t)queue error:(NSError **)error interestHandler:(IOUSBHostInterestHandler)handler {
+    assert(options == IOUSBHostObjectInitOptionsNone && queue == dispatch_get_main_queue() && !handler);
+    ++fixture::state.interface_opens;
+    if (fixture::state.native_bound) {
+        if (error) *error = [NSError errorWithDomain:@"test" code:kIOReturnExclusiveAccess userInfo:nil];
+        return nil;
+    }
+    self = [super init];
+    if (self) { self.service = service; fixture::state.interfaces_opened.push_back(service); }
+    return self;
+}
+- (FakePipe *)copyPipeWithAddress:(NSUInteger)address error:(NSError **)error {
+    (void)error; assert(address == 0x81);
+    if (!fixture::state.pipe_available) return nil;
+    auto pipe = [FakePipe new]; last_pipe = pipe; return pipe;
+}
+- (void)destroy { ++fixture::state.interface_destroys; }
+@end
 
-// Model publication independently from completed driver matching. No registry
-// API below can open a device or schedule a real notification.
-constexpr io_iterator_t test_iterator = 456;
-constexpr io_service_t other_receiver = 124, receiver_alias = 125;
-struct SnapshotFixture {
-    std::vector<io_service_t> published, matched;
-    const std::vector<io_service_t> *enumerating = nullptr;
-    size_t next = 0, releases = 0;
-    bool port_available = true, valid = true, null_iterator = false;
-    bool created = false, notifier_released = false, destroyed = false;
-    kern_return_t result = KERN_SUCCESS;
-} snapshot;
+@interface FakeDevice : NSObject
+- (instancetype)initWithIOService:(io_service_t)service options:(IOUSBHostObjectInitOptions)options
+    queue:(dispatch_queue_t)queue error:(NSError **)error interestHandler:(IOUSBHostInterestHandler)handler;
+- (BOOL)configureWithValue:(NSUInteger)value matchInterfaces:(BOOL)match error:(NSError **)error;
+- (void)destroy;
+@end
+@implementation FakeDevice
+- (instancetype)initWithIOService:(io_service_t)service options:(IOUSBHostObjectInitOptions)options
+    queue:(dispatch_queue_t)queue error:(NSError **)error interestHandler:(IOUSBHostInterestHandler)handler {
+    (void)error;
+    assert(service == fixture::receiver && options == IOUSBHostObjectInitOptionsDeviceCapture);
+    assert(queue == dispatch_get_main_queue() && !handler);
+    ++fixture::state.device_opens;
+    return fixture::state.device_available ? [super init] : nil;
+}
+- (BOOL)configureWithValue:(NSUInteger)value matchInterfaces:(BOOL)match error:(NSError **)error {
+    (void)error; assert(value == 1 && !match);
+    ++fixture::state.configure_calls;
+    if (!fixture::state.configure_available) return NO;
+    ++fixture::state.generation; fixture::state.native_bound = false;
+    return YES;
+}
+- (void)destroy { ++fixture::state.device_destroys; }
+@end
 
-void check_snapshot(unsigned count, io_service_t expected = IO_OBJECT_NULL) {
-    assert(receiver_count(expected) == count);
-    assert(snapshot.releases == snapshot.next);
-    assert(snapshot.created == snapshot.destroyed);
-    assert(!snapshot.created || snapshot.null_iterator || snapshot.notifier_released);
+namespace mc203se {
+class FakeInputService {
+    InputService::Sink sink_;
+public:
+    explicit FakeInputService(InputService::Sink sink) : sink_(sink) {}
+    bool report(const uint8_t *bytes, size_t length) { return sink_(bytes, length); }
+    bool poll() { return fixture::state.service_poll; }
+    void receiver_state(const char *state) { fixture::state.states.emplace_back(state); }
+    void stop() { ++fixture::state.service_stops; }
+};
 }
 
-Notifications receiver() {
-    stop_signal = 0;
-    property_reads = 0;
-    Notifications result;
-    result.matched = test_receiver;
-    return result;
-}
-CFRunLoopTimerRef after(double seconds, void (^action)()) {
-    auto timer = CFRunLoopTimerCreateWithHandler(nullptr, CFAbsoluteTimeGetCurrent() + seconds, 0, 0, 0,
-        ^(CFRunLoopTimerRef) { action(); });
-    assert(timer);
-    CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, kCFRunLoopDefaultMode);
-    return timer;
-}
-void remove_timer(CFRunLoopTimerRef timer) {
-    CFRunLoopTimerInvalidate(timer);
-    CFRelease(timer);
-}
-void delayed_publication(int initial) {
-    auto notifications = receiver();
-    configuration = initial;
-    auto timer = after(0.005, ^{ configuration = 1; });
-    assert(initial_configuration_ready(notifications, Clock::now() + std::chrono::milliseconds(100)));
-    assert(configuration == 1 && property_reads >= 2);
-    remove_timer(timer);
-}
-} // namespace
+#define IOUSBHostPipe FakePipe
+#define IOUSBHostInterface FakeInterface
+#define IOUSBHostDevice FakeDevice
+#define InputService FakeInputService
+#define getuid fixture::root_for_owner_loop
+#define geteuid fixture::root_for_owner_loop
+#define main receiver_program_main
+#include "../src/receiver.mm"
+#undef main
+#undef geteuid
+#undef getuid
+#undef InputService
+#undef IOUSBHostDevice
+#undef IOUSBHostInterface
+#undef IOUSBHostPipe
 
+extern "C" CFMutableDictionaryRef IOServiceMatching(const char *name) {
+    assert(strcmp(name, "IOUSBHostDevice") == 0);
+    return CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+}
 extern "C" IONotificationPortRef IONotificationPortCreate(mach_port_t port) {
-    assert(port == kIOMainPortDefault && !snapshot.created);
-    if (!snapshot.port_available) return nullptr;
-    snapshot.created = true;
-    return reinterpret_cast<IONotificationPortRef>(&snapshot);
+    assert(port == kIOMainPortDefault);
+    ++fixture::state.ports_created;
+    return reinterpret_cast<IONotificationPortRef>(uintptr_t(fixture::state.ports_created));
 }
 extern "C" void IONotificationPortDestroy(IONotificationPortRef port) {
-    assert(port == reinterpret_cast<IONotificationPortRef>(&snapshot));
-    assert(snapshot.null_iterator || snapshot.notifier_released);
-    snapshot.destroyed = true;
+    assert(uintptr_t(port) == 1 || uintptr_t(port) == 2);
+    if (++fixture::state.ports_destroyed == fixture::state.ports_created) {
+        CFRelease(fixture::state.source); fixture::state.source = nullptr;
+    }
 }
-extern "C" CFRunLoopSourceRef IONotificationPortGetRunLoopSource(IONotificationPortRef) {
-    assert(false && "Snapshot notification must remain unscheduled");
-    return nullptr;
-}
-extern "C" void IONotificationPortSetDispatchQueue(IONotificationPortRef, dispatch_queue_t) {
-    assert(false && "Snapshot notification must remain unscheduled");
+extern "C" CFRunLoopSourceRef IONotificationPortGetRunLoopSource(IONotificationPortRef port) {
+    assert(uintptr_t(port) == 1 || uintptr_t(port) == 2);
+    if (!fixture::state.source) {
+        CFRunLoopSourceContext context{};
+        fixture::state.source = CFRunLoopSourceCreate(nullptr, 0, &context);
+    }
+    return fixture::state.source;
 }
 extern "C" kern_return_t IOServiceAddMatchingNotification(IONotificationPortRef port,
     const io_name_t type, CFDictionaryRef match, IOServiceMatchingCallback callback,
     void *context, io_iterator_t *iterator) {
-    assert(port == reinterpret_cast<IONotificationPortRef>(&snapshot));
-    assert(strcmp(type, kIOFirstPublishNotification) == 0 && callback && !context);
+    assert(uintptr_t(port) == 1);
     assert(CFEqual(CFDictionaryGetValue(match, CFSTR("idVendor")), (__bridge CFNumberRef)@0xa8a5));
     assert(CFEqual(CFDictionaryGetValue(match, CFSTR("idProduct")), (__bridge CFNumberRef)@0x2255));
     CFRelease(match);
-    snapshot.enumerating = &snapshot.published;
-    *iterator = snapshot.null_iterator ? IO_OBJECT_NULL : test_iterator;
-    return snapshot.result;
-}
-extern "C" kern_return_t IOServiceGetMatchingServices(mach_port_t, CFDictionaryRef match, io_iterator_t *iterator) {
-    CFRelease(match);
-    snapshot.enumerating = &snapshot.matched;
-    *iterator = test_iterator;
-    return KERN_SUCCESS;
-}
-extern "C" io_object_t IOIteratorNext(io_iterator_t iterator) {
-    assert(iterator == test_iterator && snapshot.enumerating && !snapshot.notifier_released);
-    return snapshot.next < snapshot.enumerating->size() ? (*snapshot.enumerating)[snapshot.next++] : IO_OBJECT_NULL;
-}
-extern "C" boolean_t IOIteratorIsValid(io_iterator_t iterator) {
-    assert(iterator == test_iterator);
-    return snapshot.valid;
-}
-extern "C" boolean_t IOObjectIsEqualTo(io_object_t first, io_object_t second) {
-    if (first == receiver_alias) first = test_receiver;
-    if (second == receiver_alias) second = test_receiver;
-    return first == second;
-}
-extern "C" kern_return_t IOObjectRelease(io_object_t object) {
-    if (object == test_iterator) {
-        assert(!snapshot.notifier_released);
-        snapshot.notifier_released = true;
+    fixture::state.notification_context = context;
+    if (strcmp(type, kIOFirstPublishNotification) == 0) {
+        fixture::state.arrival = callback; *iterator = fixture::added;
     } else {
-        assert(object == test_receiver || object == other_receiver || object == receiver_alias);
-        ++snapshot.releases;
+        assert(strcmp(type, kIOTerminatedNotification) == 0);
+        fixture::state.removal = callback; *iterator = fixture::removed;
     }
     return KERN_SUCCESS;
 }
-
-extern "C" CFTypeRef IORegistryEntryCreateCFProperty(io_registry_entry_t entry, CFStringRef key,
-                                                    CFAllocatorRef, IOOptionBits) {
-    assert(entry == test_receiver && CFEqual(key, CFSTR("kUSBCurrentConfiguration")));
-    ++property_reads;
-    return configuration < 0 ? nullptr : CFBridgingRetain(@(configuration));
+extern "C" kern_return_t IOServiceGetMatchingServices(mach_port_t, CFDictionaryRef match, io_iterator_t *iterator) {
+    CFRelease(match); *iterator = fixture::iterator({fixture::receiver}); return KERN_SUCCESS;
 }
-extern "C" int native_mouse_open(double) { assert(false); return 0; }
-extern "C" int native_mouse_ready() { ++backend_reads; return 1; }
-extern "C" int native_mouse_report(const uint8_t *, size_t) { assert(false); return 0; }
-extern "C" void native_mouse_close() { ++backend_closes; }
+extern "C" kern_return_t IORegistryEntryGetChildIterator(io_registry_entry_t service, const io_name_t plane, io_iterator_t *iterator) {
+    assert(strcmp(plane, kIOServicePlane) == 0);
+    std::vector<io_object_t> values;
+    if (service == fixture::receiver || service == fixture::other) {
+        for (int i = 0; i < 3; ++i) if (i != fixture::state.missing_interface)
+            values.push_back(201 + 10 * fixture::state.generation + i);
+    } else {
+        assert(service >= 201 && service < 240);
+        if (fixture::state.native_bound) values.push_back(501);
+    }
+    *iterator = fixture::iterator(std::move(values)); return KERN_SUCCESS;
+}
+extern "C" CFTypeRef IORegistryEntryCreateCFProperty(io_registry_entry_t service, CFStringRef key, CFAllocatorRef, IOOptionBits) {
+    if (CFEqual(key, CFSTR("bInterfaceNumber"))) {
+        assert(service >= 201 && service < 240);
+        return CFBridgingRetain(@((service - 201) % 10));
+    }
+    assert(service >= fixture::receiver && service <= fixture::foreign);
+    if (CFEqual(key, CFSTR("idVendor"))) return CFBridgingRetain(@(service == fixture::foreign ? 1 : 0xa8a5));
+    assert(CFEqual(key, CFSTR("idProduct"))); return CFBridgingRetain(@0x2255);
+}
+extern "C" boolean_t IOObjectConformsTo(io_object_t object, const io_name_t name) {
+    if (strcmp(name, "IOUSBHostInterface") == 0) return object >= 201 && object < 240;
+    return object == 501 && (strcmp(name, "AppleUserHIDDevice") == 0 || strcmp(name, "IOHIDDevice") == 0);
+}
+extern "C" io_object_t IOIteratorNext(io_iterator_t iterator) {
+    assert(fixture::state.iterators.contains(iterator));
+    auto &value = fixture::state.iterators[iterator];
+    return value.next < value.values.size() ? value.values[value.next++] : IO_OBJECT_NULL;
+}
+extern "C" boolean_t IOIteratorIsValid(io_iterator_t iterator) { return fixture::state.iterators.at(iterator).valid; }
+extern "C" void IOIteratorReset(io_iterator_t iterator) {
+    ++fixture::state.resets; fixture::state.iterators.at(iterator).valid = true;
+}
+extern "C" boolean_t IOObjectIsEqualTo(io_object_t first, io_object_t second) {
+    if (first == fixture::alias) first = fixture::receiver;
+    if (second == fixture::alias) second = fixture::receiver;
+    return first == second;
+}
+extern "C" kern_return_t IOObjectRelease(io_object_t object) {
+    assert(object >= fixture::receiver && object < fixture::state.next_iterator);
+    ++fixture::state.releases[object]; return KERN_SUCCESS;
+}
+extern "C" io_connect_t IORegisterForSystemPower(void *context, IONotificationPortRef *port,
+    IOServiceInterestCallback callback, io_object_t *notifier) {
+    fixture::state.power_context = context; fixture::state.power = callback;
+    *port = IONotificationPortCreate(kIOMainPortDefault); *notifier = 901; return 902;
+}
+extern "C" IOReturn IOAllowPowerChange(io_connect_t connection, intptr_t) {
+    assert(connection == 902); ++fixture::state.power_acks; return kIOReturnSuccess;
+}
+extern "C" IOReturn IODeregisterForSystemPower(io_object_t *notifier) {
+    assert(*notifier == 901); *notifier = 0; return kIOReturnSuccess;
+}
+extern "C" kern_return_t IOServiceClose(io_connect_t connection) { assert(connection == 902); return KERN_SUCCESS; }
+extern "C" int native_mouse_start() { ++fixture::state.starts; return 1; }
+extern "C" int native_mouse_failed() { return fixture::state.backend_failed; }
+extern "C" int native_mouse_ready() { return fixture::state.backend_available; }
+extern "C" int native_mouse_report(const uint8_t *bytes, size_t length) { return fixture::sink(bytes, length); }
+extern "C" void native_mouse_close() { ++fixture::state.closes; }
+
+namespace {
+void reader_preserves_capture_and_recovers() {
+    fixture::reset(); stop_signal = 0;
+    Capture capture;
+    assert(capture.acquire(fixture::receiver));
+    assert(fixture::state.device_opens == 0 && fixture::state.configure_calls == 0);
+    auto reader = capture.reader;
+    auto pipe = reader.pipe;
+    mc203se::FakeInputService service(fixture::sink);
+    reader.inputService = &service;
+    assert([reader arm]);
+    // USB continues while output is unavailable. The held input is never replayed.
+    [pipe complete:kIOReturnSuccess length:8 buttons:1];
+    assert(reader.active && reader.discarded == 1 && reader.awaitingRelease && fixture::state.reports.empty());
+    reader.outputReady = YES;
+    [pipe complete:kIOReturnSuccess length:8 buttons:1];
+    [pipe complete:kIOReturnSuccess length:8 buttons:0];
+    [pipe complete:kIOReturnSuccess length:8 buttons:1];
+    assert(reader.forwarded == 2 && !reader.awaitingRelease);
+    assert(fixture::state.reports[0][0] == 0 && fixture::state.reports[1][0] == 1);
+    // Invalid report shapes are dropped; the following valid release still works.
+    for (auto buttons : {uint16_t(0x20), uint16_t(0x100)})
+        [pipe complete:kIOReturnSuccess length:8 buttons:buttons];
+    [pipe complete:kIOReturnSuccess length:7 buttons:0];
+    [pipe complete:kIOReturnSuccess length:8 buttons:0];
+    assert(reader.active && reader.forwarded == 3 && reader.discarded == 5);
+    // An I/O error schedules another read without closing any USB owner/backend.
+    [pipe complete:kIOReturnNotResponding length:0 buttons:0];
+    assert(reader.active && reader.outputFailed && reader.awaitingRelease);
+    assert(![reader arm] && fixture::state.closes == 0 && fixture::state.interface_destroys == 0);
+    reader.retryAt = 0; capture.recover_pipe();
+    assert(pipe.stall_clears == 1 && !reader.ioError);
+    reader.outputFailed = NO; reader.outputReady = YES;
+    assert([reader arm]);
+    [pipe complete:kIOReturnSuccess length:8 buttons:0];
+    assert(reader.forwarded == 4);
+    // Enqueue resource failure is also retryable without reallocating interfaces.
+    fixture::state.enqueue_available = false;
+    [pipe complete:kIOReturnSuccess length:8 buttons:0];
+    assert(reader.active && reader.completed == reader.enqueued && ![reader arm]);
+    fixture::state.enqueue_available = true; reader.retryAt = 0; capture.recover_pipe();
+    reader.outputReady = YES; reader.outputFailed = NO;
+    assert([reader arm]);
+    [pipe complete:kIOReturnSuccess length:8 buttons:0];
+    // Output transport failure only invalidates output, not the USB reader.
+    fixture::state.output_available = false;
+    [pipe complete:kIOReturnSuccess length:8 buttons:1];
+    assert(reader.outputFailed && !reader.outputReady && reader.active);
+    assert(fixture::state.interface_destroys == 0 && fixture::state.closes == 0);
+    fixture::state.output_available = true; reader.outputReady = YES; reader.outputFailed = NO;
+    [pipe complete:kIOReturnSuccess length:8 buttons:1];
+    [pipe complete:kIOReturnSuccess length:8 buttons:0];
+    assert(!reader.awaitingRelease);
+    assert([reader drain] && !reader.active && reader.completed == reader.enqueued);
+    const auto submitted = pipe.submissions;
+    assert(![reader arm] && pipe.submissions == submitted);
+}
+void late_capture_and_resource_retry() {
+    fixture::reset(); stop_signal = 0;
+    Capture capture;
+    fixture::state.native_bound = true;
+    fixture::state.device_available = false;
+    assert(!capture.acquire(fixture::receiver));
+    assert(fixture::state.device_opens == 1 && !capture.device);
+    const auto opens = fixture::state.interface_opens;
+    assert(!capture.acquire(fixture::receiver) && fixture::state.interface_opens == opens);
+    fixture::state.device_available = true; capture.retry_at = 0;
+    assert(!capture.acquire(fixture::receiver) && capture.device);
+    fixture::state.configure_available = false;
+    assert(!capture.acquire(fixture::receiver) && !capture.configured);
+    fixture::state.configure_available = true; fixture::state.missing_interface = 1; capture.retry_at = 0;
+    assert(!capture.acquire(fixture::receiver) && capture.configured);
+    const auto configurations = fixture::state.configure_calls;
+    fixture::state.missing_interface = -1; fixture::state.pipe_available = false;
+    assert(!capture.acquire(fixture::receiver));
+    fixture::state.pipe_available = true; capture.retry_at = 0;
+    assert(capture.acquire(fixture::receiver));
+    assert(fixture::state.configure_calls == configurations && fixture::state.generation == 1);
+    assert((fixture::state.interfaces_opened == std::vector<io_service_t>{211, 213, 212}));
+    assert(capture.reader.active && capture.reader.awaitingRelease);
+}
+void pipe_recovery_distinguishes_timeout_stall_and_invalid_handles() {
+    fixture::reset(); stop_signal = 0;
+    Capture capture;
+    fixture::state.native_bound = true;
+    assert(!capture.acquire(fixture::receiver));
+    assert(capture.acquire(fixture::receiver));
+    assert(fixture::state.configure_calls == 1);
+    auto reader = capture.reader;
+    auto pipe = reader.pipe;
+    [reader retry:kIOReturnTimeout]; reader.retryAt = 0;
+    capture.recover_pipe();
+    assert(!reader.ioError && pipe.stall_clears == 0 && fixture::state.interface_destroys == 0);
+    [reader retry:kIOReturnNotResponding]; reader.retryAt = 0;
+    fixture::state.stall_available = false;
+    capture.recover_pipe();
+    assert(reader.ioError == kIOReturnNotResponding && pipe.stall_clears == 1);
+    capture.recover_pipe();
+    assert(pipe.stall_clears == 1); // Honor the existing retry deadline.
+    fixture::state.stall_available = true; reader.retryAt = 0;
+    capture.recover_pipe();
+    assert(!reader.ioError && pipe.stall_clears == 2 && capture.reader == reader);
+    for (const auto error : {kIOReturnNoDevice, kIOReturnNotOpen, kIOReturnNotAttached}) {
+        reader = capture.reader;
+        assert([reader arm]);
+        [reader.pipe complete:error length:0 buttons:0]; reader.retryAt = 0;
+        capture.recover_pipe();
+        assert(!capture.reader && !reader.active);
+        assert(capture.device && capture.configured && fixture::state.device_destroys == 0);
+        capture.retry_at = 0;
+        assert(capture.acquire(fixture::receiver));
+        assert(fixture::state.configure_calls == 1); // Do not reset an owned USB device again.
+    }
+    assert(fixture::state.interface_destroys == 9 && fixture::state.closes == 0);
+}
+void notifications_keep_existing_and_ignore_duplicates() {
+    fixture::reset(); stop_signal = 0;
+    {
+        Notifications notifications;
+        auto iterator = fixture::iterator({fixture::receiver, fixture::alias, fixture::foreign, fixture::other});
+        fixture::state.iterators[iterator].valid = false;
+        attached(&notifications, iterator);
+        assert((notifications.arrivals == std::deque<io_service_t>{fixture::receiver, fixture::other}));
+        assert(fixture::state.resets == 1 && fixture::state.releases[fixture::alias] == 1);
+        notifications.matched = notifications.arrivals.front(); notifications.arrivals.pop_front();
+        attached(&notifications, fixture::iterator({fixture::alias}));
+        assert(notifications.arrivals.size() == 1 && !notifications.removed);
+        detached(&notifications, fixture::iterator({fixture::other}));
+        assert(notifications.arrivals.empty() && !notifications.removed);
+        detached(&notifications, fixture::iterator({fixture::alias}));
+        assert(notifications.removed);
+    }
+    assert(fixture::state.releases[fixture::receiver] == 1 && fixture::state.releases[fixture::other] == 2);
+}
+CFRunLoopTimerRef after(double seconds, void (^action)()) {
+    auto timer = CFRunLoopTimerCreateWithHandler(nullptr, CFAbsoluteTimeGetCurrent() + seconds, 0, 0, 0,
+        ^(CFRunLoopTimerRef) { action(); });
+    assert(timer); CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, kCFRunLoopDefaultMode); return timer;
+}
+void owner_resets_failed_output_without_destroying_usb() {
+    fixture::reset(); stop_signal = 0;
+    auto failure = after(.04, ^{
+        assert(last_pipe.completion && fixture::state.reports.size() == 1);
+        [last_pipe complete:kIOReturnSuccess length:8 buttons:0];
+        fixture::state.output_available = false;
+        [last_pipe complete:kIOReturnSuccess length:8 buttons:1];
+    });
+    auto finish = after(.09, ^{
+        assert(fixture::state.closes == 1 && fixture::state.interface_destroys == 0);
+        assert(fixture::state.device_destroys == 0 && fixture::state.ports_destroyed == 0);
+        assert(last_pipe.completion); // Reader keeps receiving while output restarts.
+        stop_signal = SIGTERM;
+    });
+    assert(run(.3) == 0);
+    for (auto timer : {failure, finish}) { CFRunLoopTimerInvalidate(timer); CFRelease(timer); }
+    assert(fixture::state.closes == 2 && fixture::state.interface_destroys == 3);
+}
+void owner_reconnects_a_new_receiver_in_the_same_process() {
+    fixture::reset(); stop_signal = 0;
+    auto reconnect = after(.04, ^{
+        assert(fixture::state.interface_opens == 3 && last_pipe.completion);
+        fixture::state.iterators[fixture::removed] = {{fixture::receiver}};
+        fixture::state.removal(fixture::state.notification_context, fixture::removed);
+        ++fixture::state.generation;
+        fixture::state.iterators[fixture::added] = {{fixture::other}};
+        fixture::state.arrival(fixture::state.notification_context, fixture::added);
+    });
+    auto finish = after(1.2, ^{
+        assert(fixture::state.interface_opens == 6 && fixture::state.interface_destroys == 3);
+        assert(fixture::state.starts == 2 && fixture::state.ports_destroyed == 0);
+        assert(static_cast<Notifications *>(fixture::state.notification_context)->matched == fixture::other);
+        assert(last_pipe.completion);
+        const auto reports = fixture::state.reports.size();
+        [last_pipe complete:kIOReturnSuccess length:8 buttons:0];
+        [last_pipe complete:kIOReturnSuccess length:8 buttons:1];
+        assert(fixture::state.reports.size() == reports + 2);
+        stop_signal = SIGTERM;
+    });
+    assert(run(1.5) == 0);
+    for (auto timer : {reconnect, finish}) { CFRunLoopTimerInvalidate(timer); CFRelease(timer); }
+    assert(fixture::state.interface_destroys == 6 && fixture::state.ports_destroyed == 2);
+}
+void owner_retains_usb_across_backend_failure_and_sleep() {
+    fixture::reset(); stop_signal = 0;
+    fixture::state.backend_available = false;
+    auto unavailable = after(.04, ^{
+        assert(fixture::state.interface_opens == 3 && fixture::state.interface_destroys == 0);
+        assert(fixture::state.ports_destroyed == 0);
+        fixture::state.backend_available = true;
+    });
+    auto failure = after(.09, ^{
+        assert(!fixture::state.reports.empty());
+        fixture::state.backend_failed = true;
+    });
+    auto recover = after(.14, ^{
+        assert(fixture::state.closes == 1 && fixture::state.interface_destroys == 0);
+        fixture::state.backend_failed = false;
+    });
+    auto sleep = after(1.2, ^{
+        assert(fixture::state.starts == 2 && fixture::state.interface_opens == 3);
+        fixture::state.power(fixture::state.power_context, 0, kIOMessageSystemWillSleep, reinterpret_cast<void *>(1));
+    });
+    auto wake = after(1.25, ^{
+        assert(fixture::state.interface_destroys == 0 && fixture::state.ports_destroyed == 0);
+        assert(static_cast<Notifications *>(fixture::state.power_context)->sleeping);
+        fixture::state.power(fixture::state.power_context, 0, kIOMessageSystemHasPoweredOn, nullptr);
+    });
+    auto finish = after(2.4, ^{
+        assert(fixture::state.starts == 3 && fixture::state.interface_opens == 3);
+        assert(!static_cast<Notifications *>(fixture::state.power_context)->sleeping);
+        assert(fixture::state.interface_destroys == 0 && fixture::state.device_destroys == 0);
+        assert(fixture::state.arrival && fixture::state.removal && fixture::state.ports_destroyed == 0);
+        stop_signal = SIGTERM;
+    });
+    assert(run(3) == 0);
+    for (auto timer : {unavailable, failure, recover, sleep, wake, finish}) {
+        CFRunLoopTimerInvalidate(timer); CFRelease(timer);
+    }
+    assert(fixture::state.starts == 3 && fixture::state.power_acks == 1);
+    assert(fixture::state.interface_destroys == 3 && fixture::state.ports_destroyed == 2);
+    assert(!fixture::state.states.empty() && fixture::state.states.back() == "acquired");
+}
+} // namespace
 
 int main() {
     @autoreleasepool {
         assert(getuid() != 0);
-        // Regression: publication precedes completed matching. A normal matching
-        // query sees zero even though the target already exists in this phase.
-        snapshot = {};
-        snapshot.published = {test_receiver};
-        check_snapshot(1, test_receiver);
-        for (auto matched : {std::vector<io_service_t>{}, std::vector<io_service_t>{test_receiver}}) {
-            snapshot = {};
-            snapshot.published = {test_receiver};
-            snapshot.matched = matched;
-            check_snapshot(1, test_receiver);
-        }
-        snapshot = {};
-        snapshot.published = {receiver_alias};
-        check_snapshot(1, test_receiver);
-        for (auto matched : {std::vector<io_service_t>{}, std::vector<io_service_t>{other_receiver}}) {
-            snapshot = {};
-            snapshot.published = {test_receiver, other_receiver};
-            snapshot.matched = matched;
-            check_snapshot(2, test_receiver);
-        }
-        for (auto published : {std::vector<io_service_t>{}, std::vector<io_service_t>{other_receiver}}) {
-            snapshot = {};
-            snapshot.published = published;
-            check_snapshot(UINT_MAX, test_receiver); // Missing/removed candidate is not another receiver.
-        }
-        snapshot = {};
-        check_snapshot(0);
-        snapshot = {};
-        snapshot.published = {test_receiver};
-        snapshot.valid = false;
-        check_snapshot(UINT_MAX, test_receiver);
-        snapshot = {};
-        snapshot.port_available = false;
-        check_snapshot(UINT_MAX);
-        for (bool null_iterator : {false, true}) {
-            snapshot = {};
-            snapshot.null_iterator = null_iterator;
-            snapshot.result = kIOReturnError;
-            check_snapshot(UINT_MAX);
-        }
-        for (auto expected : {IO_OBJECT_NULL, test_receiver}) {
-            snapshot = {};
-            snapshot.null_iterator = true;
-            check_snapshot(UINT_MAX, expected);
-        }
-        // An I/O error stops the reader immediately without blocking its dispatch
-        // queue on backend shutdown. The owner performs shutdown after run-loop return.
-        {
-            ReceiverState state;
-            assert(state.begin(true) && state.acquired(7, 0, true));
-            auto pipe = [FakePipe new];
-            auto reader = [InputReader new];
-            reader.state = &state;
-            reader.pipe = (IOUSBHostPipe *)(id)pipe;
-            reader.buffer = [NSMutableData dataWithLength:8];
-            reader.active = YES;
-            assert([reader arm]);
-            [pipe complete:kIOReturnNotResponding length:0];
-            assert(reader.failed && !reader.active && state.phase() == ReceiverState::Phase::stopped);
-            assert(backend_closes == 0 && backend_reads == 0);
-            assert(reader.completed == 1 && reader.enqueued == 1 && pipe.submissions == 1);
-            assert(![reader arm] && [reader drain] && backend_closes == 0);
-        }
-        // Cleanup may abort an outstanding read. It must not rearm or deliver input.
-        {
-            ReceiverState state;
-            assert(state.begin(true) && state.acquired(7, 0, true));
-            auto pipe = [FakePipe new];
-            auto reader = [InputReader new];
-            reader.state = &state;
-            reader.pipe = (IOUSBHostPipe *)(id)pipe;
-            reader.buffer = [NSMutableData dataWithLength:8];
-            reader.active = YES;
-            assert([reader arm]);
-            state.stop();
-            assert([reader drain]);
-            assert(!reader.active && !reader.failed && pipe.submissions == 1);
-            assert(reader.completed == reader.enqueued && backend_closes == 0 && backend_reads == 0);
-        }
-        delayed_publication(-1);
-        delayed_publication(0);
-
-        for (int value : {-1, 0}) {
-            auto notifications = receiver();
-            configuration = value;
-            const auto started = Clock::now();
-            const auto deadline = started + std::chrono::milliseconds(15);
-            assert(!initial_configuration_ready(notifications, deadline));
-            assert(Clock::now() >= deadline && property_reads >= 2);
-            assert(Clock::now() - started < std::chrono::seconds(1));
-        }
-        for (int value : {1, 2}) {
-            auto notifications = receiver();
-            configuration = value;
-            assert(bool(initial_configuration_ready(notifications, Clock::now() + std::chrono::seconds(1))) == (value == 1));
-            assert(property_reads == 1);
-        }
-        {
-            auto notifications = receiver();
-            configuration = -1;
-            assert(!initial_configuration_ready(notifications, Clock::now()));
-            assert(property_reads == 1);
-        }
-        {
-            auto notifications = receiver();
-            configuration = -1;
-            auto timer = after(0.05, ^{ configuration = 1; });
-            assert(!initial_configuration_ready(notifications, Clock::now() + std::chrono::milliseconds(10)));
-            assert(configuration == -1); // A fresh 100 ms budget would incorrectly accept the timer.
-            remove_timer(timer);
-        }
-        {
-            auto notifications = receiver();
-            configuration = -1;
-            auto timer = after(0.005, ^{ stop_signal = SIGTERM; });
-            assert(!initial_configuration_ready(notifications, Clock::now() + std::chrono::seconds(1)));
-            assert(stop_signal == SIGTERM);
-            remove_timer(timer);
-        }
-        for (auto flag : {&Notifications::invalid, &Notifications::removed, &Notifications::sleeping}) {
-            auto notifications = receiver();
-            auto *state = &notifications;
-            configuration = -1;
-            auto timer = after(0.005, ^{ state->*flag = true; configuration = 1; });
-            assert(!initial_configuration_ready(notifications, Clock::now() + std::chrono::seconds(1)));
-            assert(notifications.*flag && configuration == 1);
-            remove_timer(timer);
-        }
+        reader_preserves_capture_and_recovers();
+        late_capture_and_resource_retry();
+        pipe_recovery_distinguishes_timeout_stall_and_invalid_handles();
+        notifications_keep_existing_and_ignore_duplicates();
+        owner_resets_failed_output_without_destroying_usb();
+        owner_reconnects_a_new_receiver_in_the_same_process();
+        owner_retains_usb_across_backend_failure_and_sleep();
     }
-    puts("receiver startup tests passed (fake registry/pipe; publication discovery, bounded wait and cleanup; no USB or input)");
+    puts("receiver startup tests passed (production owner/reader/capture; inert USB, registry, power, output and helper)");
 }

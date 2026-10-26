@@ -3,7 +3,6 @@
 #import <IOUSBHost/IOUSBHost.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
-#include "receiver_state.hpp"
 #include "log.hpp"
 #include "virtual_mouse_backend.h"
 #include "input_service.hpp"
@@ -14,192 +13,130 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <signal.h>
 #include <unistd.h>
 
 using Clock = std::chrono::steady_clock;
-using mc203se::ReceiverState;
 static volatile sig_atomic_t stop_signal;
 static void signal_stop(int number) { stop_signal = number; }
-
+static double monotonic_time() { return std::chrono::duration<double>(Clock::now().time_since_epoch()).count(); }
 static NSNumber *number(io_service_t service, CFStringRef key) {
-    id value = CFBridgingRelease(IORegistryEntryCreateCFProperty(service, key, NULL, 0));
+    id value = CFBridgingRelease(IORegistryEntryCreateCFProperty(service, key, nullptr, 0));
     return [value isKindOfClass:NSNumber.class] ? value : nil;
 }
-
 static CFMutableDictionaryRef receiver_match() {
-    CFMutableDictionaryRef match = IOServiceMatching("IOUSBHostDevice");
+    auto match = IOServiceMatching("IOUSBHostDevice");
     if (match) {
         CFDictionarySetValue(match, CFSTR("idVendor"), (__bridge CFNumberRef)@0xa8a5);
         CFDictionarySetValue(match, CFSTR("idProduct"), (__bridge CFNumberRef)@0x2255);
     }
     return match;
 }
-
 static BOOL is_receiver(io_service_t service) {
     return [number(service, CFSTR("idVendor")) isEqual:@0xa8a5] &&
         [number(service, CFSTR("idProduct")) isEqual:@0x2255];
 }
 
-// No strings, serial numbers or registry paths are read or logged.
-static unsigned receiver_count(io_service_t expected = IO_OBJECT_NULL) {
-    CFMutableDictionaryRef match = receiver_match();
-    if (!match) return UINT_MAX;
-    // Normal matching queries require completed driver matching. Count the same
-    // publication phase as our arrival notification, including early candidates.
-    IONotificationPortRef port = IONotificationPortCreate(kIOMainPortDefault);
-    if (!port) { CFRelease(match); return UINT_MAX; }
-    io_iterator_t iterator = IO_OBJECT_NULL;
-    kern_return_t status = IOServiceAddMatchingNotification(port, kIOFirstPublishNotification,
-        match, +[](void *, io_iterator_t) {}, nullptr, &iterator);
-    unsigned count = 0;
-    BOOL expected_found = expected == IO_OBJECT_NULL;
-    BOOL valid = status == KERN_SUCCESS && iterator != IO_OBJECT_NULL;
-    if (valid) {
-        io_service_t service;
-        while ((service = IOIteratorNext(iterator))) {
-            ++count;
-            if (expected && IOObjectIsEqualTo(expected, service)) expected_found = YES;
-            IOObjectRelease(service);
-        }
-        valid = IOIteratorIsValid(iterator);
-    }
-    // This port is never scheduled. Release the iterator before destroying the
-    // port; only the initial snapshot is used, with no asynchronous callbacks.
-    if (iterator) IOObjectRelease(iterator);
-    IONotificationPortDestroy(port);
-    return valid && expected_found ? count : UINT_MAX;
-}
-
 struct Registry {
     io_service_t services[3] = {};
-    uint64_t ids[3] = {};
     unsigned hid = 0;
-    unsigned interfaces = 0;
-    bool valid = false;
-    ~Registry() { for (io_service_t service : services) if (service) IOObjectRelease(service); }
+    ~Registry() { for (auto service : services) if (service) IOObjectRelease(service); }
 };
-
 static void read_registry(io_service_t device, Registry &state) {
     io_iterator_t children = IO_OBJECT_NULL;
-    if (IORegistryEntryGetChildIterator(device, kIOServicePlane, &children) != KERN_SUCCESS) return;
-    BOOL valid = YES;
-    io_service_t child;
-    while ((child = IOIteratorNext(children))) {
+    if (IORegistryEntryGetChildIterator(device, kIOServicePlane, &children) != KERN_SUCCESS || !children) return;
+    while (auto child = IOIteratorNext(children)) {
         if (!IOObjectConformsTo(child, "IOUSBHostInterface")) { IOObjectRelease(child); continue; }
-        ++state.interfaces;
         NSNumber *value = number(child, CFSTR("bInterfaceNumber"));
-        NSInteger index = value ? value.integerValue : -1;
-        if (index < 0 || index > 2 || state.services[index]) {
-            valid = NO;
-            IOObjectRelease(child);
-            continue;
-        }
+        const NSInteger index = value ? value.integerValue : -1;
+        if (index < 0 || index > 2 || state.services[index]) { IOObjectRelease(child); continue; }
         state.services[index] = child;
-        valid &= IORegistryEntryGetRegistryEntryID(child, &state.ids[index]) == KERN_SUCCESS && state.ids[index];
         io_iterator_t drivers = IO_OBJECT_NULL;
-        if (IORegistryEntryGetChildIterator(child, kIOServicePlane, &drivers) != KERN_SUCCESS) {
-            valid = NO;
-            continue;
-        }
-        io_service_t driver;
-        while ((driver = IOIteratorNext(drivers))) {
+        if (IORegistryEntryGetChildIterator(child, kIOServicePlane, &drivers) != KERN_SUCCESS || !drivers) continue;
+        while (auto driver = IOIteratorNext(drivers)) {
             if (IOObjectConformsTo(driver, "AppleUserHIDDevice") || IOObjectConformsTo(driver, "IOHIDDevice"))
                 state.hid |= 1u << index;
             IOObjectRelease(driver);
         }
-        valid &= IOIteratorIsValid(drivers);
         IOObjectRelease(drivers);
     }
-    valid &= IOIteratorIsValid(children);
     IOObjectRelease(children);
-    state.valid = valid;
-}
-
-static BOOL descriptors_match(IOUSBHostInterface *interface, unsigned expected) {
-    const IOUSBConfigurationDescriptor *configuration = interface.configurationDescriptor;
-    const IOUSBInterfaceDescriptor *descriptor = interface.interfaceDescriptor;
-    if (!configuration || !descriptor) {
-        mc203se::log("DESCRIPTOR_CHECK interface=%u configurationPresent=%d interfacePresent=%d",
-            expected, configuration != NULL, descriptor != NULL);
-        return NO;
-    }
-    unsigned length = CFSwapInt16LittleToHost(configuration->wTotalLength);
-    mc203se::ConfigurationCheck cache = mc203se::check_receiver_configuration((const uint8_t *)configuration, length);
-    BOOL property = mc203se::receiver_interface_matches((const uint8_t *)descriptor, sizeof(*descriptor), expected);
-    mc203se::log("DESCRIPTOR_CHECK interface=%u configurationLength=%u propertyValid=%d "
-        "propertyNumber=%u class=%u subclass=%u protocol=%u endpoints=%u cacheValid=%d "
-        "cacheFailure=%s cacheOffset=%zu cacheInterface=%u actual=%u", expected, length, property,
-        descriptor->bInterfaceNumber, descriptor->bInterfaceClass, descriptor->bInterfaceSubClass,
-        descriptor->bInterfaceProtocol, descriptor->bNumEndpoints, cache.failure == nullptr,
-        cache.failure ? cache.failure : "none", cache.offset, cache.interface_number, cache.actual);
-    return property && !cache.failure;
 }
 
 struct Notifications {
     io_service_t matched = IO_OBJECT_NULL;
-    bool invalid = false;
-    bool removed = false;
-    bool sleeping = false;
+    std::deque<io_service_t> arrivals;
+    bool removed = false, sleeping = false, rescan = false;
     io_connect_t power = IO_OBJECT_NULL;
-    long sleep_token = 0;
-};
-
-static void attached(void *context, io_iterator_t iterator) {
-    auto &state = *(Notifications *)context;
-    io_service_t service;
-    while ((service = IOIteratorNext(iterator))) {
-        if (!is_receiver(service)) { IOObjectRelease(service); continue; }
-        if (state.matched) {
-            state.invalid = true;
-            IOObjectRelease(service);
-        } else state.matched = service;
+    ~Notifications() {
+        if (matched) IOObjectRelease(matched);
+        for (auto service : arrivals) IOObjectRelease(service);
     }
-    if (!IOIteratorIsValid(iterator)) state.invalid = true;
+};
+static void attached(void *context, io_iterator_t iterator) {
+    auto &state = *static_cast<Notifications *>(context);
+    while (auto service = IOIteratorNext(iterator)) {
+        const bool duplicate = (state.matched && IOObjectIsEqualTo(state.matched, service)) ||
+            std::any_of(state.arrivals.begin(), state.arrivals.end(), [service](auto value) { return IOObjectIsEqualTo(value, service); });
+        if (!is_receiver(service) || duplicate) IOObjectRelease(service);
+        else state.arrivals.push_back(service);
+    }
+    if (!IOIteratorIsValid(iterator)) { IOIteratorReset(iterator); state.rescan = true; }
     CFRunLoopStop(CFRunLoopGetCurrent());
 }
-
 static void detached(void *context, io_iterator_t iterator) {
-    auto &state = *(Notifications *)context;
-    io_service_t service;
-    while ((service = IOIteratorNext(iterator))) {
+    auto &state = *static_cast<Notifications *>(context);
+    while (auto service = IOIteratorNext(iterator)) {
         if (state.matched && IOObjectIsEqualTo(state.matched, service)) state.removed = true;
+        std::erase_if(state.arrivals, [service](auto value) {
+            if (!IOObjectIsEqualTo(value, service)) return false;
+            IOObjectRelease(value); return true;
+        });
         IOObjectRelease(service);
     }
-    if (!IOIteratorIsValid(iterator)) state.invalid = true;
+    if (!IOIteratorIsValid(iterator)) { IOIteratorReset(iterator); state.rescan = true; }
     CFRunLoopStop(CFRunLoopGetCurrent());
 }
-
 static void power_changed(void *context, io_service_t, natural_t type, void *argument) {
-    auto &state = *(Notifications *)context;
-    if (type == kIOMessageCanSystemSleep) IOAllowPowerChange(state.power, (long)argument);
-    if (type == kIOMessageSystemWillSleep) {
-        state.sleeping = true;
-        state.sleep_token = (long)argument;
-        // Acknowledge after best-effort input release in the main cleanup path.
-        CFRunLoopStop(CFRunLoopGetCurrent());
-    }
+    auto &state = *static_cast<Notifications *>(context);
+    if (type == kIOMessageCanSystemSleep || type == kIOMessageSystemWillSleep)
+        IOAllowPowerChange(state.power, (long)argument);
+    if (type == kIOMessageSystemWillSleep) state.sleeping = true;
+    if (type == kIOMessageSystemHasPoweredOn) state.sleeping = false;
+    CFRunLoopStop(CFRunLoopGetCurrent());
 }
 
 @interface InputReader : NSObject
 @property IOUSBHostPipe *pipe;
 @property NSMutableData *buffer;
-@property ReceiverState *state;
 @property mc203se::InputService *inputService;
 @property BOOL active;
-@property BOOL failed;
+@property BOOL outputReady;
+@property BOOL outputFailed;
+@property BOOL awaitingRelease;
 @property unsigned enqueued;
 @property unsigned completed;
 @property unsigned reports;
 @property unsigned forwarded;
 @property unsigned discarded;
+@property double retryAt;
+@property IOReturn ioError;
 - (BOOL)arm;
 - (BOOL)drain;
+- (void)retry:(IOReturn)status;
 @end
-
 @implementation InputReader
+- (void)retry:(IOReturn)status {
+    self.ioError = status;
+    self.retryAt = monotonic_time() + .25;
+    self.awaitingRelease = YES;
+    self.outputReady = NO;
+    self.outputFailed = YES;
+    mc203se::log("INPUT_RETRY status=%08x", status);
+}
 - (BOOL)arm {
-    if (!self.active || self.failed || stop_signal) return NO;
+    if (!self.active || stop_signal || self.completed != self.enqueued || monotonic_time() < self.retryAt) return NO;
     __weak InputReader *weak = self;
     NSError *error = nil;
     BOOL queued = [self.pipe enqueueIORequestWithData:self.buffer completionTimeout:0 error:&error
@@ -207,341 +144,271 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
             InputReader *reader = weak;
             if (!reader) return;
             ++reader.completed;
-            if (!reader.active) {
-                if (status != kIOReturnSuccess && status != kIOReturnAborted) reader.failed = YES;
+            if (!reader.active) return;
+            if (status != kIOReturnSuccess) {
+                // Failed USB requests are retried by the owner loop. Neither a
+                // transient read error nor backend loss releases USB ownership.
+                [reader retry:status];
                 return;
             }
-            if (status != kIOReturnSuccess || length != 8 || !native_mouse_ready()) {
-                mc203se::log("INPUT_FAILED status=%08x length=%lu", status, (unsigned long)length);
-                reader.failed = YES;
+            const auto *bytes = static_cast<const uint8_t *>(reader.buffer.bytes);
+            ++reader.reports;
+            if (length != 8 || bytes[1] || (bytes[0] & ~31u)) {
+                ++reader.discarded; // No safe decode; the next correct frame remains usable.
+            } else if (!reader.outputReady || (reader.awaitingRelease && bytes[0])) {
+                reader.awaitingRelease = YES;
+                ++reader.discarded;
             } else {
-                ++reader.reports;
-                const uint8_t *bytes = (const uint8_t *)reader.buffer.bytes;
-                BOOL awaiting_release = reader.state->phase() == ReceiverState::Phase::awaiting_release;
-                ReceiverState::Frame action = reader.state->report(bytes, length);
-                if (action == ReceiverState::Frame::discard) ++reader.discarded;
-                if (action == ReceiverState::Frame::fault) reader.failed = YES;
-                if (action == ReceiverState::Frame::forward) {
-                    if (reader.inputService->report(bytes, length)) ++reader.forwarded;
-                    else reader.failed = YES;
-                    if (!reader.failed && awaiting_release)
-                        mc203se::log("STATE forwarding nativeConsumptionAck=unavailable");
+                if (reader.inputService->report(bytes, length)) {
+                    ++reader.forwarded;
+                    if (reader.awaitingRelease) mc203se::log("STATE forwarding");
+                    reader.awaitingRelease = NO;
+                } else {
+                    reader.outputReady = NO;
+                    reader.outputFailed = YES;
+                    reader.awaitingRelease = YES;
                 }
-            }
-            if (reader.failed) {
-                reader.active = NO;
-                reader.state->stop();
-                // Backend shutdown can wait for IPC. Request owner cleanup
-                // after this completion returns.
-                CFRunLoopStop(CFRunLoopGetCurrent());
-                return;
             }
             [reader arm];
         }];
     if (queued) ++self.enqueued;
-    else { self.failed = YES; mc203se::log("INPUT_ENQUEUE_FAILED"); }
+    else {
+        [self retry:error ? IOReturn(error.code) : kIOReturnError];
+    }
     return queued;
 }
 - (BOOL)drain {
     self.active = NO;
+    self.outputReady = NO;
     if (!self.pipe) return YES;
     NSError *error = nil;
-    BOOL aborted = [self.pipe abortWithError:&error];
-    auto deadline = Clock::now() + std::chrono::seconds(2);
+    [self.pipe abortWithError:&error];
+    const auto deadline = Clock::now() + std::chrono::seconds(2);
     while (self.completed < self.enqueued && Clock::now() < deadline)
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
-    BOOL drained = self.completed == self.enqueued;
-    mc203se::log("INPUT_CLOSED aborted=%d drained=%d reports=%u forwarded=%u heldFramesDiscarded=%u",
-        aborted, drained, self.reports, self.forwarded, self.discarded);
-    return aborted && drained;
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, .01, false);
+    return self.completed == self.enqueued;
 }
 @end
 
-static BOOL initial_configuration_ready(Notifications &notifications, Clock::time_point deadline) {
-    NSNumber *initial = number(notifications.matched, CFSTR("kUSBCurrentConfiguration"));
-    if ([initial isEqual:@1]) return YES;
-    NSNumber *configuration = initial;
-    // All three interfaces are already held. Allow only initial publication
-    // (absent or zero) to finish within the acquisition's existing time budget.
-    while ((!configuration || [configuration isEqual:@0]) && !stop_signal &&
-           !notifications.invalid && !notifications.removed && !notifications.sleeping) {
-        const double remaining = std::chrono::duration<double>(deadline - Clock::now()).count();
-        if (remaining <= 0) break;
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, std::min(0.001, remaining), false);
-        configuration = number(notifications.matched, CFSTR("kUSBCurrentConfiguration"));
+// USB ownership outlives backend and user-helper connections. Only unplug or
+// actual interface invalidation requires discarding these handles.
+struct Capture {
+    IOUSBHostDevice *device = nil;
+    IOUSBHostInterface *interfaces[3] = {};
+    InputReader *reader = nil;
+    bool configured = false;
+    double retry_at = 0;
+    ~Capture() { close(); }
+    void close_interfaces() {
+        if (reader) { [reader drain]; reader = nil; }
+        for (int i = 2; i >= 0; --i) {
+            if (interfaces[i]) [interfaces[i] destroy];
+            interfaces[i] = nil;
+        }
     }
-    BOOL ready = [configuration isEqual:@1] && !stop_signal &&
-        !notifications.invalid && !notifications.removed && !notifications.sleeping;
-    mc203se::log("INITIAL_CONFIGURATION ready=%d initialPresent=%d initialValue=%lld "
-        "configurationPresent=%d configurationValue=%lld", ready, initial != nil, initial.longLongValue,
-        configuration != nil, configuration.longLongValue);
-    return ready;
-}
-
-static BOOL ownership_valid(Notifications &notifications, uint64_t parent, const uint64_t expected[3]) {
-    unsigned count = receiver_count(notifications.matched);
-    if (notifications.invalid || notifications.removed || notifications.sleeping || count != 1) {
-        mc203se::log("OWNERSHIP_FAILED receiverCount=%u notificationsInvalid=%d removed=%d sleeping=%d",
-            count, notifications.invalid, notifications.removed, notifications.sleeping);
-        return NO;
+    void close() {
+        close_interfaces();
+        if (device) [device destroy];
+        device = nil; configured = false; retry_at = 0;
     }
-    uint64_t current = 0;
-    BOOL identity = IORegistryEntryGetRegistryEntryID(notifications.matched, &current) == KERN_SUCCESS && current == parent;
-    NSNumber *configuration = number(notifications.matched, CFSTR("kUSBCurrentConfiguration"));
-    if (!identity || ![configuration isEqual:@1]) {
-        mc203se::log("OWNERSHIP_FAILED sameParent=%d configurationPresent=%d configurationValue=%lld",
-            identity, configuration != nil, configuration.longLongValue);
-        return NO;
+    void recover_pipe() {
+        if (!reader || !reader.ioError || monotonic_time() < reader.retryAt) return;
+        const auto status = reader.ioError;
+        reader.ioError = kIOReturnSuccess;
+        if (status == kIOReturnNoDevice || status == kIOReturnNotOpen || status == kIOReturnNotAttached) {
+            close_interfaces();
+            retry_at = monotonic_time() + .25;
+        } else if (status != kIOReturnTimeout) {
+            // IOUSBHost halts interrupt pipes after non-timeout errors. Clear
+            // the endpoint before rearming; retrying a halted pipe is ineffective.
+            NSError *error = nil;
+            if (![reader.pipe clearStallWithError:&error]) {
+                reader.ioError = status;
+                reader.retryAt = monotonic_time() + 1;
+            }
+        }
     }
-    Registry state;
-    read_registry(notifications.matched, state);
-    unsigned unchanged = 0;
-    for (unsigned i = 0; i < 3; ++i) if (expected[i] && expected[i] == state.ids[i]) unchanged |= 1u << i;
-    BOOL valid = state.valid && state.interfaces == 3 && state.hid == 0 && unchanged == 7;
-    if (!valid) mc203se::log("OWNERSHIP_FAILED registryReadable=%d interfaces=%u hidMask=%u unchangedInterfaceMask=%u",
-        state.valid, state.interfaces, state.hid, unchanged);
-    return valid;
-}
+    bool acquire(io_service_t service) {
+        if (reader) return true;
+        if (monotonic_time() < retry_at) return false;
+        if (device && !configured) {
+            NSError *error = nil;
+            configured = [device configureWithValue:1 matchInterfaces:NO error:&error];
+            if (!configured) { retry_at = monotonic_time() + 1; return false; }
+            mc203se::log("USB_CONFIGURED value=1 matchInterfaces=0");
+        }
+        Registry registry;
+        read_registry(service, registry);
+        bool open_failed = false;
+        for (unsigned i = 0; i < 3; ++i) {
+            if (interfaces[i] || !registry.services[i]) continue;
+            NSError *error = nil;
+            interfaces[i] = [[IOUSBHostInterface alloc] initWithIOService:registry.services[i]
+                options:IOUSBHostObjectInitOptionsNone queue:dispatch_get_main_queue() error:&error interestHandler:nil];
+            if (!interfaces[i]) { open_failed = true; break; }
+        }
+        if (open_failed && !device) {
+            // The early path remains control-write-free. If another driver got
+            // there first, capture the target instead of refusing an already-bound device.
+            close_interfaces();
+            NSError *error = nil;
+            device = [[IOUSBHostDevice alloc] initWithIOService:service
+                options:IOUSBHostObjectInitOptionsDeviceCapture queue:dispatch_get_main_queue() error:&error interestHandler:nil];
+            mc203se::log("USB_LATE_CAPTURE accepted=%d priorHidMask=%u code=%ld", device != nil, registry.hid, (long)error.code);
+            retry_at = monotonic_time() + (device ? 0 : 1);
+            return false;
+        }
+        if (open_failed) { retry_at = monotonic_time() + 1; return false; }
+        for (auto interface : interfaces) if (!interface) return false;
+        NSError *error = nil;
+        auto pipe = [interfaces[0] copyPipeWithAddress:0x81 error:&error];
+        if (!pipe) { retry_at = monotonic_time() + 1; return false; }
+        reader = [InputReader new];
+        reader.pipe = pipe;
+        reader.buffer = [NSMutableData dataWithLength:8];
+        reader.active = YES; reader.awaitingRelease = YES;
+        mc203se::log("STATE acquired lateCapture=%d", device != nil);
+        return true;
+    }
+};
 
 static int check() {
-    unsigned count = receiver_count();
-    if (count == UINT_MAX) { mc203se::log("CHECK registryReadFailed=1"); return 5; }
-    mc203se::log("CHECK receiverCount=%u usbOpened=0 backendOpened=0 rootRequiredForRun=1", count);
-    if (count != 1) return count > 1 ? 4 : 0;
-    CFMutableDictionaryRef match = receiver_match();
+    auto match = receiver_match();
     if (!match) return 5;
-    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, match);
-    if (!service) return 5;
-    Registry state;
-    read_registry(service, state);
-    BOOL configuration = [number(service, CFSTR("kUSBCurrentConfiguration")) isEqual:@1];
-    mc203se::log("CHECK topologyReadable=%d interfaces=%u hidMask=%u configurationOne=%d "
-        "startupAction=wait-for-fresh-replug", state.valid, state.interfaces, state.hid, configuration);
-    IOObjectRelease(service);
-    return state.valid ? 0 : 5;
+    io_iterator_t iterator = IO_OBJECT_NULL;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, match, &iterator) != KERN_SUCCESS) return 5;
+    unsigned count = 0;
+    if (iterator) {
+        while (auto service = IOIteratorNext(iterator)) { ++count; IOObjectRelease(service); }
+        IOObjectRelease(iterator);
+    }
+    mc203se::log("CHECK receiverCount=%u usbOpened=0 backendOpened=0 startupAction=acquire-existing-or-new", count);
+    return 0;
 }
-
 static int run(double run_for) {
-    if (getuid() != 0 || geteuid() != 0) { mc203se::log("ROOT_REQUIRED usbOpened=0 backendOpened=0"); return 3; }
-    signal(SIGINT, signal_stop);
-    signal(SIGTERM, signal_stop);
-    signal(SIGPIPE, signal_stop);
-    auto began = Clock::now();
-    auto expired = [&] { return run_for > 0 && std::chrono::duration<double>(Clock::now() - began).count() >= run_for; };
+    if (getuid() != 0 || geteuid() != 0) { mc203se::log("ROOT_REQUIRED"); return 3; }
+    signal(SIGINT, signal_stop); signal(SIGTERM, signal_stop); signal(SIGPIPE, SIG_IGN);
+    const auto started = Clock::now();
+    auto expired = [&] { return run_for > 0 && std::chrono::duration<double>(Clock::now() - started).count() >= run_for; };
     Notifications notifications;
-    ReceiverState state;
-    IOUSBHostInterface *held[3] = {nil, nil, nil};
-    uint64_t ids[3] = {}, parent = 0;
-    InputReader *reader = nil;
-    IONotificationPortRef port = NULL, power_port = NULL;
-    CFRunLoopSourceRef source = NULL, power_source = NULL;
+    Capture capture;
+    IONotificationPortRef port = nullptr, power_port = nullptr;
     io_iterator_t added = IO_OBJECT_NULL, removed = IO_OBJECT_NULL;
     io_object_t power_notifier = IO_OBJECT_NULL;
-    BOOL backend_started = NO;
     std::unique_ptr<mc203se::InputService> input_service;
-    CFRunLoopTimerRef input_timer = nullptr;
-    __block BOOL input_service_failed = NO;
-    const char *reason = "startup-failed";
-    int result = 5;
-    @try {
-        do {
-            backend_started = YES;
-            if (!native_mouse_open(10.0) || !native_mouse_ready()) { reason = "backend-not-ready"; break; }
-            input_service = std::make_unique<mc203se::InputService>(
-                +[](const uint8_t *bytes, size_t size) { return native_mouse_report(bytes, size) != 0; });
-            auto *service_ptr = input_service.get();
-            input_timer = CFRunLoopTimerCreateWithHandler(nullptr, CFAbsoluteTimeGetCurrent(), 1.0 / 120, 0, 0,
-                ^(CFRunLoopTimerRef) {
-                    try { if (!service_ptr->poll()) input_service_failed = YES; }
-                    catch (const std::exception &) { input_service_failed = YES; }
-                });
-            if (!input_timer) { reason = "input-service-timer-unavailable"; break; }
-            CFRunLoopAddTimer(CFRunLoopGetCurrent(), input_timer, kCFRunLoopDefaultMode);
-            if (stop_signal || expired()) { reason = "stopped-before-capture"; result = 0; break; }
-            notifications.power = IORegisterForSystemPower(&notifications, &power_port, power_changed, &power_notifier);
-            if (!notifications.power || !power_port) { reason = "power-notification-failed"; break; }
-            power_source = IONotificationPortGetRunLoopSource(power_port);
-            if (!power_source) { reason = "power-source-failed"; break; }
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), power_source, kCFRunLoopDefaultMode);
-            port = IONotificationPortCreate(kIOMainPortDefault);
-            if (!port) { reason = "usb-notification-failed"; break; }
-            source = IONotificationPortGetRunLoopSource(port);
-            if (!source) { reason = "usb-source-failed"; break; }
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
-            CFMutableDictionaryRef addition_match = receiver_match(), removal_match = receiver_match();
-            if (!addition_match || !removal_match) {
-                if (addition_match) CFRelease(addition_match);
-                if (removal_match) CFRelease(removal_match);
-                reason = "matching-dictionary-failed"; break;
-            }
-            // First-match arrives after driver probing. Observe publication earlier
-            // and retain the strict ownership checks below.
-            kern_return_t status = IOServiceAddMatchingNotification(port, kIOFirstPublishNotification,
-                addition_match, attached, &notifications, &added);
-            if (status != KERN_SUCCESS) { CFRelease(removal_match); reason = "attach-notification-failed"; break; }
-            status = IOServiceAddMatchingNotification(port, kIOTerminatedNotification,
-                removal_match, detached, &notifications, &removed);
-            if (status != KERN_SUCCESS) { reason = "detach-notification-failed"; break; }
-            // Enumerating to the end arms both notifications. Existing devices are deliberately ignored.
-            unsigned existing = 0;
-            io_service_t service;
-            while ((service = IOIteratorNext(added))) { ++existing; IOObjectRelease(service); }
-            while ((service = IOIteratorNext(removed))) IOObjectRelease(service);
-            if (!IOIteratorIsValid(added) || !IOIteratorIsValid(removed)) { reason = "notification-iterator-invalid"; break; }
-            mc203se::log("%s attachNotification=first-publish",
-                existing ? "STATE needs-replug reason=receiver-already-connected" : "STATE waiting-for-receiver");
-            input_service->receiver_state(existing ? "needs-replug" : "waiting-for-receiver");
-            while (!notifications.matched && !notifications.invalid && !notifications.sleeping && !stop_signal && !expired()) {
-                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
-                if (!native_mouse_ready()) break;
-            }
-            if (stop_signal || expired()) { reason = "stopped-while-waiting"; result = 0; break; }
-            if (notifications.sleeping) { reason = "system-sleep"; break; }
-            if (!native_mouse_ready()) { reason = "backend-lost-while-waiting"; break; }
-            const unsigned published_count = receiver_count(notifications.matched);
-            mc203se::log("ACQUISITION_CANDIDATE present=%d notificationInvalid=%d removed=%d publishedCount=%u",
-                notifications.matched != IO_OBJECT_NULL, notifications.invalid, notifications.removed, published_count);
-            if (!notifications.matched || notifications.invalid || notifications.removed || published_count != 1) {
-                reason = "receiver-not-unique-or-notification-failed"; break;
-            }
-            if (!state.begin(native_mouse_ready()) || !is_receiver(notifications.matched) ||
-                ![number(notifications.matched, CFSTR("bcdDevice")) isEqual:@0x0100] ||
-                IORegistryEntryGetRegistryEntryID(notifications.matched, &parent) != KERN_SUCCESS || !parent) {
-                reason = "receiver-acquisition-unavailable"; break;
-            }
-            unsigned held_mask = 0;
-            unsigned observed_interfaces = 0, observed_hid = 0, invalid_scans = 0;
-            BOOL registry_readable = NO;
-            BOOL acquisition_valid = YES;
-            auto acquisition_deadline = Clock::now() + std::chrono::milliseconds(100);
-            while (held_mask != 7 && !stop_signal && Clock::now() < acquisition_deadline) {
-                Registry observed;
-                read_registry(notifications.matched, observed);
-                observed_interfaces = observed.interfaces;
-                observed_hid = observed.hid;
-                registry_readable = observed.valid;
-                if (!observed.valid) { ++invalid_scans; usleep(500); continue; }
-                if (observed.hid) { acquisition_valid = NO; reason = "native-hid-already-bound-needs-replug"; break; }
-                for (unsigned i = 0; i < 3; ++i) {
-                    if (held[i] && ids[i] != observed.ids[i]) {
-                        acquisition_valid = NO;
-                        reason = "held-interface-identity-changed-needs-replug";
-                    }
-                    if (!acquisition_valid || held[i] || !observed.services[i]) continue;
-                    NSError *error = nil;
-                    held[i] = [[IOUSBHostInterface alloc] initWithIOService:observed.services[i] options:0
-                        queue:dispatch_get_main_queue() error:&error interestHandler:nil];
-                    if (!held[i]) {
-                        acquisition_valid = NO;
-                        mc203se::log("INTERFACE_OPEN_FAILED interface=%u errorCode=%ld", i, (long)error.code);
-                        reason = "interface-open-failed-needs-replug";
-                        break;
-                    }
-                    ids[i] = observed.ids[i];
-                    held_mask |= 1u << i;
-                }
-                if (!acquisition_valid) break;
-                if (held_mask != 7) usleep(500);
-            }
-            if (stop_signal || expired()) { reason = "stopped-during-acquisition"; result = 0; break; }
-            mc203se::log("ACQUISITION heldMask=%u observedInterfaces=%u hidMask=%u registryReadable=%d invalidScans=%u",
-                held_mask, observed_interfaces, observed_hid, registry_readable, invalid_scans);
-            if (!acquisition_valid || held_mask != 7) {
-                if (acquisition_valid) reason = "early-interface-acquisition-incomplete-needs-replug";
-                break;
-            }
-            BOOL descriptors_valid = YES;
-            for (unsigned i = 0; i < 3; ++i) descriptors_valid &= descriptors_match(held[i], i);
-            if (!descriptors_valid) { reason = "cached-descriptor-validation-failed-needs-replug"; break; }
-            BOOL configuration_ready = initial_configuration_ready(notifications, acquisition_deadline);
-            if (stop_signal || expired()) { reason = "stopped-during-acquisition"; result = 0; break; }
-            if (!configuration_ready) { reason = "initial-configuration-not-ready-needs-replug"; break; }
-            if (!ownership_valid(notifications, parent, ids)) { reason = "acquisition-ownership-lost-needs-replug"; break; }
-            if (!state.acquired(held_mask, 0, true)) { reason = "acquisition-state-invalid"; break; }
-            NSError *error = nil;
-            reader = [InputReader new];
-            reader.state = &state;
-            reader.inputService = input_service.get();
-            reader.pipe = [held[0] copyPipeWithAddress:0x81 error:&error];
-            if (!reader.pipe) { reason = "input-pipe-unavailable"; break; }
-            reader.buffer = [NSMutableData dataWithLength:8];
-            reader.active = YES;
-            if (![reader arm]) { reason = "input-read-unavailable"; break; }
-            mc203se::log("STATE acquired forwardingGate=awaiting-all-buttons-released usbControlsSent=0");
-            input_service->receiver_state("acquired");
-            while (!stop_signal && !expired()) {
-                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
-                if (notifications.sleeping) { reason = "system-sleep"; break; }
-                if (reader.failed || !native_mouse_ready()) { reason = "input-or-backend-failed"; break; }
-                if (input_service_failed) { reason = "input-service-failed"; break; }
-                if (state.phase() == ReceiverState::Phase::forwarding) input_service->receiver_state("forwarding");
-                if (!ownership_valid(notifications, parent, ids)) { reason = "receiver-removed-or-ownership-lost"; break; }
-                if (ferror(stdout)) { reason = "output-log-failed"; break; }
-            }
-            if (stop_signal || expired()) { reason = stop_signal ? "signal" : "run-for-completed"; result = 0; }
-        } while (NO);
-    } @catch (NSException *exception) {
-        (void)exception;
-        reason = "usb-exception";
-    } @finally {
-        alarm(15);
-        if (input_timer) { CFRunLoopTimerInvalidate(input_timer); CFRelease(input_timer); }
+    bool backend_started = false, output_ready = false;
+    double reconnect_at = 0;
+    const char *last_state = "";
+    auto state = [&](const char *value) {
+        if (strcmp(last_state, value)) { mc203se::log("STATE %s", value); last_state = value; }
+        if (input_service) input_service->receiver_state(value);
+    };
+    auto reset_output = [&] {
+        if (capture.reader) { capture.reader.outputReady = NO; capture.reader.awaitingRelease = YES; capture.reader.inputService = nullptr; }
         if (input_service) input_service->stop();
-        state.stop();
-        if (reader) reader.active = NO;
-        mc203se::log("STATE stopping reason=%s signal=%d cleanupBestEffort=1", reason, stop_signal);
-        if (backend_started) native_mouse_close();
-        @try { if (reader && ![reader drain]) result = 5; }
-        @catch (NSException *exception) { (void)exception; result = 5; mc203se::log("INPUT_DRAIN_FAILED"); }
-        BOOL held_any = NO;
-        for (int i = 2; i >= 0; --i) {
-            if (!held[i]) continue;
-            held_any = YES;
-            @try { [held[i] destroy]; }
-            @catch (NSException *exception) { (void)exception; result = 5; mc203se::log("INTERFACE_CLOSE_FAILED"); }
-            held[i] = nil;
+        input_service.reset();
+        native_mouse_close();
+        backend_started = output_ready = false;
+        reconnect_at = monotonic_time() + 1;
+    };
+    int result = 0;
+    @try {
+        // Register USB before starting output transport. An output service that
+        // is unavailable must never make us miss the insertion callback.
+        port = IONotificationPortCreate(kIOMainPortDefault);
+        if (!port) return 5;
+        if (!IONotificationPortGetRunLoopSource(port)) return 5;
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), IONotificationPortGetRunLoopSource(port), kCFRunLoopDefaultMode);
+        if (IOServiceAddMatchingNotification(port, kIOFirstPublishNotification, receiver_match(), attached, &notifications, &added) ||
+            IOServiceAddMatchingNotification(port, kIOTerminatedNotification, receiver_match(), detached, &notifications, &removed)) return 5;
+        attached(&notifications, added); // Includes a receiver already connected at startup.
+        detached(&notifications, removed);
+        notifications.power = IORegisterForSystemPower(&notifications, &power_port, power_changed, &power_notifier);
+        if (power_port && IONotificationPortGetRunLoopSource(power_port))
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), IONotificationPortGetRunLoopSource(power_port), kCFRunLoopDefaultMode);
+        while (!stop_signal && !expired()) {
+            @autoreleasepool {
+                if (notifications.rescan) {
+                    notifications.rescan = false;
+                    attached(&notifications, added); detached(&notifications, removed);
+                }
+                if (notifications.removed) {
+                    if (capture.reader) capture.reader.outputReady = NO;
+                    reset_output(); capture.close();
+                    IOObjectRelease(notifications.matched); notifications.matched = IO_OBJECT_NULL;
+                    notifications.removed = false;
+                }
+                if (notifications.sleeping) {
+                    if (backend_started || input_service) reset_output();
+                    state("sleeping");
+                } else {
+                    if (!notifications.matched && !notifications.arrivals.empty()) {
+                        notifications.matched = notifications.arrivals.front(); notifications.arrivals.pop_front();
+                    }
+                    if (capture.reader && capture.reader.outputFailed) {
+                        capture.reader.outputFailed = NO; reset_output();
+                    } else if (backend_started && native_mouse_failed()) reset_output();
+                    capture.recover_pipe();
+                    if (notifications.matched) capture.acquire(notifications.matched);
+                    if (!backend_started && monotonic_time() >= reconnect_at) {
+                        backend_started = native_mouse_start();
+                        if (!backend_started) reconnect_at = monotonic_time() + 1;
+                    }
+                    const bool ready = backend_started && native_mouse_ready();
+                    if (ready && !input_service) {
+                        input_service = std::make_unique<mc203se::InputService>(
+                            +[](const uint8_t *p, size_t n) { return native_mouse_report(p, n) != 0; });
+                        const uint8_t released[8] = {};
+                        if (!native_mouse_report(released, sizeof(released))) reset_output();
+                    }
+                    output_ready = ready && input_service != nullptr;
+                    if (input_service && !input_service->poll()) reset_output();
+                    if (capture.reader) {
+                        capture.reader.inputService = input_service.get();
+                        capture.reader.outputReady = output_ready;
+                        [capture.reader arm];
+                    }
+                    state(!notifications.matched ? "waiting-for-receiver" : !capture.reader ? "acquiring" :
+                        !output_ready ? "waiting-for-backend" : capture.reader.awaitingRelease ? "acquired" : "forwarding");
+                }
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0 / 120, false);
+            }
         }
-        if (held_any && notifications.matched && !notifications.removed) {
-            Registry released;
-            read_registry(notifications.matched, released);
-            BOOL restored = released.valid && released.interfaces == 3 && released.hid == 7;
-            mc203se::log("STATE %s nativeClicks=unverified automaticReset=0",
-                restored ? "native-hid-bindings-observed" : "needs-replug");
-        }
-        if (notifications.sleeping) IOAllowPowerChange(notifications.power, notifications.sleep_token);
+    } @catch (NSException *exception) {
+        (void)exception; mc203se::log("USB_EXCEPTION"); result = 5;
+    } @finally {
+        if (capture.reader) capture.reader.active = NO;
+        reset_output(); capture.close();
         if (added) IOObjectRelease(added);
         if (removed) IOObjectRelease(removed);
-        if (source) CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
-        if (port) IONotificationPortDestroy(port);
+        if (port) {
+            if (auto source = IONotificationPortGetRunLoopSource(port)) CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+            IONotificationPortDestroy(port);
+        }
         if (power_notifier) IODeregisterForSystemPower(&power_notifier);
-        if (power_source) CFRunLoopRemoveSource(CFRunLoopGetCurrent(), power_source, kCFRunLoopDefaultMode);
+        if (power_port) {
+            if (auto source = IONotificationPortGetRunLoopSource(power_port)) CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
+            IONotificationPortDestroy(power_port);
+        }
         if (notifications.power) IOServiceClose(notifications.power);
-        if (power_port) IONotificationPortDestroy(power_port);
-        if (notifications.matched) IOObjectRelease(notifications.matched);
-        alarm(0);
     }
     mc203se::log("END status=%d", result);
     return result;
 }
-
 int main(int argc, char **argv) {
     @autoreleasepool {
-        setbuf(stdout, NULL);
         if (argc == 1 || (argc == 2 && strcmp(argv[1], "--check") == 0)) return check();
-        if (argc == 2 && strcmp(argv[1], "--help") == 0) {
+        if (argc == 2 && !strcmp(argv[1], "--help")) {
             puts("Usage: mc203se-receiver --check | --run [--run-for SECONDS]\n"
-                "--check reads the USB registry only. --run requires root and fresh receiver insertion.\n"
-                "A capture ends on unplug, sleep or fault with status 5; signal/duration stop returns 0.");
+                 "--check is read-only. --run requires root and handles existing/new receivers.\n"
+                 "The service remains running across unplug, sleep and output reconnection.");
             return 0;
         }
+        if ((argc != 2 && argc != 4) || strcmp(argv[1], "--run")) return 2;
         double duration = 0;
-        if (argc != 2 && argc != 4) return 2;
-        if (strcmp(argv[1], "--run") != 0) return 2;
         if (argc == 4) {
-            if (strcmp(argv[2], "--run-for") != 0) return 2;
-            char *end = NULL;
-            errno = 0;
-            duration = strtod(argv[3], &end);
+            if (strcmp(argv[2], "--run-for")) return 2;
+            char *end = nullptr; errno = 0; duration = strtod(argv[3], &end);
             if (errno || !end || *end || !std::isfinite(duration) || duration < 1 || duration > 86400) return 2;
         }
         return run(duration);

@@ -125,7 +125,7 @@ class Session {
     std::vector<Client> clients_;
     double reconnect_at_ = 0, context_at_ = 0;
     uint32_t last_ready_ = UINT32_MAX;
-    bool action_failed_ = false, permission_failed_ = false, pointer_configured_ = false;
+    bool pointer_configured_ = false;
     bool permission_ = false;
     double permission_at_ = 0;
     std::string checked_revision_, capability_error_;
@@ -143,10 +143,9 @@ class Session {
         const bool removed = pointer_.device_removed();
         error_ = (removed || effects_.error().empty()) ? pointer_.error() : effects_.error();
         pointer_.stop(); pointer_configured_ = false; effects_.cancel();
-        // Device replacement is a lifecycle boundary, not an action failure.
-        // ready() must select a unique current device again before rearming.
-        action_failed_ = !removed;
-        permission_failed_ = !accessibility_allowed();
+        // A failed input interval is cancelled, never replayed. Readiness may
+        // be rebuilt on the next poll through the normal source/permission gates.
+        if (pending_) pending_->preparing = pending_->prepared = false;
         ContextWire context{0};
         receiver_.send(MessageType::context, bytes(context));
         last_ready_ = 0;
@@ -178,7 +177,7 @@ class Session {
                 disconnected(); break;
             }
             active_ = pending_->config; active_source_ = pending_->source; active_revision_ = pending_->revision;
-            pending_.reset(); error_.clear(); action_failed_ = permission_failed_ = false;
+            pending_.reset(); error_.clear();
             try { save_config(active_source_, state_directory_); }
             catch (const std::exception &error) { error_ = error.what(); }
             break;
@@ -234,17 +233,17 @@ class Session {
                 else if (messages[0].type == MessageType::client_capabilities && messages[0].payload.empty()) reply = capabilities_value();
                 else if (messages[0].type == MessageType::client_permissions && messages[0].payload.empty()) reply = request_permissions();
                 else if (messages[0].type == MessageType::client_apply) {
-                    if (pending_ && !active_source_.empty() && !action_failed_)
+                    if (pending_ && !active_source_.empty() && last_ready_ != 0)
                         throw std::runtime_error("A configuration is pending; wait for it to become active");
                     if (!receiver_.connected()) throw std::runtime_error("Receiver service is unavailable; configuration was not applied");
                     Pending next(messages[0].payload);
                     const auto problem = capability_problem(next.config, effects_, true);
                     if (!problem.empty()) throw std::runtime_error(problem);
-                    // Initial permission waits and failed updates may be retried.
+                    // Initial waits and currently unavailable updates may be replaced.
                     // Validate first, then discard the receiver's old handshake
                     // through the existing disconnect path before sending a new one.
                     if (pending_) disconnected();
-                    error_.clear(); action_failed_ = permission_failed_ = false;
+                    error_.clear();
                     pending_ = std::move(next);
                     checked_revision_.clear();
                     reply = @{@"ok": @YES, @"state": @"pending", @"revision": @(pending_->revision.c_str())};
@@ -273,14 +272,10 @@ public:
         if (time >= permission_at_) {
             permission_at_ = time + .5;
             bool permission = accessibility_allowed();
-            if (permission != permission_) checked_revision_.clear();
+            if (permission != permission_ || !capability_error_.empty()) checked_revision_.clear();
             if (!permission && permission_ && pointer_configured_ && needs_event_output(active_)) {
                 effect_failure();
                 error_ = "Accessibility/event-posting permission is unavailable";
-            }
-            if (permission && permission_failed_) {
-                action_failed_ = permission_failed_ = false;
-                error_.clear();
             }
             permission_ = permission;
         }
@@ -300,7 +295,7 @@ public:
         // CG callbacks and action handlers take their own timestamps. Tick with
         // fresh time after input handling so recognition cannot run backwards.
         const bool input_failed = !pointer_.tick(clock_()) || !effects_.tick(clock_());
-        if (input_failed && !action_failed_) effect_failure();
+        if (input_failed) effect_failure();
         if (receiver_.connected()) {
             const Config &candidate = pending_ ? pending_->config : active_;
             const std::string &revision = pending_ ? pending_->revision : active_revision_;
@@ -310,7 +305,7 @@ public:
             }
             // Keep readiness withdrawn for the whole failure poll. The root
             // must suppress old held markers before a fresh binding is used.
-            const bool ready = !input_failed && (pending_ || !active_revision_.empty()) && !action_failed_ && capability_error_.empty() &&
+            const bool ready = !input_failed && (pending_ || !active_revision_.empty()) && capability_error_.empty() &&
                 (!needs_event_output(candidate) || permission_) && pointer_.ready(candidate);
             if (!capability_error_.empty()) error_ = capability_error_;
             else if (!ready && !pointer_.error().empty()) error_ = pointer_.error();
@@ -322,6 +317,7 @@ public:
                 // Context 0 can force marker releases in the receiver. Cancel
                 // recognition first; those releases must not complete actions.
                 pointer_.stop(); pointer_configured_ = false; effects_.cancel();
+                if (pending_) pending_->preparing = pending_->prepared = false;
             }
             if (uint32_t(ready) != last_ready_ || time - context_at_ >= 0.5) {
                 ContextWire context{uint32_t(ready)};

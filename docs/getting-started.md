@@ -73,11 +73,13 @@ Keep the mouse in 2.4 GHz mode. Check readiness from the source checkout:
 sh scripts/status.sh
 ```
 
-Wait for `STATE needs-replug` or `STATE waiting-for-receiver`, then reinsert the
-receiver. Release every mouse button and move slightly. `STATE forwarding`
-confirms input forwarding has started. Service restarts, wake or capture loss
-can require this step again; automatic recovery of an already-initialized
-receiver is not implemented.
+Insert the receiver if it is not already connected. Release every mouse button
+and move slightly. The service also attempts to acquire an already-connected
+receiver and recover after wake or an output interruption. `STATE forwarding`
+means input forwarding has started; verify a real click and scroll as well.
+Recovery after macOS has already initialized the receiver is still being
+validated. If status says forwarding but buttons do not work, retain the status
+and report the failure instead of repeatedly reinserting the receiver.
 
 For configuration and enhancement status:
 
@@ -152,8 +154,9 @@ sh scripts/session.sh enable
 
 The session must be stopped even for the install check. If a preflight fails,
 fix the reported cause before installing; `sh scripts/session.sh enable` restarts
-the existing session while you investigate. After a successful install, repeat
-[connect and confirm](#connect-and-confirm). Normal updates do not require
+the existing session while you investigate. After a successful install, check
+[connect and confirm](#connect-and-confirm); acquisition of an already-connected
+receiver is attempted automatically. Normal updates do not require
 resetting Accessibility. A lost or deliberately changed signing identity needs
 a [separate migration](troubleshooting.md#signing-or-upgrade-errors).
 

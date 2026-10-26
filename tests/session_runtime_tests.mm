@@ -16,7 +16,7 @@
 namespace session_test {
 double time = 1000;
 double clock_step = 0;
-bool permission = true, fail_action = false;
+bool permission = true, fail_action = false, fail_tick = false;
 uint32_t modifiers = 0;
 unsigned prompts = 0, capability_calls = 0, configurations = 0, cancellations = 0;
 unsigned permission_queries = 0;
@@ -27,19 +27,19 @@ std::string unavailable_key;
 bool prompt_requested = false, pointer_available = true, pointer_busy = false, remove_pointer = false;
 unsigned pointer_configurations = 0;
 std::array<PointerInput::Observation, unsigned(PointerInput::Family::count)> pointer_observations{};
-std::string pointer_diagnostic;
+std::string pointer_diagnostic, pointer_failure;
 std::function<void(const Effect &)> effect_ingress;
 std::function<void(CGEventRef)> wheel_ingress;
 std::function<void(double, double)> display_frame;
 double clock() { time += clock_step; return time; }
 void reset() {
     time = 1000; clock_step = 0;
-    permission = true; fail_action = false; modifiers = 0;
+    permission = true; fail_action = fail_tick = false; modifiers = 0;
     prompts = capability_calls = configurations = cancellations = 0;
     permission_queries = 0;
     executions.clear(); target_frames.clear(); scroll_output.clear(); unavailable_key.clear(); prompt_requested = false;
     pointer_available = true; pointer_busy = remove_pointer = false; pointer_configurations = 0;
-    pointer_observations = {}; pointer_diagnostic.clear();
+    pointer_observations = {}; pointer_diagnostic.clear(); pointer_failure.clear();
     effect_ingress = {}; wheel_ingress = {}; display_frame = {};
 }
 void record_scroll(const std::vector<ScrollOutput> &output) {
@@ -106,6 +106,7 @@ bool MacEffects::modifiers_changed(uint32_t modifiers) {
 }
 bool MacEffects::tick(double time) {
     assert(time <= session_test::time);
+    if (session_test::fail_tick) { impl_->error = "fake asynchronous output failure"; return false; }
     session_test::record_scroll(impl_->scrolling.modifiers_changed(session_test::modifiers));
     return true;
 }
@@ -147,6 +148,10 @@ void PointerInput::configure(const Config &) {
 }
 bool PointerInput::tick(double time) {
     assert(time <= session_test::time);
+    if (impl_->configured && !session_test::pointer_failure.empty()) {
+        impl_->failed = true; impl_->error = std::move(session_test::pointer_failure);
+        session_test::pointer_failure.clear();
+    }
     if (session_test::remove_pointer && impl_->configured && !impl_->failed) {
         session_test::remove_pointer = false;
         impl_->failed = impl_->removed = true;
@@ -289,8 +294,9 @@ void target_input_has_one_authenticated_ingress() {
         h.send(MessageType::target_report,frame);
         assert(session_test::target_frames.size()==1 && session_test::target_frames[0]==frame);
         h.send(MessageType::target_report,"bad");
-        assert(![h.request(MessageType::client_status)[@"error"] isEqualToString:@""]);
         assert(h.latest_context().ready==0);
+        h.pump(.6);
+        assert(h.latest_context().ready==1);
     }
     {
         Harness h;
@@ -384,25 +390,55 @@ void withdrawn_readiness_cancels_before_forcing_marker_release() {
     assert(session_test::executions.size()==3);
 }
 
-void nonpermission_failure_requires_apply() {
-    Harness h; h.activate(); h.latest_context();
-    session_test::fail_action = true;
-    h.effect(ActionType::back);
-    assert(h.latest_context().ready == 0);
-    session_test::fail_action = false;
-    h.pump(.6); assert(h.latest_context().ready == 0);
-    session_test::permission = false;
-    h.pump(.6); assert(h.latest_context().ready == 0);
-    session_test::permission = true;
-    h.pump(.6); assert(h.latest_context().ready == 0);
-    h.effect(ActionType::back);
-    assert(session_test::executions.empty());
-    NSDictionary *reply = h.request(MessageType::client_apply, native_source);
-    assert([reply[@"ok"] boolValue] && [reply[@"state"] isEqualToString:@"pending"]);
+void input_and_action_failures_cancel_then_recover_without_apply() {
+    for (const std::string reason : {"", "Pointer event tap was disabled", "Target button identity evidence lost"}) {
+        Harness h; const auto revision = h.activate(); h.latest_context();
+        h.effect(ActionType::mission_control_spaces, Phase::begin);
+        session_test::pointer_busy = true;
+        const auto cancelled = session_test::cancellations;
+        const auto configured = session_test::pointer_configurations;
+        if (reason.empty()) {
+            session_test::fail_action = true;
+            h.effect(ActionType::mission_control_spaces, Phase::change);
+            session_test::fail_action = false;
+        } else {
+            session_test::pointer_failure = reason;
+            h.pump();
+        }
+        assert(h.latest_context().ready == 0);
+        assert(session_test::cancellations == cancelled + 1 && !session_test::pointer_busy);
+        assert(session_test::pointer_configurations == configured);
+        assert(session_test::executions.size() == 1);
+        // Old input between cancellation and rearming cannot become an action.
+        session_test::effect_ingress({{ActionType::back,{},0},Phase::once,Button::middle,0,0});
+        h.pump(.6);
+        assert(h.latest_context().ready == 1);
+        assert(session_test::executions.size() == 1);
+        assert(session_test::pointer_configurations == configured + 1);
+        assert(h.active_revision() == revision && read_config(h.state + "/config.yaml") == drag_source);
+        assert([h.request(MessageType::client_status)[@"error"] length] == 0);
+        h.effect(ActionType::mission_control_spaces, Phase::begin);
+        h.effect(ActionType::mission_control_spaces, Phase::end);
+        assert(session_test::executions.size() == 3 && session_test::prompts == 0);
+    }
+}
+
+void asynchronous_output_failure_recovers_after_the_boundary_is_available() {
+    Harness h; const auto revision = h.activate(); h.latest_context();
+    h.effect(ActionType::mission_control_spaces, Phase::begin);
+    const auto configured = session_test::pointer_configurations;
+    session_test::fail_tick = true;
     h.pump();
-    assert(h.latest_context().ready == 1);
-    h.activate();
-    assert([h.request(MessageType::client_status)[@"error"] length] == 0);
+    assert(h.latest_context().ready == 0);
+    h.pump(.6);
+    assert(h.latest_context().ready == 0 && session_test::pointer_configurations == configured);
+    session_test::fail_tick = false;
+    h.pump(.6);
+    assert(h.latest_context().ready == 1 && session_test::pointer_configurations == configured + 1);
+    assert(h.active_revision() == revision);
+    assert(session_test::executions.size() == 1); // No old gesture is replayed.
+    h.effect(ActionType::back);
+    assert(session_test::executions.size() == 2);
 }
 
 void selected_device_replacement_recovers_without_apply_or_permission_change() {
@@ -500,7 +536,7 @@ void prepare_waits_for_effect_idle_and_activation_saves() {
     assert(session_test::configurations == 2);
 }
 
-void failed_pending_update_can_be_retried() {
+void failed_pending_update_recovers_without_apply() {
     for (const bool preparing : {false, true}) {
         Harness h;
         const auto old_revision = h.activate();
@@ -508,48 +544,61 @@ void failed_pending_update_can_be_retried() {
         h.effect(ActionType::mission_control_spaces, Phase::begin);
         assert([h.request(MessageType::client_apply, native_source)[@"ok"] boolValue]);
         h.pump();
-        const auto pending_revision = config_revision(h.take(MessageType::configure).payload);
-        if (preparing) h.send(MessageType::prepare, pending_revision);
+        const auto revision = config_revision(h.take(MessageType::configure).payload);
+        if (preparing) h.send(MessageType::prepare, revision);
         assert(!h.has(MessageType::prepared));
-        // A healthy update still owns the handshake, even while waiting for idle.
         assert(![h.request(MessageType::client_apply, drag_source)[@"ok"] boolValue]);
-
         if (preparing) {
             session_test::fail_action = true;
             h.effect(ActionType::mission_control_spaces, Phase::end);
             session_test::fail_action = false;
-        } else {
-            h.send(MessageType::target_report, "bad"); // Input failure before prepare.
-        }
+        } else h.send(MessageType::target_report, "bad");
         assert(h.latest_context().ready == 0);
-        h.pump(5);
-        assert(h.latest_context().ready == 0 && !h.has(MessageType::prepared));
+        h.pump(.6);
+        assert(h.latest_context().ready == 1 && !h.has(MessageType::prepared));
         assert(h.active_revision() == old_revision);
         assert(read_config(h.state + "/config.yaml") == drag_source);
-        assert([h.request(MessageType::client_status)[@"error"] length] > 0);
-
-        // Invalid retries cannot abandon the proposal or clear the fault.
-        assert(![h.request(MessageType::client_apply, "version: 1\nunknown: true\n")[@"ok"] boolValue]);
-        assert(h.receiver.connected());
-        assert([h.request(MessageType::client_status)[@"pending_revision"] isEqualToString:@(pending_revision.c_str())]);
-        assert([h.request(MessageType::client_status)[@"error"] length] > 0);
-
-        // Retry the same proposal, or explicitly return to the previous policy.
-        const auto retry_source = preparing ? native_source : drag_source;
-        const auto reply = h.request(MessageType::client_apply, retry_source);
-        assert([reply[@"ok"] boolValue]);
-        assert(!h.receiver.connected()); // Discard the root's obsolete handshake too.
+        // Readiness withdrawal invalidated root's earlier prepare. Only a new
+        // prepare at physical idle may acknowledge this still-pending proposal.
+        session_test::pointer_busy = true;
+        h.send(MessageType::prepare, revision);
+        assert(!h.has(MessageType::prepared));
+        session_test::pointer_busy = false;
+        h.pump();
+        assert(h.take(MessageType::prepared).payload == revision);
         assert(read_config(h.state + "/config.yaml") == drag_source);
-        h.pump(1.1);
-        h.receiver = h.listener->accept(getuid());
-        assert(h.receiver.connected());
-        h.collect();
-        assert(h.latest_context().ready == 1);
-        assert(h.activate() == config_revision(retry_source));
-        assert(read_config(h.state + "/config.yaml") == retry_source);
+        h.send(MessageType::activated, revision);
+        assert(h.active_revision() == revision && read_config(h.state + "/config.yaml") == native_source);
         assert([h.request(MessageType::client_status)[@"pending_revision"] length] == 0);
         assert([h.request(MessageType::client_status)[@"error"] length] == 0);
+        assert(session_test::executions.size() == 1);
     }
+}
+
+void unavailable_pending_update_can_be_replaced() {
+    Harness h; h.activate(); h.latest_context();
+    h.effect(ActionType::mission_control_spaces, Phase::begin);
+    assert([h.request(MessageType::client_apply, native_source)[@"ok"] boolValue]); h.pump();
+    const auto revision = config_revision(h.take(MessageType::configure).payload);
+    h.send(MessageType::prepare, revision);
+    session_test::fail_tick = true;
+    h.pump();
+    assert(h.latest_context().ready == 0);
+    // An invalid replacement cannot discard either the pending or saved policy.
+    assert(![h.request(MessageType::client_apply, "version: 1\nunknown: true\n")[@"ok"] boolValue]);
+    assert(h.receiver.connected());
+    assert([h.request(MessageType::client_status)[@"pending_revision"] isEqualToString:@(revision.c_str())]);
+    assert(read_config(h.state + "/config.yaml") == drag_source);
+    assert([h.request(MessageType::client_apply, drag_source)[@"ok"] boolValue]);
+    assert(!h.receiver.connected()); // Discard the receiver's obsolete handshake.
+    session_test::fail_tick = false;
+    h.pump(1.1);
+    h.receiver = h.listener->accept(getuid());
+    assert(h.receiver.connected()); h.collect();
+    assert(h.latest_context().ready == 1);
+    assert(h.activate() == config_revision(drag_source));
+    assert([h.request(MessageType::client_status)[@"pending_revision"] length] == 0);
+    assert([h.request(MessageType::client_status)[@"error"] length] == 0);
 }
 
 void renewed_prepare_revalidates_after_readiness_withdrawal() {
@@ -699,6 +748,21 @@ void recovery_rechecks_current_capabilities() {
     }
 }
 
+void temporarily_unavailable_capability_is_rechecked_without_apply() {
+    constexpr std::string_view source =
+        "version: 1\nbindings: [{button: middle, trigger: click, action: {type: keyboard_shortcut, key: a}}]\n";
+    Harness h(source, true, getuid(), "a");
+    assert(h.latest_context().ready == 0);
+    const auto checks = session_test::capability_calls;
+    session_test::unavailable_key.clear();
+    h.pump(.1);
+    assert(session_test::capability_calls == checks);
+    h.pump(.5);
+    assert(h.latest_context().ready == 1 && session_test::capability_calls == checks + 1);
+    h.activate();
+    assert(read_config(h.state + "/config.yaml") == source);
+}
+
 void ordered_wheel_input_and_display_frames_use_monotonic_time() {
     for (bool smooth : {true, false}) for (uint32_t modifiers : {0u, uint32_t(shift), uint32_t(command)}) {
         const std::string source = std::string("version: 1\nbindings: []\napplications: []\nscroll: {smooth: ") +
@@ -759,18 +823,21 @@ int main() {
         status_separates_activation_from_input_evidence();
         permission_loss_during_gesture_then_grant();
         withdrawn_readiness_cancels_before_forcing_marker_release();
-        nonpermission_failure_requires_apply();
+        input_and_action_failures_cancel_then_recover_without_apply();
+        asynchronous_output_failure_recovers_after_the_boundary_is_available();
         selected_device_replacement_recovers_without_apply_or_permission_change();
         selected_device_loss_with_replacement_still_withdraws_readiness();
         actor_handles_permission_and_capability_requests();
         prepare_waits_for_effect_idle_and_activation_saves();
-        failed_pending_update_can_be_retried();
+        failed_pending_update_recovers_without_apply();
+        unavailable_pending_update_can_be_replaced();
         startup_load_failure_keeps_transformations_disabled();
         renewed_prepare_revalidates_after_readiness_withdrawal();
         invalid_updates_preserve_active_configuration();
         reconnect_reproposes_active_and_startup_error_can_recover();
         native_apply_replaces_initial_configuration_waiting_for_permission();
         recovery_rechecks_current_capabilities();
+        temporarily_unavailable_capability_is_rechecked_without_apply();
         ordered_wheel_input_and_display_frames_use_monotonic_time();
         prepare_waits_for_pointer_idle_and_failed_source_is_not_ready();
         std::puts("session runtime tests passed (actual poll/IPC/scroll; fake CG boundary, output, permission and clock)");

@@ -31,7 +31,7 @@ check-deps:
 	@git -C deps/karabiner diff --quiet HEAD -- include vendor/vendor/include || \
 	  { echo "Dependency headers have local changes; restore the pinned revision."; exit 1; }
 
-build/receiver.o: src/receiver.mm src/receiver_state.hpp src/virtual_mouse_backend.h src/log.hpp Makefile | build
+build/receiver.o: src/receiver.mm src/virtual_mouse_backend.h src/log.hpp Makefile | build
 	$(CXX) $(CXXFLAGS) -fobjc-arc -MMD -MP -c $< -o $@
 
 build/backend.o: src/virtual_mouse_backend.cpp src/virtual_mouse_backend.h src/report.hpp src/log.hpp Makefile | build check-deps
@@ -79,10 +79,7 @@ build/report-tests: tests/report_tests.cpp src/report.hpp Makefile | build
 build/backend-tests: tests/backend_tests.cpp src/virtual_mouse_backend.cpp src/virtual_mouse_backend.h src/report.hpp src/log.hpp Makefile | build check-deps
 	$(CXX) $(CXXFLAGS) $(CLIENT_FLAGS) $< -framework Foundation -framework IOKit -o $@
 
-build/receiver-tests: tests/receiver_state_tests.cpp src/receiver_state.hpp Makefile | build
-	$(CXX) $(CXXFLAGS) $< -o $@
-
-build/receiver-startup-tests: tests/receiver_startup_tests.mm src/receiver.mm src/receiver_state.hpp src/virtual_mouse_backend.h build/input_service.o $(INPUT_OBJECTS)
+build/receiver-startup-tests: tests/receiver_startup_tests.mm src/receiver.mm src/virtual_mouse_backend.h build/input_service.o $(INPUT_OBJECTS)
 	$(CXX) $(CXXFLAGS) -fobjc-arc tests/receiver_startup_tests.mm build/input_service.o $(INPUT_OBJECTS) $(FRAMEWORKS) -o $@
 
 build/input-config-tests: tests/input_config_tests.cpp build/input_config.o build/button_engine.o $(YAML_OBJECTS)
@@ -124,10 +121,9 @@ build/input-path-benchmark: tests/input_path_benchmark.mm build/input_service.o 
 benchmark: build/input-path-benchmark
 	./build/input-path-benchmark
 
-test: build/pointer-input-tests build/report-tests build/backend-tests build/receiver-tests build/receiver-startup-tests build/input-config-tests build/button-engine-tests build/pointer-source-tests build/target-report-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
+test: build/pointer-input-tests build/report-tests build/backend-tests build/receiver-startup-tests build/input-config-tests build/button-engine-tests build/pointer-source-tests build/target-report-tests build/scroll-engine-tests build/local-channel-tests build/input-service-tests build/mac-effects-readonly-tests build/mac-effects-event-tests build/session-runtime-tests build/mc203se
 	./build/report-tests
 	./build/backend-tests
-	./build/receiver-tests
 	./build/receiver-startup-tests
 	./build/input-config-tests
 	./build/button-engine-tests
