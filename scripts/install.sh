@@ -352,8 +352,8 @@ if [ "$daemon_is_running" != yes ] && ! job_loaded org.mc203se.karabiner-daemon;
 fi
 wait_for_daemon_ready || fail "Karabiner daemon process and service socket did not become ready; receiver was not started."
 launchctl bootstrap system "$adapter_job"
-echo "Installed. Wait for 'STATE needs-replug' or 'STATE waiting-for-receiver' in unified log subsystem org.mc203se.adapter, then reinsert the receiver in 2.4 GHz mode."
-echo "After sleep, login with an already-connected receiver, or stopping the adapter, a replug may be required."
+echo "Installed. Keep the mouse in 2.4 GHz mode; the service automatically attempts to acquire existing and newly connected receivers. Check with sh scripts/status.sh."
+echo "Release all buttons and confirm a real click and scroll. If forwarding is reported but buttons fail, retain the status instead of repeatedly reinserting the receiver."
 
 echo "Session bundle installed. As your logged-in user, run: sh scripts/session.sh enable"
 echo "Request Accessibility only when ready: \"$agent_binary\" permissions"

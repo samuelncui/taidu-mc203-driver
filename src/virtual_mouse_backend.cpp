@@ -45,7 +45,7 @@ constexpr size_t cleanup_slots = 4;
 struct State {
   std::mutex mutex;
   std::condition_variable condition;
-  bool connected = false, ever_connected = false, failed = false, closing = false;
+  bool connected = false, failed = false, closing = false;
   bool initialized = false, ready = false, termination_acked = false;
   std::optional<bool> activated, driver_connected, mismatched, pointing;
   uint64_t pointing_updates = 0;
@@ -125,6 +125,16 @@ Buffer request_buffer(Request command, const PointingReport *report = nullptr) {
 class Session {
 public:
   Session(std::shared_ptr<State> state, Send send) : state_(std::move(state)), send_(std::move(send)) {}
+
+  void initialize_if_needed(Clock::time_point now) {
+    {
+      std::lock_guard lock(state_->mutex);
+      if (!state_->driver_ready_locked() || state_->ready || state_->failed || state_->closing || now < initialize_at_)
+        return;
+      initialize_at_ = now + std::chrono::seconds(1);
+    }
+    initialize();
+  }
 
   void initialize() {
     std::lock_guard operation(operation_mutex_);
@@ -245,11 +255,12 @@ private:
   std::shared_ptr<State> state_;
   Send send_;
   std::mutex operation_mutex_;
+  Clock::time_point initialize_at_{};
 };
 
 class Backend {
 public:
-  bool open(double timeout_seconds) {
+  void start() {
     pqrs::dispatcher::extra::initialize_shared_dispatcher();
     dispatcher_started_ = true;
     const auto options = pqrs::unix_domain_stream::client_options(
@@ -271,8 +282,6 @@ public:
     });
     client_->connected.connect([state](const auto &) {
       std::lock_guard lock(state->mutex);
-      if (state->ever_connected) { state->fail_locked("unexpected-reconnection"); return; }
-      state->ever_connected = true;
       state->connected = true;
       state->condition.notify_all();
     });
@@ -301,26 +310,16 @@ public:
       state->fail_locked("unexpected-daemon-data");
     });
     client_->async_start();
-
-    const auto deadline = Clock::now() + std::chrono::duration<double>(timeout_seconds);
-    std::unique_lock lock(state->mutex);
-    if (!state->condition.wait_until(lock, deadline, [&] { return state->driver_ready_locked() || state->failed; }))
-      state->fail_locked("driver-open-timeout");
-    if (state->failed) return false;
-    lock.unlock();
-    session_->initialize();
-    lock.lock();
-    if (!state->condition.wait_until(lock, deadline, [&] { return state->ready || state->failed; }))
-      state->fail_locked("pointing-open-timeout");
-    mc203se::log("BACKEND open=%s protocol=7 compiledDriver=1.8.0 pendingLimit=%zu "
-                         "daemonResponse=ENQUEUE_ONLY",
-                 state->ready && !state->failed ? "ready" : "failed", max_pending);
-    return state->ready && !state->failed;
   }
 
   bool ready() {
+    session_->initialize_if_needed(Clock::now());
     std::lock_guard lock(state_->mutex);
     return state_->ready && !state_->failed && !state_->closing;
+  }
+  bool failed() {
+    std::lock_guard lock(state_->mutex);
+    return state_->failed;
   }
   bool report(const uint8_t *bytes, size_t length) { return session_ && session_->report(bytes, length); }
   void close() {
@@ -346,19 +345,23 @@ std::mutex api_mutex;
 std::unique_ptr<Backend> backend;
 } // namespace
 
-extern "C" int native_mouse_open(double timeout_seconds) {
+extern "C" int native_mouse_start(void) {
   std::lock_guard lock(api_mutex);
-  if (getuid() != 0 || geteuid() != 0 || backend || !std::isfinite(timeout_seconds) ||
-      timeout_seconds <= 0 || timeout_seconds > 30) return 0;
+  if (getuid() != 0 || geteuid() != 0 || backend) return 0;
   try {
     backend = std::make_unique<Backend>();
-    if (backend->open(timeout_seconds)) return 1;
+    backend->start();
+    return 1;
   } catch (const std::exception &) {
-    mc203se::log("BACKEND failed=open-exception");
+    mc203se::log("BACKEND failed=start-exception");
   }
   if (backend) backend->close();
   backend.reset();
   return 0;
+}
+extern "C" int native_mouse_failed(void) {
+  std::lock_guard lock(api_mutex);
+  return !backend || backend->failed();
 }
 extern "C" int native_mouse_ready(void) {
   std::lock_guard lock(api_mutex);

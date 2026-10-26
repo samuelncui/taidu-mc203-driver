@@ -14,8 +14,9 @@ firmware or change the mouse's saved button settings.
 Only the `A8A5:2255` receiver is supported. Wired USB and Bluetooth are outside
 this adapter's scope; the DPI switch keeps its hardware behavior. There is no
 settings GUI or released binary installer yet: installation is from source.
-Service startup or wake can require reinserting the receiver. Extended-use and
-lifecycle validation are still in progress.
+The service automatically attempts recovery after startup, wake and reconnection.
+Recovery of a receiver already initialized by macOS and extended-use reliability
+are still being validated.
 
 For development, see [contributing](CONTRIBUTING.md). Project code is
 [MIT licensed](LICENSE), with [third-party notices](THIRD_PARTY.md).

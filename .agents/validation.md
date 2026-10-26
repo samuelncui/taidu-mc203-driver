@@ -157,6 +157,54 @@ backups were removed. No live action failure was injected; P2 recovery remains
 verified by the automated Session/IPC regression. The prior 0.2.11 physical action
 acceptance is reused for unchanged input/effect behavior.
 
+## Persistent receiver and automatic recovery in 0.2.13
+
+On 2026-10-26, 0.2.12 received a real reconnection but observed native HID on
+all three interfaces before its own opens. The explicit HID-bound rejection
+exited, and the replacement process ignored the already-connected device. Earlier
+that day, sleep and daemon disconnections also ended otherwise idle receivers.
+These are confirmed application exit paths, not evidence of a permission fault.
+
+The revised runtime keeps notification ownership alive across unplug, sleep and
+output failures. It attempts existing receivers, removes global receiver-count,
+revision/descriptor-snapshot and recurring registry ownership gates, and waits
+for interface availability without the former 100 ms deadline. It tries actual
+interface ownership; on failure it uses a parent DeviceCapture and configuration
+1 without native interface matching. This standard USB operation changes volatile
+configuration only; no firmware or saved button mapping is written. Its success
+does not prove recovery of already-suppressed primary-button reports.
+
+A lost backend is recreated independently while valid USB handles stay open.
+Output reset releases/cancels old state and never replays disconnected input.
+Malformed reports are skipped; USB timeout, halted pipe and invalid handles are
+retried, cleared or reopened as appropriate. There is no process exit for these
+conditions, logging failure, or loss of enhancement readiness. Necessary API
+success and report-decode boundaries remain; output queues remain bounded.
+Session errors cancel the current interval and retry readiness on normal polls.
+Pending handshakes discard obsolete acknowledgments and resume through the
+existing idle/commit exchange. Dynamic capability failures are rechecked at the
+existing half-second interval. The separately excluded anonymous-marker source
+logic is unchanged.
+
+Automated tests exercise production Capture/Reader/notification/run-loop logic
+with inert USB, registry, power, backend and helper objects: existing/native-bound
+receivers, delayed resources, bad frames, enqueue/read failures, endpoint clear,
+backend replacement without USB destruction, sleep/wake and old/new receiver
+replacement with later button delivery. Session regressions cover automatic
+recovery from action/tap/identity errors and failed pending updates. A recovery
+assertion failed against the old session latch. Backend tests cover unsuccessful
+initial pointing creation followed by a later successful initialization. These
+checks do not replace hardware recovery validation.
+
+The final `make -j4 check` passed on 2026-10-26, including production owner-loop
+fixtures, session/backend suites, static analysis and packaging/signing checks;
+the optional native Keychain smoke remains skipped. Installed 0.2.13 / build 15
+matched the tested artifacts and preserved the existing signing identity, TCC
+grant and YAML. Without user reinsertion, runtime captured the already-bound
+receiver (`priorHidMask=7`), configured value 1 without interface matching,
+acquired all interfaces and entered forwarding. Movement was observed; physical
+button/gesture acceptance is pending. Installer staging was removed.
+
 ## Documentation review
 
 On 2026-10-23, separate new, empty-context agents reviewed the complete user and
@@ -177,7 +225,7 @@ the full build gate or modify the installed services, permissions or active conf
 
 ## Work before release
 
-1. **Stability and lifecycle:** observe extended use, sleep/wake, login with an already-connected receiver and display changes. Check basic input, effects, recovery/replug needs, stuck buttons and permission continuity. The receiver currently waits for a fresh insertion when it missed early ownership; automatic late recovery is not implemented.
+1. **Stability and lifecycle:** observe extended use, sleep/wake, login with an already-connected receiver and display changes. Check basic input, effects, recovery/replug needs, stuck buttons and permission continuity. Persistent reconnection and late-capture recovery need physical acceptance; previous versions required a fresh insertion.
 2. **Orthogonal input acceptance:** on a selected button, check click multiplicity, hold/drag, one keyboard modifier, an ordered mouse chord, independently configured directions and cancellation. Verify intended output and absence of duplicate action, then restore the active policy. Check button and wheel isolation with another pointing device; held-interval global movement is the documented `system_pointer` exception.
 3. **Release gate:** run remote CI and check the macOS/hardware targets proposed for release. Local checks do not certify remote CI, notarization or untested targets.
 

@@ -30,7 +30,7 @@ struct FakeWire {
 };
 std::shared_ptr<State> connected() {
   auto state = std::make_shared<State>();
-  state->connected = state->ever_connected = true;
+  state->connected = true;
   state->message_locked({uint8_t(Response::driver_activated), 1, uint8_t(Response::driver_connected), 1,
                          uint8_t(Response::driver_version_mismatched), 0});
   return state;
@@ -44,9 +44,30 @@ bool report(Session &session, const Frame &input) { return session.report(input.
 int main() {
   if (getuid() == 0 || geteuid() == 0) { std::cerr << "Offline tests require an ordinary user.\n"; return 2; }
   check(!native_mouse_ready() && !native_mouse_report(nullptr, 8), "closed public API rejects input");
-  check(!native_mouse_open(1), "non-root open rejected without constructing transport");
+  check(!native_mouse_start(), "non-root open rejected without constructing transport");
   native_mouse_close();
-  check(!native_mouse_open(1), "closed/retried non-root open remains side-effect free");
+  check(!native_mouse_start(), "closed/retried non-root open remains side-effect free");
+
+  {
+    FakeWire wire;
+    auto state = connected();
+    Session session(state, wire.sender());
+    const auto now = Clock::now();
+    session.initialize_if_needed(now);
+    check(wire.sent.size() == 1, "driver availability starts asynchronous pointing initialization");
+    wire.respond(0, {uint8_t(Response::virtual_hid_pointing_ready), 0});
+    state->message_locked({uint8_t(Response::driver_connected), 0});
+    session.initialize_if_needed(now + std::chrono::seconds(1));
+    check(wire.sent.size() == 1, "driver unavailable does not submit initialization");
+    state->message_locked({uint8_t(Response::driver_connected), 1});
+    session.initialize_if_needed(now + std::chrono::seconds(1));
+    check(wire.sent.size() == 2, "driver recovery retries incomplete initialization");
+    session.initialize_if_needed(now + std::chrono::milliseconds(1500));
+    check(wire.sent.size() == 2, "initialization retry is bounded to once per second");
+    wire.respond(1, {uint8_t(Response::virtual_hid_pointing_ready), 1});
+    session.initialize_if_needed(now + std::chrono::seconds(3));
+    check(state->ready && wire.sent.size() == 2, "ready pointing device stops initialization retries");
+  }
 
   {
     FakeWire wire;

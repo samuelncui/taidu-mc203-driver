@@ -103,8 +103,7 @@ struct InputService::Impl {
             @"receiver": @(capture_state), @"enhancements": @(mode),
             @"active_revision": @(active_revision.c_str()),
             @"pending_revision": @(pending_revision.c_str()),
-            @"permission_ready": @(context_state.ready != 0),
-            @"replug_required": @(!strcmp(capture_state, "needs-replug"))
+            @"permission_ready": @(context_state.ready != 0)
         }));
     }
     void message(const Message &message) {
