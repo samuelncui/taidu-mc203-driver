@@ -77,9 +77,10 @@ Insert the receiver if it is not already connected. Release every mouse button
 and move slightly. The service also attempts to acquire an already-connected
 receiver and recover after wake or an output interruption. `STATE forwarding`
 means input forwarding has started; verify a real click and scroll as well.
-Recovery after macOS has already initialized the receiver is still being
-validated. If status says forwarding but buttons do not work, retain the status
-and report the failure instead of repeatedly reinserting the receiver.
+If macOS already initialized the receiver, automatic acquisition may restore
+movement while buttons still fail. Save the status, then reinsert the receiver
+once and verify a real click. If it still fails, report the result rather than
+repeating the same procedure.
 
 For configuration and enhancement status:
 
