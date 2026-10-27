@@ -51,7 +51,7 @@ struct InputService::Impl {
     uint8_t physical = 0, native_sources = 0, emitted = 0, blocked = 0;
     uint8_t retained_sources = 0;
     std::array<Button, 5> retained_targets{};
-    double last_context = 0, last_authority = 0, last_status = 0;
+    double last_context = 0, last_authority = 0, last_status = 0, last_listen = 0;
     std::optional<Config> pending;
     std::string pending_revision, active_revision;
     const char *capture_state = "waiting-for-receiver";
@@ -60,8 +60,15 @@ struct InputService::Impl {
         if (!options.authority) options.authority = console_uid;
         if (!options.clock) options.clock = now;
         if (options.socket_path.empty()) options.socket_path = receiver_socket;
+        listen();
+        if (!listener) log("ENHANCEMENTS unavailable reason=control-socket");
+    }
+    // Native forwarding never depends on the socket; retry it without
+    // touching output.
+    void listen() {
+        last_listen = time();
         try { listener = std::make_unique<LocalListener>(options.socket_path, 0666); }
-        catch (const std::exception &) { log("ENHANCEMENTS unavailable reason=control-socket"); }
+        catch (const std::exception &) {}
     }
     double time() const { return options.clock(); }
     bool emit(const TargetReportWire &packet) {
@@ -216,6 +223,10 @@ struct InputService::Impl {
             const uid_t user = options.authority();
             console_changed(user);
             if (peer.connected() && (user != peer_uid || time - last_context > 2.0)) disconnect();
+            if (!listener && time - last_listen >= 1.0) {
+                listen();
+                if (listener) log("ENHANCEMENTS control-socket ready");
+            }
             if (listener) {
                 auto candidate = listener->accept(user);
                 if (candidate.connected() && !peer.connected()) {

@@ -22,6 +22,8 @@ struct State {
     bool native_bound = false, device_available = true, configure_available = true;
     bool pipe_available = true, enqueue_available = true, backend_available = true, backend_failed = false;
     bool output_available = true, service_poll = true, stall_available = true;
+    bool reset_available = false;
+    unsigned interface_throws = 0, device_resets = 0;
     int missing_interface = -1;
     unsigned generation = 0, interface_opens = 0, interface_destroys = 0;
     unsigned device_opens = 0, device_destroys = 0, configure_calls = 0;
@@ -115,6 +117,8 @@ static __weak FakePipe *last_pipe;
     queue:(dispatch_queue_t)queue error:(NSError **)error interestHandler:(IOUSBHostInterestHandler)handler {
     assert(options == IOUSBHostObjectInitOptionsNone && queue == dispatch_get_main_queue() && !handler);
     ++fixture::state.interface_opens;
+    if (fixture::state.interface_throws && fixture::state.interface_throws--)
+        @throw [NSException exceptionWithName:@"MC203SETest" reason:nil userInfo:nil];
     if (fixture::state.native_bound) {
         if (error) *error = [NSError errorWithDomain:@"test" code:kIOReturnExclusiveAccess userInfo:nil];
         return nil;
@@ -135,6 +139,7 @@ static __weak FakePipe *last_pipe;
 - (instancetype)initWithIOService:(io_service_t)service options:(IOUSBHostObjectInitOptions)options
     queue:(dispatch_queue_t)queue error:(NSError **)error interestHandler:(IOUSBHostInterestHandler)handler;
 - (BOOL)configureWithValue:(NSUInteger)value matchInterfaces:(BOOL)match error:(NSError **)error;
+- (BOOL)resetWithError:(NSError **)error;
 - (void)destroy;
 @end
 @implementation FakeDevice
@@ -158,6 +163,11 @@ static __weak FakePipe *last_pipe;
     if (!value) return YES;
     ++fixture::state.generation; fixture::state.native_bound = false;
     return YES;
+}
+- (BOOL)resetWithError:(NSError **)error {
+    ++fixture::state.device_resets;
+    if (!fixture::state.reset_available && error) *error = [NSError errorWithDomain:@"test" code:kIOReturnUnsupported userInfo:nil];
+    return fixture::state.reset_available;
 }
 - (void)destroy { ++fixture::state.device_destroys; }
 @end
@@ -321,7 +331,7 @@ void reader_preserves_capture_and_recovers() {
     assert(reader.active && reader.forwarded == 3 && reader.discarded == 5);
     // An I/O error schedules another read without closing any USB owner/backend.
     [pipe complete:kIOReturnNotResponding length:0 buttons:0];
-    assert(reader.active && reader.outputFailed && reader.awaitingRelease);
+    assert(reader.active && !reader.outputFailed && reader.awaitingRelease);
     assert(![reader arm] && fixture::state.closes == 0 && fixture::state.interface_destroys == 0);
     reader.retryAt = 0; capture.recover_pipe();
     assert(pipe.stall_clears == 1 && !reader.ioError);
@@ -414,6 +424,45 @@ void pipe_recovery_distinguishes_timeout_stall_and_invalid_handles() {
         assert(fixture::state.configure_calls == 2); // Do not reconfigure an owned USB device again.
     }
     assert(fixture::state.interface_destroys == 9 && fixture::state.closes == 0);
+    // Consecutive clearStall failures reopen the interfaces under the parent capture.
+    reader = capture.reader;
+    auto pipe_with_stall = reader.pipe;
+    fixture::state.stall_available = false;
+    [reader retry:kIOReturnNotResponding];
+    for (int i = 0; i < 2; ++i) { reader.retryAt = 0; capture.recover_pipe(); }
+    fixture::state.stall_available = true; reader.retryAt = 0; capture.recover_pipe();
+    assert(capture.reader == reader && capture.stall_failures == 0); // Success restarts the count.
+    fixture::state.stall_available = false;
+    [reader retry:kIOReturnNotResponding];
+    for (int i = 0; i < 2; ++i) { reader.retryAt = 0; capture.recover_pipe(); }
+    assert(capture.reader == reader && reader.ioError == kIOReturnNotResponding);
+    reader.retryAt = 0; capture.recover_pipe();
+    assert(!capture.reader && !reader.active && pipe_with_stall.stall_clears == 6);
+    assert(fixture::state.interface_destroys == 12 && capture.device && fixture::state.device_destroys == 0);
+    fixture::state.stall_available = true; capture.retry_at = 0;
+    assert(capture.acquire(fixture::receiver) && fixture::state.configure_calls == 2);
+}
+void late_capture_reset_is_bounded_to_one_arrival() {
+    fixture::reset(); stop_signal = 0;
+    Capture capture;
+    fixture::state.native_bound = true; fixture::state.reset_available = true;
+    assert(!capture.acquire(fixture::receiver));
+    assert(fixture::state.device_opens == 1 && fixture::state.device_resets == 1);
+    assert(!capture.device && fixture::state.device_destroys == 1 && fixture::state.configure_calls == 0);
+    // The re-enumerated receiver is bound again: plain late capture, no second reset.
+    capture.retry_at = 0;
+    assert(!capture.acquire(fixture::receiver) && capture.device && fixture::state.device_resets == 1);
+    assert(capture.acquire(fixture::receiver) && fixture::state.device_resets == 1);
+    // A later arrival that is bound again gets its own single reset.
+    capture.close(); fixture::state.native_bound = true; capture.retry_at = 0;
+    assert(!capture.acquire(fixture::receiver) && fixture::state.device_resets == 2 && !capture.device);
+    // An early arrival needs no reset and also ends the reset's arrival window.
+    fixture::state.native_bound = false; capture.retry_at = 0;
+    assert(capture.acquire(fixture::receiver) && !capture.device && !capture.reset_issued);
+    // A rejected reset keeps the captured device and continues late acquisition.
+    capture.close(); fixture::state.native_bound = true; fixture::state.reset_available = false;
+    assert(!capture.acquire(fixture::receiver) && fixture::state.device_resets == 3 && capture.device);
+    assert(capture.acquire(fixture::receiver));
 }
 void notifications_keep_existing_and_ignore_duplicates() {
     fixture::reset(); stop_signal = 0;
@@ -482,6 +531,52 @@ void owner_reconnects_a_new_receiver_in_the_same_process() {
     for (auto timer : {reconnect, finish}) { CFRunLoopTimerInvalidate(timer); CFRelease(timer); }
     assert(fixture::state.interface_destroys == 6 && fixture::state.ports_destroyed == 2);
 }
+void owner_acquires_arrival_during_sleep() {
+    fixture::reset(); stop_signal = 0;
+    fixture::state.iterators[fixture::added].values.clear();
+    auto sleep = after(.04, ^{
+        assert(fixture::state.starts == 1 && fixture::state.interface_opens == 0);
+        fixture::state.power(fixture::state.power_context, 0, kIOMessageSystemWillSleep, reinterpret_cast<void *>(1));
+    });
+    auto arrival = after(.09, ^{
+        assert(fixture::state.closes == 1);
+        fixture::state.iterators[fixture::added] = {{fixture::receiver}};
+        fixture::state.arrival(fixture::state.notification_context, fixture::added);
+    });
+    auto wake = after(.2, ^{
+        // Interfaces are opened by the early path before the system powers on.
+        assert(static_cast<Notifications *>(fixture::state.power_context)->sleeping);
+        assert(fixture::state.interface_opens == 3 && fixture::state.device_opens == 0 && last_pipe.completion);
+        assert(fixture::state.starts == 1);
+        fixture::state.power(fixture::state.power_context, 0, kIOMessageSystemWillPowerOn, nullptr);
+        assert(!static_cast<Notifications *>(fixture::state.power_context)->sleeping);
+    });
+    auto finish = after(1.3, ^{
+        assert(fixture::state.starts == 2 && fixture::state.interface_opens == 3 && fixture::state.interface_destroys == 0);
+        stop_signal = SIGTERM;
+    });
+    assert(run(2) == 0);
+    for (auto timer : {sleep, arrival, wake, finish}) { CFRunLoopTimerInvalidate(timer); CFRelease(timer); }
+    assert(fixture::state.states.back() == "acquired");
+}
+void owner_survives_iteration_exception_and_read_error() {
+    fixture::reset(); stop_signal = 0;
+    fixture::state.interface_throws = 1;
+    auto error = after(.2, ^{
+        // The exception dropped output once; USB acquisition continued.
+        assert(fixture::state.interface_opens == 4 && fixture::state.closes == 1 && last_pipe.completion);
+        [last_pipe complete:kIOReturnNotResponding length:0 buttons:0];
+    });
+    auto finish = after(.55, ^{
+        // A USB read error neither tears down output nor releases USB.
+        assert(fixture::state.closes == 1 && last_pipe.stall_clears == 1 && last_pipe.completion);
+        assert(fixture::state.interface_destroys == 0 && fixture::state.device_destroys == 0);
+        stop_signal = SIGTERM;
+    });
+    assert(run(1) == 0);
+    for (auto timer : {error, finish}) { CFRunLoopTimerInvalidate(timer); CFRelease(timer); }
+    assert(fixture::state.interface_destroys == 3 && fixture::state.ports_destroyed == 2);
+}
 void owner_retains_usb_across_backend_failure_and_sleep() {
     fixture::reset(); stop_signal = 0;
     fixture::state.backend_available = false;
@@ -534,6 +629,9 @@ int main() {
         owner_resets_failed_output_without_destroying_usb();
         owner_reconnects_a_new_receiver_in_the_same_process();
         owner_retains_usb_across_backend_failure_and_sleep();
+        late_capture_reset_is_bounded_to_one_arrival();
+        owner_acquires_arrival_during_sleep();
+        owner_survives_iteration_exception_and_read_error();
     }
     puts("receiver startup tests passed (production owner/reader/capture; inert USB, registry, power, output and helper)");
 }

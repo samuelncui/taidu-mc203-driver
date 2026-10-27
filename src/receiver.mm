@@ -103,7 +103,8 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
     if (type == kIOMessageCanSystemSleep || type == kIOMessageSystemWillSleep)
         IOAllowPowerChange(state.power, (long)argument);
     if (type == kIOMessageSystemWillSleep) state.sleeping = true;
-    if (type == kIOMessageSystemHasPoweredOn) state.sleeping = false;
+    // Clear at the first wake message so output can restart as early as possible.
+    if (type == kIOMessageSystemWillPowerOn || type == kIOMessageSystemHasPoweredOn) state.sleeping = false;
     CFRunLoopStop(CFRunLoopGetCurrent());
 }
 
@@ -120,6 +121,7 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
 @property unsigned reports;
 @property unsigned forwarded;
 @property unsigned discarded;
+@property unsigned malformed;
 @property double retryAt;
 @property IOReturn ioError;
 - (BOOL)arm;
@@ -130,9 +132,10 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
 - (void)retry:(IOReturn)status {
     self.ioError = status;
     self.retryAt = monotonic_time() + .25;
+    // A USB read error only resynchronizes input at the next release. Output
+    // teardown is reserved for actual output failures.
     self.awaitingRelease = YES;
     self.outputReady = NO;
-    self.outputFailed = YES;
     mc203se::log("INPUT_RETRY status=%08x", status);
 }
 - (BOOL)arm {
@@ -155,6 +158,8 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
             ++reader.reports;
             if (length != 8 || bytes[1] || (bytes[0] & ~31u)) {
                 ++reader.discarded; // No safe decode; the next correct frame remains usable.
+                const unsigned malformed = ++reader.malformed;
+                if (!(malformed & (malformed - 1))) mc203se::log("INPUT_DISCARD malformed=%u length=%lu", malformed, (unsigned long)length);
             } else if (!reader.outputReady || (reader.awaitingRelease && bytes[0])) {
                 reader.awaitingRelease = YES;
                 ++reader.discarded;
@@ -197,12 +202,17 @@ struct Capture {
     IOUSBHostInterface *interfaces[3] = {};
     InputReader *reader = nil;
     bool unconfigured = false, configured = false;
+    // Set by a late-capture reset and kept across close(): the next arrival
+    // uses plain late capture if it is still bound. Cleared once acquired.
+    bool reset_issued = false;
+    unsigned stall_failures = 0;
     unsigned waiting_interface = 3;
     NSInteger waiting_error = 0;
     double retry_at = 0;
     ~Capture() { close(); }
     void close_interfaces() {
         if (reader) { [reader drain]; reader = nil; }
+        stall_failures = 0;
         for (int i = 2; i >= 0; --i) {
             if (interfaces[i]) [interfaces[i] destroy];
             interfaces[i] = nil;
@@ -224,7 +234,13 @@ struct Capture {
             // IOUSBHost halts interrupt pipes after non-timeout errors. Clear
             // the endpoint before rearming; retrying a halted pipe is ineffective.
             NSError *error = nil;
-            if (![reader.pipe clearStallWithError:&error]) {
+            if ([reader.pipe clearStallWithError:&error]) stall_failures = 0;
+            else if (++stall_failures >= 3) {
+                // A pipe that cannot be cleared is treated as invalid handles.
+                mc203se::log("INPUT_REOPEN status=%08x clearStall=%08x", status, unsigned(error.code));
+                close_interfaces();
+                retry_at = monotonic_time() + .25;
+            } else {
                 reader.ioError = status;
                 reader.retryAt = monotonic_time() + 1;
             }
@@ -275,6 +291,16 @@ struct Capture {
                 options:IOUSBHostObjectInitOptionsDeviceCapture queue:dispatch_get_main_queue() error:&error interestHandler:nil];
             mc203se::log("USB_LATE_CAPTURE accepted=%d priorHidMask=%u code=%ld", device != nil, registry.hid, (long)error.code);
             retry_at = monotonic_time() + (device ? 0 : 1);
+            if (device && (registry.hid & 1) && !reset_issued) {
+                // Native HID on interface 0 has probably sent SET_PROTOCOL.
+                // Reset terminates this service and publishes a new device,
+                // giving the early path one chance per arrival to win.
+                reset_issued = true;
+                error = nil;
+                const BOOL reset = [device resetWithError:&error];
+                mc203se::log("LATE_CAPTURE_RESET accepted=%d code=%08x", reset, unsigned(error.code));
+                if (reset) { [device destroy]; device = nil; retry_at = monotonic_time() + 1; }
+            }
             return false;
         }
         if (open_failed) { retry_at = monotonic_time() + 1; return false; }
@@ -286,6 +312,7 @@ struct Capture {
         reader.pipe = pipe;
         reader.buffer = [NSMutableData dataWithLength:8];
         reader.active = YES; reader.awaitingRelease = YES;
+        reset_issued = false;
         mc203se::log("STATE acquired lateCapture=%d", device != nil);
         return true;
     }
@@ -343,54 +370,65 @@ static int run(double run_for) {
         attached(&notifications, added); // Includes a receiver already connected at startup.
         detached(&notifications, removed);
         notifications.power = IORegisterForSystemPower(&notifications, &power_port, power_changed, &power_notifier);
+        if (!notifications.power) mc203se::log("POWER_NOTIFY_UNAVAILABLE");
         if (power_port && IONotificationPortGetRunLoopSource(power_port))
             CFRunLoopAddSource(CFRunLoopGetCurrent(), IONotificationPortGetRunLoopSource(power_port), kCFRunLoopDefaultMode);
         while (!stop_signal && !expired()) {
             @autoreleasepool {
-                if (notifications.rescan) {
-                    notifications.rescan = false;
-                    attached(&notifications, added); detached(&notifications, removed);
-                }
-                if (notifications.removed) {
-                    if (capture.reader) capture.reader.outputReady = NO;
-                    reset_output(); capture.close();
-                    IOObjectRelease(notifications.matched); notifications.matched = IO_OBJECT_NULL;
-                    notifications.removed = false;
-                }
-                if (notifications.sleeping) {
-                    if (backend_started || input_service) reset_output();
-                    state("sleeping");
-                } else {
+                // One failed iteration only drops output. Keeping USB handles
+                // prevents native HID from rebinding the receiver.
+                @try {
+                    if (notifications.rescan) {
+                        notifications.rescan = false;
+                        attached(&notifications, added); detached(&notifications, removed);
+                    }
+                    if (notifications.removed) {
+                        if (capture.reader) capture.reader.outputReady = NO;
+                        reset_output(); capture.close();
+                        IOObjectRelease(notifications.matched); notifications.matched = IO_OBJECT_NULL;
+                        notifications.removed = false;
+                    }
                     if (!notifications.matched && !notifications.arrivals.empty()) {
                         notifications.matched = notifications.arrivals.front(); notifications.arrivals.pop_front();
                     }
-                    if (capture.reader && capture.reader.outputFailed) {
+                    // Only output is paused for sleep. A receiver published
+                    // during sleep or wake must still be acquired early.
+                    if (notifications.sleeping) {
+                        if (backend_started || input_service) reset_output();
+                    } else if (capture.reader && capture.reader.outputFailed) {
                         capture.reader.outputFailed = NO; reset_output();
                     } else if (backend_started && native_mouse_failed()) reset_output();
                     capture.recover_pipe();
                     if (notifications.matched) capture.acquire(notifications.matched);
-                    if (!backend_started && monotonic_time() >= reconnect_at) {
-                        backend_started = native_mouse_start();
-                        if (!backend_started) reconnect_at = monotonic_time() + 1;
+                    if (!notifications.sleeping) {
+                        if (!backend_started && monotonic_time() >= reconnect_at) {
+                            backend_started = native_mouse_start();
+                            if (!backend_started) reconnect_at = monotonic_time() + 1;
+                        }
+                        const bool ready = backend_started && native_mouse_ready();
+                        if (ready && !input_service) {
+                            input_service = std::make_unique<mc203se::InputService>(
+                                +[](const uint8_t *p, size_t n) { return native_mouse_report(p, n) != 0; });
+                            const uint8_t released[8] = {};
+                            if (!native_mouse_report(released, sizeof(released))) reset_output();
+                        }
+                        output_ready = ready && input_service != nullptr;
+                        if (input_service && !input_service->poll()) reset_output();
                     }
-                    const bool ready = backend_started && native_mouse_ready();
-                    if (ready && !input_service) {
-                        input_service = std::make_unique<mc203se::InputService>(
-                            +[](const uint8_t *p, size_t n) { return native_mouse_report(p, n) != 0; });
-                        const uint8_t released[8] = {};
-                        if (!native_mouse_report(released, sizeof(released))) reset_output();
-                    }
-                    output_ready = ready && input_service != nullptr;
-                    if (input_service && !input_service->poll()) reset_output();
                     if (capture.reader) {
                         capture.reader.inputService = input_service.get();
                         capture.reader.outputReady = output_ready;
                         [capture.reader arm];
                     }
-                    state(!notifications.matched ? "waiting-for-receiver" : !capture.reader ? "acquiring" :
-                        !output_ready ? "waiting-for-backend" : capture.reader.awaitingRelease ? "acquired" : "forwarding");
+                    state(notifications.sleeping ? "sleeping" : !notifications.matched ? "waiting-for-receiver" :
+                        !capture.reader ? "acquiring" : !output_ready ? "waiting-for-backend" :
+                        capture.reader.awaitingRelease ? "acquired" : "forwarding");
+                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0 / 120, false);
+                } @catch (NSException *exception) {
+                    mc203se::log("USB_EXCEPTION name=%s", exception.name.UTF8String);
+                    reset_output();
+                    usleep(100000); // Bound a repeating failure to a slow retry.
                 }
-                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0 / 120, false);
             }
         }
     } @catch (NSException *exception) {
