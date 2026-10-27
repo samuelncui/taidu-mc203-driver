@@ -7,7 +7,6 @@
 
 using mc203se::input::PointerSource;
 using Key = PointerSource::Key;
-using Axis = PointerSource::Axis;
 using State = PointerSource::State;
 
 namespace {
@@ -24,10 +23,9 @@ void expect(PointerSource &sources, Key key, State state, uint64_t source = 0,
 void exact_keys_and_types() {
     PointerSource sources;
     expect(sources, Key::motion(1), State::missing);
-    // One timestamp does not conflate button, movement, direction or wheel axis.
+    // One timestamp does not conflate button, movement or direction.
     const std::array keys = {Key::button(100, 5, true), Key::button(100, 5, false),
-        Key::button(100, 6, true), Key::motion(100), Key::wheel(100, Axis::vertical),
-        Key::wheel(100, Axis::horizontal)};
+        Key::button(100, 6, true), Key::motion(100)};
     for (std::size_t i = 0; i < keys.size(); ++i)
         sources.observe(keys[i], i % 2 ? foreign : target, target);
     expect(sources, Key::motion(99), State::missing);
@@ -70,13 +68,13 @@ void duplicates_conflicts_and_late_aliases() {
         expect(sources, key, State::consumed, 0, true);
     }
     // Unknown foreign-device conflicts carry no positive target evidence.
-    const auto wheel = Key::wheel(400, Axis::horizontal);
-    sources.observe(wheel, foreign, target);
-    expect_match(sources.observe(wheel, another, target), State::ambiguous);
-    expect(sources, wheel, State::ambiguous);
-    expect(sources, wheel, State::consumed);
-    expect_match(sources.observe(wheel, target, target), State::consumed, 0, true);
-    expect(sources, wheel, State::consumed, 0, true);
+    const auto conflict = Key::motion(400);
+    sources.observe(conflict, foreign, target);
+    expect_match(sources.observe(conflict, another, target), State::ambiguous);
+    expect(sources, conflict, State::ambiguous);
+    expect(sources, conflict, State::consumed);
+    expect_match(sources.observe(conflict, target, target), State::consumed, 0, true);
+    expect(sources, conflict, State::consumed, 0, true);
 
     // Even initially unique foreign evidence may gain a target conflict later.
     const auto late_target = Key::button(401, 5, false);
@@ -92,11 +90,9 @@ void invalid_input() {
     expect_match(sources.observe(Key::motion(500), 0, target), State::missing);
     expect_match(sources.observe(Key::motion(500), target, 0), State::missing);
     expect_match(sources.observe(Key::button(500, 8, true), target, target), State::missing);
-    expect_match(sources.observe(Key::wheel(500, static_cast<Axis>(2)), target, target), State::missing);
     expect(sources, Key::motion(0), State::missing);
     expect(sources, Key::motion(500), State::missing);
     expect(sources, Key::button(500, 8, true), State::missing);
-    expect(sources, Key::wheel(500, static_cast<Axis>(2)), State::missing);
     sources.observe(Key::motion(500), target, target);
     sources.observe(Key::motion(500), 0, target);
     expect(sources, Key::motion(500), State::unique, target, true);
@@ -112,22 +108,22 @@ void capacity_and_lifecycle() {
     // Duplicates, conflicts and invalid input do not consume another slot.
     sources.observe(Key::motion(0), target, target);
     expect(sources, Key::motion(1), State::unique, target, true);
-    sources.observe(Key::wheel(65, Axis::vertical), foreign, target);
+    sources.observe(Key::motion(65), foreign, target);
     expect(sources, Key::motion(1), State::missing);
     expect(sources, Key::motion(2), State::ambiguous, 0, true);
     sources.observe(Key::motion(3), target, target);
     expect(sources, Key::motion(3), State::consumed, target, true);
-    sources.observe(Key::wheel(66, Axis::horizontal), foreign, target);
+    sources.observe(Key::motion(66), foreign, target);
     expect(sources, Key::motion(2), State::missing); // Whole conflict evicted.
     for (uint64_t stamp = 4; stamp <= 64; ++stamp)
         expect(sources, Key::motion(stamp), State::unique, target, true);
-    expect(sources, Key::wheel(65, Axis::vertical), State::unique, foreign);
-    expect(sources, Key::wheel(66, Axis::horizontal), State::unique, foreign);
+    expect(sources, Key::motion(65), State::unique, foreign);
+    expect(sources, Key::motion(66), State::unique, foreign);
     assert(!sources.lost_button_evidence());
 
     sources.clear();
     expect(sources, Key::motion(3), State::missing);
-    expect(sources, Key::wheel(65, Axis::vertical), State::missing);
+    expect(sources, Key::motion(65), State::missing);
     sources.observe(Key::motion(600), target, target); // Pending.
     sources.observe(Key::motion(601), foreign, target);
     sources.observe(Key::motion(601), target, target); // Ambiguous.
@@ -150,7 +146,6 @@ void axis_pressure_does_not_age_buttons() {
     sources.observe(up, target, target);
     for (uint64_t stamp = 3; stamp <= 1000; ++stamp) {
         sources.observe(Key::motion(stamp), stamp % 2 ? target : foreign, target);
-        sources.observe(Key::wheel(stamp, Axis::vertical), foreign, target);
     }
     expect(sources, up, State::unique, target, true);
     // Late aliases cannot reauthorize a consumed button after an axis burst.

@@ -7,12 +7,10 @@
 
 namespace mc203se::input {
 
-// Exact identity evidence only: this does not authorize a wheel correlation or
-// promise that another source cannot arrive later with the same key.
+// Exact identity evidence only: this does not promise that another source cannot arrive later with the same key.
 class PointerSource {
 public:
-    enum class Kind { button, motion, wheel };
-    enum class Axis { vertical, horizontal };
+    enum class Kind { button, motion };
     enum class State { missing, unique, ambiguous, consumed };
     struct Key {
         uint64_t timestamp;
@@ -26,15 +24,11 @@ public:
         static Key motion(uint64_t timestamp) {
             return {timestamp, Kind::motion, 0, false};
         }
-        static Key wheel(uint64_t timestamp, Axis axis) {
-            return {timestamp, Kind::wheel, unsigned(axis), false};
-        }
         bool valid() const {
             if (!timestamp) return false;
             switch (kind) {
             case Kind::button: return detail < 8;
             case Kind::motion: return detail == 0 && !down;
-            case Kind::wheel: return detail <= unsigned(Axis::horizontal) && !down;
             }
             return false;
         }
@@ -125,7 +119,7 @@ private:
         cache.records[cache.size++] = value;
         return cache.records[cache.size - 1];
     }
-    // Axis traffic must never evict pending button transitions. Both caches
+    // Motion traffic must never evict pending button transitions. Both caches
     // retain consumed entries until FIFO eviction to reject late aliases.
     Cache buttons_, axes_;
     uint64_t next_order_ = 0;

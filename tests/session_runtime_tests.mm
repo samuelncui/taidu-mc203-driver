@@ -814,6 +814,47 @@ void prepare_waits_for_pointer_idle_and_failed_source_is_not_ready() {
     session_test::pointer_available = true; h.pump(.6);
     assert(h.latest_context().ready == 1 && h.take(MessageType::prepared).payload == revision);
 }
+void stale_busy_input_cannot_block_prepare_forever() {
+    Harness h; const auto old_revision = h.activate(); h.latest_context();
+    // Stale local state: the receiver prepares only at physical idle and
+    // stops emitting, so nothing will ever make this pointer idle.
+    session_test::pointer_busy = true;
+    assert([h.request(MessageType::client_apply,native_source)[@"ok"] boolValue]); h.pump();
+    const auto revision = config_revision(h.take(MessageType::configure).payload);
+    const auto cancelled = session_test::cancellations;
+    h.send(MessageType::prepare,revision);
+    h.pump(.6);
+    assert(!h.has(MessageType::prepared) && session_test::cancellations == cancelled);
+    assert(h.latest_context().ready == 1);
+    h.pump(.6);
+    // Cancellation clears the stale state and withdraws readiness once.
+    assert(session_test::cancellations == cancelled + 1 && !session_test::pointer_busy);
+    assert(h.latest_context().ready == 0 && !h.has(MessageType::prepared));
+    h.pump();
+    assert(h.latest_context().ready == 1);
+    h.send(MessageType::prepare,revision);
+    assert(h.take(MessageType::prepared).payload == revision);
+    assert(h.active_revision() == old_revision);
+    h.send(MessageType::activated,revision);
+    assert(h.active_revision() == revision && read_config(h.state + "/config.yaml") == native_source);
+}
+void in_flight_reports_after_cancellation_are_dropped() {
+    const char data[]{32,0,0,0,0,0,0,0};
+    const std::string frame(data,sizeof(data));
+    Harness h; const auto revision = h.activate(); h.latest_context();
+    session_test::fail_action = true;
+    h.effect(ActionType::back);
+    session_test::fail_action = false;
+    assert(h.latest_context().ready == 0);
+    // The receiver sent this before it observed readiness 0.
+    h.send(MessageType::target_report,frame);
+    assert(session_test::target_frames.empty());
+    assert([h.request(MessageType::client_status)[@"receiver_connected"] boolValue]);
+    assert(h.active_revision() == revision && !h.has(MessageType::configure));
+    assert(h.latest_context().ready == 1);
+    h.send(MessageType::target_report,frame);
+    assert(session_test::target_frames.size() == 1);
+}
 } // namespace
 
 int main() {
@@ -840,6 +881,8 @@ int main() {
         temporarily_unavailable_capability_is_rechecked_without_apply();
         ordered_wheel_input_and_display_frames_use_monotonic_time();
         prepare_waits_for_pointer_idle_and_failed_source_is_not_ready();
+        stale_busy_input_cannot_block_prepare_forever();
+        in_flight_reports_after_cancellation_are_dropped();
         std::puts("session runtime tests passed (actual poll/IPC/scroll; fake CG boundary, output, permission and clock)");
     }
 }
