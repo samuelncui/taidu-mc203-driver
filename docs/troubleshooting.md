@@ -26,7 +26,7 @@ input is ready. Check these values together:
 | `receiver.receiver: "waiting-for-receiver"` | No receiver selected; insert it if disconnected |
 | `receiver.receiver: "acquiring"` | Receiver is connected; the service is trying to acquire its interfaces |
 | `receiver.receiver: "waiting-for-backend"` | USB input is acquired; the output service is reconnecting |
-| `receiver.receiver: "sleeping"` | Input is paused for system sleep and will be retried after wake |
+| `receiver.receiver: "sleeping"` | Output is paused for system sleep; a receiver plugged in or re-enumerated during sleep is still captured |
 | `receiver.receiver: "acquired"` | Release every mouse button and move slightly |
 | `receiver.receiver: "forwarding"` | Receiver input is being forwarded |
 | `accessibility: false` | Check MC203SE's Accessibility grant below |
@@ -44,6 +44,8 @@ input or application action will succeed.
 
 Release all buttons, move slightly and check status. The service remains running
 across reconnection, sleep and output interruptions, and retries automatically.
+When it finds a receiver already initialized by macOS, it resets it once
+(`LATE_CAPTURE_RESET` in the log) so it can be captured before macOS rebinds it.
 If status says `forwarding` but buttons still fail, save the status, then reinsert
 the receiver once and check a real click. Late acquisition of a receiver already
 initialized by macOS did not restore buttons in the recorded trial; physical
