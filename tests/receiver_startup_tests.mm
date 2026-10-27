@@ -25,6 +25,9 @@ struct State {
     int missing_interface = -1;
     unsigned generation = 0, interface_opens = 0, interface_destroys = 0;
     unsigned device_opens = 0, device_destroys = 0, configure_calls = 0;
+    unsigned current_configuration = 1;
+    std::vector<unsigned> configuration_values;
+    bool configuration_one_available = true;
     unsigned starts = 0, closes = 0, service_stops = 0, power_acks = 0, resets = 0;
     unsigned ports_created = 0, ports_destroyed = 0;
     io_iterator_t next_iterator = 1000;
@@ -144,9 +147,15 @@ static __weak FakePipe *last_pipe;
     return fixture::state.device_available ? [super init] : nil;
 }
 - (BOOL)configureWithValue:(NSUInteger)value matchInterfaces:(BOOL)match error:(NSError **)error {
-    (void)error; assert(value == 1 && !match);
+    (void)error; assert(value <= 1 && !match);
     ++fixture::state.configure_calls;
-    if (!fixture::state.configure_available) return NO;
+    fixture::state.configuration_values.push_back(unsigned(value));
+    if (!fixture::state.configure_available || (value == 1 && !fixture::state.configuration_one_available)) return NO;
+    // A request for the current configuration may leave already-open owners
+    // intact. Force an unconfigured transition before relying on new interfaces.
+    if (value == fixture::state.current_configuration) return YES;
+    fixture::state.current_configuration = unsigned(value);
+    if (!value) return YES;
     ++fixture::state.generation; fixture::state.native_bound = false;
     return YES;
 }
@@ -228,7 +237,7 @@ extern "C" kern_return_t IORegistryEntryGetChildIterator(io_registry_entry_t ser
     std::vector<io_object_t> values;
     if (service == fixture::receiver || service == fixture::other) {
         for (int i = 0; i < 3; ++i) if (i != fixture::state.missing_interface)
-            values.push_back(201 + 10 * fixture::state.generation + i);
+            if (fixture::state.current_configuration) values.push_back(201 + 10 * fixture::state.generation + i);
     } else {
         assert(service >= 201 && service < 240);
         if (fixture::state.native_bound) values.push_back(501);
@@ -354,7 +363,14 @@ void late_capture_and_resource_retry() {
     assert(!capture.acquire(fixture::receiver) && capture.device);
     fixture::state.configure_available = false;
     assert(!capture.acquire(fixture::receiver) && !capture.configured);
-    fixture::state.configure_available = true; fixture::state.missing_interface = 1; capture.retry_at = 0;
+    fixture::state.configure_available = true;
+    fixture::state.configuration_one_available = false; capture.retry_at = 0;
+    assert(!capture.acquire(fixture::receiver) && capture.unconfigured && !capture.configured);
+    const auto zero_requests = std::count(fixture::state.configuration_values.begin(), fixture::state.configuration_values.end(), 0u);
+    capture.retry_at = 0;
+    assert(!capture.acquire(fixture::receiver));
+    assert(std::count(fixture::state.configuration_values.begin(), fixture::state.configuration_values.end(), 0u) == zero_requests);
+    fixture::state.configuration_one_available = true; fixture::state.missing_interface = 1; capture.retry_at = 0;
     assert(!capture.acquire(fixture::receiver) && capture.configured);
     const auto configurations = fixture::state.configure_calls;
     fixture::state.missing_interface = -1; fixture::state.pipe_available = false;
@@ -371,7 +387,7 @@ void pipe_recovery_distinguishes_timeout_stall_and_invalid_handles() {
     fixture::state.native_bound = true;
     assert(!capture.acquire(fixture::receiver));
     assert(capture.acquire(fixture::receiver));
-    assert(fixture::state.configure_calls == 1);
+    assert((fixture::state.configuration_values == std::vector<unsigned>{0, 1}));
     auto reader = capture.reader;
     auto pipe = reader.pipe;
     [reader retry:kIOReturnTimeout]; reader.retryAt = 0;
@@ -395,7 +411,7 @@ void pipe_recovery_distinguishes_timeout_stall_and_invalid_handles() {
         assert(capture.device && capture.configured && fixture::state.device_destroys == 0);
         capture.retry_at = 0;
         assert(capture.acquire(fixture::receiver));
-        assert(fixture::state.configure_calls == 1); // Do not reset an owned USB device again.
+        assert(fixture::state.configure_calls == 2); // Do not reconfigure an owned USB device again.
     }
     assert(fixture::state.interface_destroys == 9 && fixture::state.closes == 0);
 }
