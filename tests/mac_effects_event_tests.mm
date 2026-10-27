@@ -4,7 +4,6 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreVideo/CoreVideo.h>
-#import <objc/runtime.h>
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #include "../src/mac_effects.hpp"
 #include <cassert>
@@ -26,12 +25,7 @@
 
 using namespace mc203se::input;
 static double test_screen_width = 2000;
-@interface TestMainScreen : NSObject
-@end
-@implementation TestMainScreen
-- (NSRect)frame { return NSMakeRect(0,0,test_screen_width,1000); }
-@end
-static NSScreen *test_main_screen(id, SEL) { return (NSScreen *)[TestMainScreen new]; }
+static unsigned pointer_lookups = 0;
 namespace {
 struct FakeDisplay {
     CVDisplayLinkOutputCallback callback = nullptr;
@@ -149,6 +143,14 @@ CGError CGGetDisplaysWithPoint(CGPoint point, uint32_t maximum, CGDirectDisplayI
     assert(maximum >= 1); out[0] = point.x < 500 ? 42 : 99; *count = 1; return kCGErrorSuccess;
 }
 CGDirectDisplayID CGDisplayPrimaryDisplay(CGDirectDisplayID value) { return value; }
+CGDirectDisplayID CGMainDisplayID(void) { return 42; }
+CGRect CGDisplayBounds(CGDirectDisplayID value) {
+    assert(value == 42); return CGRectMake(0,0,test_screen_width,1000);
+}
+// Count hit-tests without asking Accessibility; no application is resolved.
+AXError AXUIElementCopyElementAtPosition(AXUIElementRef, float, float, AXUIElementRef *element) {
+    ++pointer_lookups; *element = nullptr; return kAXErrorCannotComplete;
+}
 CVReturn CVDisplayLinkStart(CVDisplayLinkRef) {
     if (fail_display_start) return kCVReturnError;
     display->running = true; return kCVReturnSuccess;
@@ -554,11 +556,8 @@ void dock_axis_and_completion_edges() {
 }
 
 void system_pointer_scale() {
-    // Replace only this process's read-only main-screen query. No real display,
-    // pointer movement or event posting participates in these numeric checks.
-    Method method=class_getClassMethod(NSScreen.class,@selector(mainScreen));
-    assert(method);
-    const IMP original=method_setImplementation(method,reinterpret_cast<IMP>(test_main_screen));
+    // The executable's CGDisplayBounds substitutes the main display width. No
+    // real display, pointer movement or event posting participates here.
     for (double scale : {.5,.95,1.0}) for (bool horizontal : {false,true}) {
         Config config;
         config.gestures.motion_source=GestureMotion::system_pointer;
@@ -592,7 +591,6 @@ void system_pointer_scale() {
         assert(!effects.error().empty() && effects.idle() && posted.empty());
     }
     test_screen_width=2000;
-    method_setImplementation(method,original);
     clear_events();
 }
 
@@ -701,6 +699,20 @@ void wheel() {
     live_flags = 0;
 }
 
+void application_lookup_once_per_tick_sequence() {
+    Config config; config.scroll.smooth = false;
+    config.applications = {{"test.application", true, {}, {}}};
+    MacEffects effects(config);
+    clear_events(); pointer_lookups = 0;
+    const double time = NSProcessInfo.processInfo.systemUptime;
+    // Ticks within 130 ms continue a sequence and reuse its application.
+    for (double offset : {0.0, .1, .2, .3}) assert(wheel_input(effects,1,0,0,time + offset));
+    assert(pointer_lookups == 1 && posted.size() == 4);
+    assert(wheel_input(effects,1,0,0,time + .5) && pointer_lookups == 2);
+    effects.configure(Config{});
+    assert(wheel_input(effects,1,0,0,time + 1) && pointer_lookups == 2);
+    clear_events(); effects.cancel();
+}
 void display_cadence_and_failure() {
     Config config; config.scroll.smooth = true; config.scroll.reverse = false; config.scroll.pixels_per_step = 40;
     live_flags = 0;
@@ -918,6 +930,8 @@ int main() { @autoreleasepool {
     assert(dlsym(RTLD_DEFAULT,"CVDisplayLinkCreateWithActiveCGDisplays") == reinterpret_cast<void *>(&CVDisplayLinkCreateWithActiveCGDisplays));
     assert(dlsym(RTLD_DEFAULT,"CVDisplayLinkSetCurrentCGDisplay") == reinterpret_cast<void *>(&CVDisplayLinkSetCurrentCGDisplay));
     assert(dlsym(RTLD_DEFAULT,"CGGetDisplaysWithPoint") == reinterpret_cast<void *>(&CGGetDisplaysWithPoint));
+    assert(dlsym(RTLD_DEFAULT,"CGDisplayBounds") == reinterpret_cast<void *>(&CGDisplayBounds));
+    assert(dlsym(RTLD_DEFAULT,"AXUIElementCopyElementAtPosition") == reinterpret_cast<void *>(&AXUIElementCopyElementAtPosition));
     assert(dlsym(RTLD_DEFAULT,"CVDisplayLinkStart") == reinterpret_cast<void *>(&CVDisplayLinkStart));
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRegisterReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRegisterReconfigurationCallback));
     assert(dlsym(RTLD_DEFAULT,"CGDisplayRemoveReconfigurationCallback") == reinterpret_cast<void *>(&CGDisplayRemoveReconfigurationCallback));
@@ -925,7 +939,7 @@ int main() { @autoreleasepool {
     continuous_dock(); dock_axis_and_completion_edges();
     system_pointer_scale();
     high_rate_output_does_not_query_permissions();
-    mouse_keyboard_consumer(); wheel(); display_cadence_and_failure();
+    mouse_keyboard_consumer(); wheel(); application_lookup_once_per_tick_sequence(); display_cadence_and_failure();
     ordered_scroll_modifiers(); display_topology_and_callback_shutdown();
     clear_events(); permission = false;
     { MacEffects effects(Config{}); assert(effects.execute(action(ActionType::back))); assert(posted.size()==2); }

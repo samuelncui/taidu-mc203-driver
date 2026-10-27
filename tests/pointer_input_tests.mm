@@ -27,6 +27,7 @@ IOHIDDeviceCallback removal_callback = nullptr;
 uint64_t callback_sender = 0;
 unsigned hid_candidates = 1, manager_opens = 0, manager_closes = 0;
 CGEventFlags initial_flags = 0;
+uint8_t hardware_buttons = 0;
 bool manager_scheduled = false, hid_aliases = false;
 CFMutableDictionaryRef hid_devices[3]{};
 struct HIDElement { IOHIDDeviceRef device; uint32_t usage, page; bool relative = true; };
@@ -96,6 +97,9 @@ void release(CGEventRef event) { assert(event); CFRelease(event); }
 }
 extern "C" {
 Boolean AXIsProcessTrusted(void) { return permission; }
+bool CGEventSourceButtonState(CGEventSourceStateID state, CGMouseButton button) {
+    assert(state == kCGEventSourceStateHIDSystemState && button < 8); return hardware_buttons & (1u << button);
+}
 CGEventFlags CGEventSourceFlagsState(CGEventSourceStateID state) {
     assert(state == kCGEventSourceStateCombinedSessionState); return initial_flags;
 }
@@ -264,17 +268,23 @@ void motion_value(uint64_t stamp,unsigned device=0,unsigned usage=0x30,bool rela
     HIDValue value{{hid_device(device),usage,1,relative},stamp,127};
     value_callback(value_context,kIOReturnSuccess,nullptr,reinterpret_cast<IOHIDValueRef>(&value));
 }
+// Failed tap opens are retried at most every half second.
+bool retry(PointerInput &p,const Config &c) { time_now+=.5; return p.ready(c); }
 void source_and_readiness() {
     auto p=input(); auto c=drag_config();
     const auto before=tap_creations;
     assert(p.ready(native_config()) && tap_creations == before);
     permission=false; assert(!p.ready(c)); permission=true;
-    matching_vendor=false; assert(!p.ready(c)); matching_vendor=true;
-    for (unsigned count : {0u,2u}) { candidates=count; assert(!p.ready(c)); }
+    matching_vendor=false; assert(!retry(p,c)); matching_vendor=true;
+    for (unsigned count : {0u,2u}) { candidates=count; assert(!retry(p,c)); }
     candidates=1;
-    for (unsigned count : {0u,2u}) { hid_candidates=count; assert(!p.ready(c)); }
+    for (unsigned count : {0u,2u}) { hid_candidates=count; assert(!retry(p,c)); }
     hid_candidates=1;
-    assert(p.ready(c)); // Readiness does not arm recognition.
+    // Session polls between attempts neither reopen HID nor clear the error.
+    const auto opens=manager_opens;
+    for (unsigned i=0;i<60;++i) { time_now+=1.0/120; assert(!p.ready(c)); }
+    assert(manager_opens==opens && p.error()=="Expected one matching virtual pointing button device");
+    assert(retry(p,c)); // Readiness does not arm recognition.
     const char early[]{32,0,0,0,0,0,0,0};
     p.target_report({early,sizeof(early)}); assert(effects.empty() && p.idle());
     p.configure(c);
@@ -411,15 +421,17 @@ void fallback_is_balanced_in_both_callback_orders() {
     }
 }
 void native_collision_and_shutdown() {
-    for (bool native_held : {false,true}) {
+    for (bool native_held : {false,true}) for (bool foreign_held : {false,true}) {
         auto p=input(); auto c=drag_config();
         c.bindings={{Button::middle,Trigger::click,1,command,{}, {ActionType::back,{},0}}};
         assert(p.ready(c)); p.configure(c);
         if (native_held) { packet(p,6000,0,0,0,4); release(cg(kCGEventOtherMouseDown,6000,2,target)); }
         packet(p,6001,4,0,0,native_held ? 4 : 0); marker(true,6001);
         assert(posted.size()==(native_held ? 0u : 1u));
-        p.stop();
-        assert(released_buttons.size()==(native_held ? 0u : 1u) && p.idle());
+        // Another mouse still holding middle will release it itself.
+        if (foreign_held) hardware_buttons=4;
+        p.stop(); hardware_buttons=0;
+        assert(released_buttons.size()==(native_held || foreign_held ? 0u : 1u) && p.idle());
     }
 }
 void failures_stop_without_manufacturing_actions() {
@@ -454,14 +466,14 @@ void selected_device_rebind_requires_unique_identity() {
     assert(p.device_removed() && !p.tick(time_now));
     p.stop();
     assert(p.idle() && effects.size()==2 && effects.back().phase==Phase::cancel);
-    for (unsigned count : {0u,2u}) { candidates=count; assert(!p.ready(c)); }
+    for (unsigned count : {0u,2u}) { candidates=count; assert(!retry(p,c)); }
     candidates=1;
-    for (unsigned count : {0u,2u}) { hid_candidates=count; assert(!p.ready(c)); }
+    for (unsigned count : {0u,2u}) { hid_candidates=count; assert(!retry(p,c)); }
     hid_candidates=1;
-    matching_vendor=false; assert(!p.ready(c)); matching_vendor=true;
+    matching_vendor=false; assert(!retry(p,c)); matching_vendor=true;
     const auto old_sender=target;
     target+=100; hid_generation+=100;
-    assert(p.ready(c)); p.configure(c); prior_markers=0;
+    assert(retry(p,c)); p.configure(c); prior_markers=0;
     release(cg(kCGEventOtherMouseDown,7100,5,old_sender));
     release(cg(kCGEventOtherMouseDown,7100)); // Old anonymous identity was cleared.
     assert(effects.size()==2 && p.idle());
@@ -723,6 +735,13 @@ void anonymous_native_edges_cannot_overtake_retained_native_input() {
     foreign_value(30701,2,true,0);
     assert(!native_edge(2,true,30701)); // Retained behind the marker.
     assert(posted.empty());
+    // The target cannot press middle twice: another mouse's press passes.
+    auto foreign_down=native_edge(2,true,30703);
+    assert(foreign_down && CGEventGetType(foreign_down)==kCGEventOtherMouseDown &&
+           CGEventGetIntegerValueField(foreign_down,kCGMouseEventButtonNumber)==2);
+    release(foreign_down);
+    assert(posted.empty() && p.tick(time_now) && p.error().empty() && !p.idle());
+    // An opposite edge may be the target's late-identified release.
     release(native_edge(2,false,30702));
     assert(posted.size()==1 && posted[0].type==kCGEventOtherMouseDown && posted[0].button==2);
     assert(!p.tick(time_now) && !p.error().empty());

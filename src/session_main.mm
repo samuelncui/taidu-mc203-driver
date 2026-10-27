@@ -103,6 +103,7 @@ struct Pending {
     std::string source, revision;
     Config config;
     bool sent = false, preparing = false, prepared = false;
+    double prepare_at = 0;
     explicit Pending(std::string text) : source(std::move(text)), revision(config_revision(source)), config(parse_config(source)) {}
 };
 struct Client { LocalChannel channel; double accepted; bool replied = false; };
@@ -155,10 +156,12 @@ class Session {
         case MessageType::target_report:
             // This socket is connected with peer UID 0 in production. The
             // user-facing CLI socket never forwards input frames here.
-            if (!pointer_configured_ || active_revision_.empty() || (pending_ && pending_->preparing)) {
+            if (active_revision_.empty() || (pending_ && pending_->preparing)) {
                 disconnected(); break;
             }
-            pointer_.target_report(message.payload);
+            // Reports already in flight when this side cancelled input are
+            // stale. Drop them; readiness 0 already made the receiver release.
+            if (pointer_configured_) pointer_.target_report(message.payload);
             break;
         case MessageType::status: {
             NSDictionary *value = dictionary(message.payload);
@@ -169,6 +172,7 @@ class Session {
         case MessageType::prepare:
             if (!pending_ || message.payload != pending_->revision) { disconnected(); break; }
             pending_->preparing = true;
+            pending_->prepare_at = clock_();
             // Readiness withdrawal can make the receiver restart this handshake.
             pending_->prepared = false;
             break;
@@ -331,6 +335,11 @@ public:
                 pointer_.configure(pending_->config); pointer_configured_ = true;
                 effects_.configure(pending_->config);
                 pending_->prepared = receiver_.send(MessageType::prepared, pending_->revision);
+            } else if (pending_ && pending_->preparing && !pending_->prepared && time - pending_->prepare_at > 1) {
+                // The receiver stopped emitting at physical idle, so local
+                // state that is still busy is stale. Cancel it; readiness
+                // withdrawal makes the receiver prepare again.
+                effect_failure();
             }
             if (!receiver_.connected()) disconnected();
         }
