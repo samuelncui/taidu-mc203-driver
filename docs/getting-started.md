@@ -65,6 +65,14 @@ If absent, click **+** and add
 `/Library/Application Support/MC203SE/MC203SE.app`.
 Grant access to MC203SE itself, not just Terminal.
 
+The receiver service is shared, but the session helper is per user. Each macOS
+user who wants enhancements runs `sh scripts/session.sh enable` and grants
+Accessibility in their own login session.
+
+If Karabiner-Elements or other software already runs the shared Karabiner
+daemon, MC203SE uses it and does not start its own. If you later remove that
+software, rerun the [update](#update) steps so MC203SE starts the daemon itself.
+
 ## Connect and confirm
 
 Keep the mouse in 2.4 GHz mode. Check readiness from the source checkout:
@@ -153,9 +161,19 @@ sudo sh scripts/install.sh --install
 sh scripts/session.sh enable
 ```
 
+Always disable the session, install, then enable it again: `disable` removes the
+user's session job, so only `enable` restores it. Other users who are logged in
+with the session enabled must also disable it before the update and enable it
+afterward in their own login sessions.
+
 The session must be stopped even for the install check. If a preflight fails,
 fix the reported cause before installing; `sh scripts/session.sh enable` restarts
-the existing session while you investigate. After a successful install, check
+the existing session while you investigate. A failed installation restores the
+previous app and receiver and restarts the receiver. If `scripts/status.sh` still
+shows `org.mc203se.adapter: not loaded` afterward, start it with
+`sudo launchctl bootstrap system /Library/LaunchDaemons/org.mc203se.adapter.plist`.
+An installation interrupted by power loss is completed by running the install
+command again. After a successful install, check
 [connect and confirm](#connect-and-confirm); acquisition of an already-connected
 receiver is attempted automatically. Normal updates do not require
 resetting Accessibility. A lost or deliberately changed signing identity needs
@@ -170,6 +188,8 @@ sh scripts/session.sh disable
 sudo sh scripts/uninstall.sh
 ```
 
+Other logged-in users must disable their sessions first; session jobs of users
+who are not logged in are removed by the uninstaller.
 Reinsert the receiver to restore native USB handling; the original button fault
 may return. Removal preserves your saved YAML and the shared official Karabiner
 driver. If other software uses that driver, leave it installed.

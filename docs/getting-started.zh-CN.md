@@ -53,6 +53,12 @@ sh scripts/session.sh enable
 如果列表中没有，点 **＋** 添加 `/Library/Application Support/MC203SE/MC203SE.app`。
 需要给 MC203SE 本身授权，只给终端授权无效。
 
+接收器服务全机共享，用户服务则按用户分别运行。每个需要增强功能的 macOS 用户都要在自己的登录会话中
+运行 `sh scripts/session.sh enable` 并授予辅助功能权限。
+
+如果 Karabiner-Elements 或其他软件已经在运行共享的 Karabiner 守护进程，MC203SE 直接使用它，
+不再启动自己的守护进程。之后卸载了该软件时，重新执行[升级](#升级)步骤，由 MC203SE 自行启动守护进程。
+
 ## 接入并确认
 
 鼠标保持 2.4G，在源码目录运行：
@@ -142,8 +148,14 @@ sudo sh scripts/install.sh --install
 sh scripts/session.sh enable
 ```
 
+务必按“停用用户服务 → 安装 → 重新启用”的顺序：`disable` 会删除该用户的服务配置，只有 `enable`
+能恢复。其他已登录且启用了用户服务的用户，也要在各自会话中先停用，升级后再启用。
+
 安装检查也要求用户服务已停止。检查失败时先处理错误；可以运行
-`sh scripts/session.sh enable` 恢复原用户服务，再继续排查。
+`sh scripts/session.sh enable` 恢复原用户服务，再继续排查。安装失败时会恢复原来的应用和接收器服务程序，
+并重新启动接收器服务。之后如果 `scripts/status.sh` 仍显示 `org.mc203se.adapter: not loaded`，运行
+`sudo launchctl bootstrap system /Library/LaunchDaemons/org.mc203se.adapter.plist` 启动它。
+因断电等原因中断的安装，再次运行安装命令即可完成。
 安装成功后按[接入并确认](#接入并确认)检查状态；已连接的接收器会自动尝试接管。
 正常升级不需要重置辅助功能；只有证书丢失或主动更换身份，才进行[签名迁移（英文）](troubleshooting.md#signing-or-upgrade-errors)。
 
@@ -156,5 +168,6 @@ sh scripts/session.sh disable
 sudo sh scripts/uninstall.sh
 ```
 
+其他已登录用户需先停用各自的用户服务；未登录用户的服务配置由卸载脚本删除。
 然后重插接收器，交还 macOS 原生处理；原来的按键问题可能再次出现。
 卸载保留已保存的 YAML 和共享的官方 Karabiner 驱动，其他软件还在使用该驱动时应保留它。
