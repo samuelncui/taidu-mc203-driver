@@ -14,6 +14,7 @@
 #include <memory>
 #include <vector>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace mc203se;
@@ -598,6 +599,21 @@ void timeout_and_console_authority() {
         assert(!h.helper.connected());
     }
 }
+void control_socket_is_retried_without_output() {
+    Harness h;
+    h.service.reset();
+    assert(chmod(h.directory.c_str(), 0777) == 0); // The listener refuses a shared directory.
+    h.service = std::make_unique<InputService>(sink, InputService::Options{h.path, authority_now, clock_now});
+    assert(chmod(h.directory.c_str(), 0700) == 0);
+    h.pump(.5);
+    assert(!LocalChannel::connect(h.path, getuid()).connected());
+    h.pump(.6); // Retried about once a second; output never fails meanwhile.
+    h.helper = LocalChannel::connect(h.path, getuid());
+    assert(h.helper.connected());
+    h.pump(.11);
+    assert(h.has(MessageType::status) && h.packets.empty());
+    h.report(1); h.buttons(1);
+}
 } // namespace
 int main() {
     @autoreleasepool {
@@ -615,6 +631,7 @@ int main() {
         stop_immediately_clears_markers(); permission_loss_and_regrant();
         marker_cleanup_output_failure_is_terminal();
         native_mapping_belongs_to_console_user(); timeout_and_console_authority();
+        control_socket_is_retried_without_output();
     }
     std::cout << "input service tests passed (real local IPC; fake pointer sink; no event injection)\n";
 }
