@@ -274,12 +274,16 @@ sys.exit(0)
         service_socket = socket.socket(socket.AF_UNIX)
         service_socket.bind(str(daemon_socket))
         self.addCleanup(service_socket.close)
-        source = INSTALL_PATH.read_text().replace("PATH=/usr/bin:/bin:/usr/sbin:/sbin", 'PATH="$TEST_PATH"')
-        source = source.replace("/Library/Application Support/MC203SE", str(prefix))
-        source = source.replace("/Library/LaunchDaemons", str(jobs))
-        source = source.replace("/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app", str(daemon_app))
-        source = source.replace("/Library/Application Support/org.pqrs/tmp/rootonly/karabiner_virtual_hid_device_service.sock", str(daemon_socket))
-        (scripts / "install.sh").write_text(source)
+        users = directory / "Users"
+        users.mkdir()
+        for path in (INSTALL_PATH, UNINSTALL_PATH):
+            source = path.read_text().replace("PATH=/usr/bin:/bin:/usr/sbin:/sbin", 'PATH="$TEST_PATH"')
+            source = source.replace("/Library/Application Support/MC203SE", str(prefix))
+            source = source.replace("/Library/LaunchDaemons", str(jobs))
+            source = source.replace("/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app", str(daemon_app))
+            source = source.replace("/Library/Application Support/org.pqrs/tmp/rootonly/karabiner_virtual_hid_device_service.sock", str(daemon_socket))
+            source = source.replace("/Users/*", f"{users}/*")
+            (scripts / path.name).write_text(source)
         for name in ("service.sh", "signing-policy.sh"):
             shutil.copyfile(ROOT / "scripts" / name, scripts / name)
         for name, executable, arguments in (("org.mc203se.adapter", prefix / "mc203se-receiver", ["--run"]),
@@ -298,19 +302,34 @@ sys.exit(0)
         fake_bin.mkdir()
         commands = {
             "id": '#!/bin/sh\necho 0\n',
-            "stat": '#!/bin/sh\ncase "$2" in %u) echo 0;; %Lp) echo 755;; *) exit 2;; esac\n',
+            "stat": f'#!/bin/sh\ncase "$2:$3" in %u:{users}/*) echo 501;; %u:*) echo 0;; %Lp:*) echo 755;; *) exit 2;; esac\n',
             "chown": '#!/bin/sh\nexit 0\n',
             "systemextensionsctl": '#!/bin/sh\necho "* * G43BCU2T37 org.pqrs.Karabiner-DriverKit-VirtualHIDDevice (1.8.0/1.8.0) [activated enabled]"\n',
-            "ps": '#!/bin/sh\ncase "$*" in *pid=,state=*) echo "777 S";; *uid=) echo 501;; *) printf "0 %s\\n" "$MOCK_DAEMON";; esac\n',
+            # The daemon runs when MOCK_DAEMON names it or a loaded daemon job
+            # starts it, unless MOCK_DAEMON_STALLS keeps that job from starting.
+            "ps": '''#!/bin/sh
+case "$*" in *pid=,state=*) echo "777 S";; *uid=) echo 501;; *)
+  printf "0 %s\\n" "$MOCK_DAEMON"
+  for job in "$MOCK_STATE"/jobs/*daemon*; do
+    [ ! -f "$job" ] || [ "${MOCK_DAEMON_STALLS:-}" = yes ] || printf "0 %s\\n" "$(cat "$job")"
+  done ;;
+esac
+''',
+            # A loaded system job is a file named by its label holding its
+            # program; a fail-LABEL file makes that label's next bootstrap fail.
             "launchctl": '''#!/bin/sh
 case "$1" in
- print) [ "$2" = system/org.mc203se.adapter ] && [ -f "$MOCK_STATE/adapter" ] || exit 1
-   printf 'program = %s\\npid = 4242\\n' "$MOCK_RECEIVER" ;;
- bootout) printf 'bootout\\n' >> "$MOCK_STATE/trace"; rm -f "$MOCK_STATE/adapter" ;;
- bootstrap) printf 'bootstrap\\n' >> "$MOCK_STATE/trace"; touch "$MOCK_STATE/adapter" ;;
+ print) job="$MOCK_STATE/jobs/${2#*/}"; [ -f "$job" ] || exit 1
+   printf 'program = %s\\npid = 4242\\n' "$(cat "$job")" ;;
+ bootout) printf 'bootout %s\\n' "${2#system/}" >> "$MOCK_STATE/trace"; rm -f "$MOCK_STATE/jobs/${2#system/}" ;;
+ bootstrap) label=$(basename "$3" .plist); printf 'bootstrap %s\\n' "$label" >> "$MOCK_STATE/trace"
+   if [ -f "$MOCK_STATE/fail-$label" ]; then rm -f "$MOCK_STATE/fail-$label"; exit 5; fi
+   /usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$3" > "$MOCK_STATE/jobs/$label" ;;
  *) exit 2 ;;
 esac
 ''',
+            "sleep": '#!/bin/sh\nexit 0\n',
+            "sudo": '#!/bin/sh\n[ "$1" = -u ] || exit 2\nshift 2\nexec "$@"\n',
             "codesign": '''#!/usr/bin/python3
 import hashlib, sys
 from pathlib import Path
@@ -344,10 +363,10 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
             command.chmod(0o755)
         state = directory / "state"
         state.mkdir()
+        (state / "jobs").mkdir()
         (state / "trace").write_text("")
         env = {**os.environ, "TEST_PATH": f"{fake_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
-               "MOCK_DAEMON": str(daemon), "MOCK_RECEIVER": str(prefix / "mc203se-receiver"),
-               "MOCK_STATE": str(state)}
+               "MOCK_DAEMON": str(daemon), "MOCK_STATE": str(state)}
         return scripts / "install.sh", prefix, app, state, env
 
     def test_fresh_install_staging_failure_is_retryable_without_an_install_receipt(self):
@@ -393,11 +412,11 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
                 self.assertEqual((prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes(), previous)
                 self.assertEqual((prefix / "mc203se-receiver").read_bytes(), previous_receiver)
                 self.assertEqual((prefix / "install-state").read_bytes(), previous_receipt)
-                self.assertEqual((state / "trace").read_text(), "bootout\n")
-                self.assertFalse((state / "adapter").exists())
-                self.assertFalse((prefix / "MC203SE.new.app").exists())
-                self.assertFalse((prefix / "MC203SE.previous.app").exists())
-                self.assertFalse((prefix / "mc203se-receiver.new").exists())
+                # The previous receiver is restarted instead of staying unloaded.
+                self.assertEqual((state / "trace").read_text(),
+                                 "bootout org.mc203se.adapter\nbootstrap org.mc203se.adapter\n")
+                self.assertTrue((state / "jobs/org.mc203se.adapter").exists())
+                self.assert_no_install_leftovers(prefix)
                 retry = run()
                 self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
                 self.assertFalse((prefix / "MC203SE.previous.app").exists())
@@ -405,6 +424,123 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
                                  (app / "Contents/MacOS/mc203se").read_bytes())
                 self.assertEqual((prefix / "mc203se-receiver").read_bytes(),
                                  (app.parent / "mc203se-receiver").read_bytes())
+
+    def assert_no_install_leftovers(self, prefix):
+        for name in ("MC203SE.new.app", "MC203SE.previous.app", "mc203se-receiver.new",
+                     "mc203se-receiver.previous", "install-state.new"):
+            self.assertFalse((prefix / name).exists(), name)
+
+    def installed_update(self, directory):
+        """Install once, then prepare a different candidate for an update."""
+        script, prefix, app, state, env = self.installer_fixture(directory)
+        run = lambda **changes: subprocess.run(["/bin/sh", str(script), *changes.pop("args", ["--install"])],
+            env={**env, **changes}, capture_output=True, text=True, timeout=15)
+        installed = run()
+        self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+        previous = {name: (prefix / name).read_bytes() for name in
+                    ("MC203SE.app/Contents/MacOS/mc203se", "mc203se-receiver", "install-state")}
+        (state / "trace").write_text("")
+        (app / "Contents/MacOS/mc203se").write_text("updated candidate app\n")
+        (app.parent / "mc203se-receiver").write_text("updated candidate receiver\n")
+        return run, prefix, app, state, previous
+
+    def test_failure_after_publication_restores_both_artifacts_and_previous_receiver(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run, prefix, app, state, previous = self.installed_update(Path(temporary))
+            (state / "fail-org.mc203se.adapter").write_text("")
+            failed = run()
+            self.assertEqual(failed.returncode, 5, failed.stdout + failed.stderr)
+            for name, contents in previous.items():
+                self.assertEqual((prefix / name).read_bytes(), contents, name)
+            self.assertEqual((state / "trace").read_text(), "bootout org.mc203se.adapter\n"
+                             "bootstrap org.mc203se.adapter\nbootstrap org.mc203se.adapter\n")
+            self.assertTrue((state / "jobs/org.mc203se.adapter").exists())
+            self.assert_no_install_leftovers(prefix)
+            retry = run()
+            self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+            self.assertEqual((prefix / "mc203se-receiver").read_bytes(), (app.parent / "mc203se-receiver").read_bytes())
+            self.assert_no_install_leftovers(prefix)
+
+    def test_daemon_readiness_failure_leaves_installed_receiver_running(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run, prefix, app, state, previous = self.installed_update(Path(temporary))
+            failed = run(MOCK_DAEMON="/not-running", MOCK_DAEMON_STALLS="yes")
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("did not become ready", failed.stderr)
+            # The daemon is started before the receiver is touched; its
+            # ownership is recorded so uninstall can remove it.
+            self.assertEqual((state / "trace").read_text(), "bootstrap org.mc203se.karabiner-daemon\n")
+            self.assertTrue((state / "jobs/org.mc203se.adapter").exists())
+            for name in ("MC203SE.app/Contents/MacOS/mc203se", "mc203se-receiver"):
+                self.assertEqual((prefix / name).read_bytes(), previous[name], name)
+            self.assertIn("daemon_job_owned=yes", (prefix / "install-state").read_text())
+            self.assert_no_install_leftovers(prefix)
+
+    def test_fresh_install_rolls_back_a_daemon_it_started_and_respects_karabiner_elements(self):
+        external = "org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon"
+        for external_loaded in (False, True):
+            with self.subTest(external_loaded=external_loaded), tempfile.TemporaryDirectory() as temporary:
+                script, prefix, app, state, env = self.installer_fixture(Path(temporary))
+                if external_loaded:
+                    (state / "jobs" / external).write_text(env["MOCK_DAEMON"])
+                run = lambda **changes: subprocess.run(["/bin/sh", str(script), "--install"],
+                    env={**env, "MOCK_DAEMON": "/not-running", **changes}, capture_output=True, text=True, timeout=15)
+                failed = run(MOCK_DAEMON_STALLS="yes")
+                self.assertNotEqual(failed.returncode, 0)
+                expected = "" if external_loaded else (
+                    "bootstrap org.mc203se.karabiner-daemon\nbootout org.mc203se.karabiner-daemon\n")
+                self.assertEqual((state / "trace").read_text(), expected)
+                self.assertEqual(sorted(path.name for path in prefix.iterdir()), [])
+                self.assertEqual(list((prefix.parent / "jobs").iterdir()), [])
+                installed = run()
+                self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+                owned = "no" if external_loaded else "yes"
+                self.assertIn(f"daemon_job_owned={owned}", (prefix / "install-state").read_text())
+
+    def test_interrupted_swap_is_recovered_by_the_next_install(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run, prefix, app, state, previous = self.installed_update(Path(temporary))
+            (prefix / "MC203SE.app").rename(prefix / "MC203SE.previous.app")
+            (prefix / "mc203se-receiver").rename(prefix / "mc203se-receiver.previous")
+            checked = run(args=["--check"])
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertIn("interrupted update", checked.stdout)
+            self.assertFalse((prefix / "MC203SE.app").exists())  # --check changes nothing.
+            installed = run()
+            self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+            self.assertEqual((prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes(),
+                             (app / "Contents/MacOS/mc203se").read_bytes())
+            self.assert_no_install_leftovers(prefix)
+            # Backups next to a complete installation are stale and removed.
+            shutil.copytree(prefix / "MC203SE.app", prefix / "MC203SE.previous.app")
+            shutil.copyfile(prefix / "mc203se-receiver", prefix / "mc203se-receiver.previous")
+            self.assertEqual(run().returncode, 0)
+            self.assert_no_install_leftovers(prefix)
+
+    def test_uninstall_removes_backups_stale_socket_and_logged_out_session_plists(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            run, prefix, app, state, previous = self.installed_update(directory)
+            shutil.copytree(prefix / "MC203SE.app", prefix / "MC203SE.previous.app")
+            shutil.copyfile(prefix / "mc203se-receiver", prefix / "mc203se-receiver.previous")
+            stale = socket.socket(socket.AF_UNIX)
+            stale.bind(str(prefix / "control.sock"))
+            stale.close()
+            agents = {}
+            for user, label in (("alice", "org.mc203se.input"), ("bob", "org.example.other")):
+                agents[user] = directory / "Users" / user / "Library/LaunchAgents/org.mc203se.input.plist"
+                agents[user].parent.mkdir(parents=True)
+                with agents[user].open("wb") as stream:
+                    plistlib.dump({"Label": label}, stream)
+            uninstall = prefix.parent / "project/scripts/uninstall.sh"
+            env = {**os.environ, "TEST_PATH": f"{directory / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin",
+                   "MOCK_DAEMON": str(directory / "daemon.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon"),
+                   "MOCK_STATE": str(state)}
+            result = subprocess.run(["/bin/sh", str(uninstall)], env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(prefix.exists())
+            self.assertFalse(agents["alice"].exists())
+            self.assertTrue(agents["bob"].exists())
 
     def session_fixture(self, directory):
         """Execute the complete script in a temp home with fake OS authorities.
@@ -704,8 +840,10 @@ esac
             self.assertIn('. "$project_dir/scripts/service.sh"', content)
             self.assertIn("stop_job org.mc203se.adapter 20 || fail", content)
         install_stop = INSTALL.index("stop_job org.mc203se.adapter 20")
+        self.assertLess(INSTALL.index("wait_for_daemon_ready ||"), install_stop)
         self.assertLess(install_stop, INSTALL.index('write_state "$daemon_owned"', install_stop))
-        self.assertLess(install_stop, INSTALL.index('install -o root -g wheel -m 0755'))
+        self.assertLess(install_stop, INSTALL.index('mv "$agent_app" "$agent_old"', install_stop))
+        self.assertLess(install_stop, INSTALL.index('mv -f "$binary_new" "$binary"', install_stop))
         self.assertLess(UNINSTALL.index("stop_job org.mc203se.adapter 20"),
                         UNINSTALL.index("stop_job org.mc203se.karabiner-daemon 20"))
         self.assertLess(UNINSTALL.index("stop_job org.mc203se.karabiner-daemon 20"),
@@ -722,6 +860,12 @@ esac
         self.assertNotIn("StandardOutPath", job)
         self.assertNotIn("StandardErrorPath", job)
         self.assertEqual(job["ProcessType"], "Interactive")
+
+    def test_service_jobs_restart_after_any_exit(self):
+        # Both binaries exit 0 on SIGTERM; an out-of-band kill must not leave
+        # the service down until the next boot or login. bootout still stops it.
+        for name in ("org.mc203se.adapter.plist", "org.mc203se.input.plist"):
+            self.assertIs(read_plist(name)["KeepAlive"], True, name)
 
     def test_daemon_job_invokes_only_official_daemon_without_arguments(self):
         job = read_plist("org.mc203se.karabiner-daemon.plist")
@@ -746,6 +890,23 @@ esac
         self.assertNotIn("killall", UNINSTALL)
         self.assertNotIn("Karabiner-DriverKit-VirtualHIDDevice/scripts/uninstall", UNINSTALL)
         self.assertNotIn("org.pqrs/tmp", UNINSTALL)
+
+    def test_status_reports_failed_receiver_check_and_continues(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            prefix = Path(temporary) / "installed"
+            prefix.mkdir()
+            receiver = prefix / "mc203se-receiver"
+            receiver.write_text("#!/bin/sh\nexit 4\n")
+            receiver.chmod(0o755)
+            script = Path(temporary) / "status.sh"
+            script.write_text(STATUS.replace("PATH=/usr/bin:/bin:/usr/sbin:/sbin", 'PATH="$PATH"')
+                              .replace("/Library/Application Support/MC203SE", str(prefix)))
+            result = self.run_shell(f'sh "$TARGET"', script, fake_commands={
+                "launchctl": "#!/bin/sh\nexit 1\n", "log": "#!/bin/sh\necho log-shown\n"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("exit status 4", result.stderr)
+            self.assertIn("org.mc203se.karabiner-daemon: not loaded", result.stdout)
+            self.assertIn("log-shown", result.stdout)
 
     def test_unified_log_query_replaces_rotated_file_logging(self):
         self.assertIn(

@@ -22,15 +22,17 @@ make -j4 check
 
 The gate builds the receiver, CLI and app; runs C++/Objective-C++ and Python tests, Clang analysis, shell syntax and plist checks. `make benchmark` measures production service, local IPC and report splitting with a fake sink; it excludes USB, Karabiner and application delivery. `build/button-engine-tests --benchmark` measures the narrower recognizer. State the exact command and measurement boundary when reporting performance. Follow the local environment's required execution permissions for builds and tests.
 
-Offline builds may use ad-hoc signing. Installation requires a persistent certificate configured through [setup-signing.py](../scripts/setup-signing.py); [sign-app.sh](../scripts/sign-app.sh) pins the app identifier and certificate leaf. The [installer](../scripts/install.sh) rejects ad-hoc or weaker requirements and checks the candidate against the installed certificate-pinned identity. Candidate and installed code hashes may differ; a preflight snapshot records both, and staged publication must match that snapshot. Ordinary publication failure restores the previous app. A signing change is an explicit one-time migration and may require a new manual Accessibility grant. Signing configuration failure must invalidate the build, never reuse stale output. Do not commit keys, exported identities, Keychain passwords or local signing profiles.
+Offline builds may use ad-hoc signing. Installation requires a persistent certificate configured through [setup-signing.py](../scripts/setup-signing.py); [sign-app.sh](../scripts/sign-app.sh) pins the app identifier and certificate leaf. The [installer](../scripts/install.sh) rejects ad-hoc or weaker requirements and checks the candidate against the installed certificate-pinned identity. Candidate and installed code hashes may differ; a preflight snapshot records both, and staged publication must match that snapshot. Install failures before the new receiver starts restore the previous app and receiver and restart it ([design](design.md#session-lifecycle-and-os-effects)). A signing change is an explicit one-time migration and may require a new manual Accessibility grant. Signing configuration failure must invalidate the build, never reuse stale output. Do not commit keys, exported identities, Keychain passwords or local signing profiles.
 
 A privileged AppleScript process may be denied access to a checkout under
-Documents even after administrator authorization. For that execution path, stage
-the required installer scripts, launchd templates and tested binaries in a
-private temporary directory, verify byte identity and signing, and invoke the
-existing installer there. Enable/disable the helper as the logged-in user. Remove
-the staging directory after verification; no Documents or TCC permission change
-is needed for this installation path.
+Documents even after administrator authorization. For that execution path, copy
+this tree, which `install.sh` resolves relative to `$0`, into a private temporary
+directory: `scripts/install.sh`, `scripts/service.sh`, `scripts/signing-policy.sh`,
+`scripts/launchd/*.plist`, `build/mc203se-receiver` and `build/MC203SE.app`.
+Verify byte identity and signing, and invoke `scripts/install.sh` there.
+Enable/disable the helper as the logged-in user. Remove the staging directory
+after verification; no Documents or TCC permission change is needed for this
+installation path.
 
 The optional native signing smoke uses the existing Keychain identity to sign two different inert executables without installation or TCC changes:
 
