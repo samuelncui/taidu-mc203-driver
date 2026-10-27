@@ -33,6 +33,8 @@ public:
     // Advance exactly one display frame, not one arbitrary session-loop poll.
     std::vector<ScrollOutput> tick(double time, uint32_t modifiers, double frame_period_seconds);
     std::vector<ScrollOutput> cancel();
+    // True when a wheel tick at this time continues the current tick sequence.
+    bool continues(double time) const { return last_input_ >= 0 && time - last_input_ <= .13; }
     bool idle() const { return !active_ && !pinch_begun_; }
     bool animating() const { return active_; }
 private:

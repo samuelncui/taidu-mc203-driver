@@ -131,7 +131,7 @@ struct PointerInput::Impl {
     uint64_t sender = 0;
     uint8_t held = 0, cg_held = 0, report_markers = 0, report_native = 0, native = 0, fallback = 0;
     uint32_t flags = 0;
-    double sender_check_at = 0;
+    double sender_check_at = 0, open_at = 0;
     bool failed = false, configured = false, device_removed = false;
     std::string error, diagnostic;
     Impl(EffectSink effect_sink, WheelSink wheel_sink, ModifierSink modifier_sink, Clock time)
@@ -163,7 +163,7 @@ struct PointerInput::Impl {
         // Session handles failure by stopping and balancing only owned output.
         fail("Target button identity evidence lost; restart enhancements");
     }
-    bool deliver(const EngineResult &result, double) {
+    bool deliver(const EngineResult &result) {
         for (const auto &effect : result.effects) {
             if (!effects(effect)) return fail("Cannot execute remapped pointer action");
         }
@@ -232,7 +232,7 @@ struct PointerInput::Impl {
         if (input.event && input.number < 5) return process_native(input.event,input.number,input.down,input.cg_order);
         const uint8_t before = native | fallback;
         held = input.frame.buttons;
-        if (!deliver(engine.process(input.frame,input.flags,input.time),input.time)) return nullptr;
+        if (!deliver(engine.process(input.frame,input.flags,input.time))) return nullptr;
         if (!input.event) return nullptr;
         fallback = engine.native_buttons();
         const unsigned physical = input.number - 3;
@@ -313,7 +313,7 @@ struct PointerInput::Impl {
             if (before != s.held) s.observed[unsigned(Family::buttons)] = Observation::observed;
             if (value.x || value.y)
                 s.observed[unsigned(s.held ? Family::dragged : Family::movement)] = Observation::observed;
-            if (s.failed || !s.deliver(result,time)) return;
+            if (s.failed || !s.deliver(result)) return;
             s.flush_markers();
         } catch (const std::exception &) { s.fail("Cannot process target input report"); }
     }
@@ -398,14 +398,17 @@ struct PointerInput::Impl {
     void release_fallback() {
         // Rewritten fallback downs have reached applications. Once the tap is
         // removed their marker ups cannot release them; release only targets
-        // that are not still held by native HID input.
+        // that are not still held by native HID input. A hardware hold of the
+        // same button on any device delivers its own up, so do not release
+        // another mouse's hold early.
         const uint8_t buttons = fallback & uint8_t(~native);
         if (!buttons) return;
         CGEventRef cursor = CGEventCreate(nullptr);
         const CGPoint location = cursor ? CGEventGetLocation(cursor) : CGPointZero;
         if (cursor) CFRelease(cursor);
         for (unsigned button = 2; button < 5; ++button) {
-            if (!(buttons & (1u << button))) continue;
+            if (!(buttons & (1u << button)) ||
+                CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, CGMouseButton(button))) continue;
             if (CGEventRef event = CGEventCreateMouseEvent(nullptr, kCGEventOtherMouseUp, location, CGMouseButton(button))) {
                 CGEventPost(kCGSessionEventTap, event);
                 CFRelease(event);
@@ -480,6 +483,11 @@ bool PointerInput::ready(const Config &candidate) {
         if (!s.validate_sender(s.clock())) return false;
         s.error.clear(); return true;
     }
+    // A missing or ambiguous service is retried at the sender-check cadence,
+    // not on every session poll. The last failure remains the reported error.
+    const double time = s.clock();
+    if (time < s.open_at) return false;
+    s.open_at = time + .5;
     s.error.clear();
     if (!s.copy_hid || !s.sender_id) { s.error = "Required pointer source APIs are unavailable"; return false; }
     if (!AXIsProcessTrusted()) { s.error = "Accessibility permission is unavailable for pointer input"; return false; }
@@ -488,7 +496,7 @@ bool PointerInput::ready(const Config &candidate) {
         s.error = "Expected one readable matching Karabiner virtual pointing service"; return false;
     }
     s.sender = current.id;
-    s.sender_check_at = s.clock() + .5;
+    s.sender_check_at = time + .5;
     // Bootstrap modifiers already held when the observer starts. Subsequent
     // changes come only from delivered keyboard flagsChanged events, never
     // from sampling global state during a report/animation callback.
@@ -508,6 +516,7 @@ bool PointerInput::ready(const Config &candidate) {
     CFRunLoopAddSource(s.runloop, s.source, kCFRunLoopCommonModes);
     CGEventTapEnable(s.tap, true);
     if (!CGEventTapIsEnabled(s.tap)) return s.fail("Pointer event tap is unavailable");
+    s.open_at = 0;
     return true;
 }
 void PointerInput::configure(const Config &config) {
@@ -522,7 +531,7 @@ bool PointerInput::tick(double time) {
     if (s.failed) return false;
     if (!s.validate_sender(time)) return false;
     if (s.system_pointer() && !s.system_inputs.empty()) return true;
-    return s.deliver(s.engine.tick(time),time);
+    return s.deliver(s.engine.tick(time));
 }
 void PointerInput::stop() {
     auto &s = *impl_;
@@ -530,7 +539,7 @@ void PointerInput::stop() {
     s.release_fallback();
     s.close_tap();
     const double time = s.clock();
-    (void)s.deliver(s.engine.cancel(time),time);
+    (void)s.deliver(s.engine.cancel(time));
     (void)s.engine.process({}, 0, s.clock());
     s.held = s.cg_held = s.report_markers = s.report_native = s.native = s.fallback = 0; s.flags = 0;
     s.failed = false; s.configured = false; s.device_removed = false;
@@ -552,9 +561,11 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
     if (!s.configured) return event;
     if (attribution.origin == Origin::unknown && (down(type) || up(type)) && !s.system_inputs.empty()) {
         const auto number = CGEventGetIntegerValueField(event,kCGMouseEventButtonNumber);
-        const bool pending_native = std::any_of(s.system_inputs.begin(),s.system_inputs.end(),
+        const auto pending_native = std::find_if(s.system_inputs.rbegin(),s.system_inputs.rend(),
             [number](const SystemInput &input) { return input.event && input.number < 5 && input.number == number; });
-        if (pending_native) {
+        // The target's next edge for this button must reverse its newest
+        // retained edge. A repeated direction is another device's input.
+        if (pending_native != s.system_inputs.rend() && pending_native->down != down(type)) {
             // This may be a target edge whose identity arrived late. Preserve
             // native order without retaining or rewriting the anonymous event.
             s.drain_native_inputs();
@@ -568,7 +579,7 @@ CGEventRef PointerInput::Impl::process(CGEventRef event, Attribution attribution
         if (!s.changed(s.flags)) { s.fail("Cannot update pointer modifiers"); return event; }
         if (s.system_pointer() && !s.system_inputs.empty())
             (void)s.queue_system({{s.cg_held},s.flags,time});
-        else if (!s.deliver(s.engine.process({s.held}, s.flags, time),time))
+        else if (!s.deliver(s.engine.process({s.held}, s.flags, time)))
             s.fail("Cannot update pointer modifiers");
         return event;
     }
