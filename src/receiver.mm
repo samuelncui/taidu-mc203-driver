@@ -196,7 +196,9 @@ struct Capture {
     IOUSBHostDevice *device = nil;
     IOUSBHostInterface *interfaces[3] = {};
     InputReader *reader = nil;
-    bool configured = false;
+    bool unconfigured = false, configured = false;
+    unsigned waiting_interface = 3;
+    NSInteger waiting_error = 0;
     double retry_at = 0;
     ~Capture() { close(); }
     void close_interfaces() {
@@ -209,7 +211,7 @@ struct Capture {
     void close() {
         close_interfaces();
         if (device) [device destroy];
-        device = nil; configured = false; retry_at = 0;
+        device = nil; unconfigured = configured = false; retry_at = 0;
     }
     void recover_pipe() {
         if (!reader || !reader.ioError || monotonic_time() < reader.retryAt) return;
@@ -233,9 +235,21 @@ struct Capture {
         if (monotonic_time() < retry_at) return false;
         if (device && !configured) {
             NSError *error = nil;
+            // Selecting the current value can retain a kernel HID owner. Drop
+            // the old configuration explicitly before creating unbound interfaces.
+            if (!unconfigured) {
+                unconfigured = [device configureWithValue:0 matchInterfaces:NO error:&error];
+                if (!unconfigured) {
+                    mc203se::log("USB_UNCONFIGURE_RETRY code=%08x", unsigned(error.code));
+                    retry_at = monotonic_time() + 1; return false;
+                }
+            }
             configured = [device configureWithValue:1 matchInterfaces:NO error:&error];
-            if (!configured) { retry_at = monotonic_time() + 1; return false; }
-            mc203se::log("USB_CONFIGURED value=1 matchInterfaces=0");
+            if (!configured) {
+                mc203se::log("USB_CONFIGURE_RETRY code=%08x", unsigned(error.code));
+                retry_at = monotonic_time() + 1; return false;
+            }
+            mc203se::log("USB_CONFIGURED sequence=0,1 matchInterfaces=0");
         }
         Registry registry;
         read_registry(service, registry);
@@ -245,7 +259,12 @@ struct Capture {
             NSError *error = nil;
             interfaces[i] = [[IOUSBHostInterface alloc] initWithIOService:registry.services[i]
                 options:IOUSBHostObjectInitOptionsNone queue:dispatch_get_main_queue() error:&error interestHandler:nil];
-            if (!interfaces[i]) { open_failed = true; break; }
+            if (!interfaces[i]) {
+                if (waiting_interface != i || waiting_error != error.code)
+                    mc203se::log("INTERFACE_WAIT interface=%u code=%08x captured=%d", i, unsigned(error.code), device != nil);
+                waiting_interface = i; waiting_error = error.code;
+                open_failed = true; break;
+            }
         }
         if (open_failed && !device) {
             // The early path remains control-write-free. If another driver got

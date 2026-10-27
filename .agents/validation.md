@@ -1,6 +1,6 @@
 # Validation and remaining acceptance
 
-The project is unreleased. The latest physical acceptance is **0.2.13 / build 15**, implementation `9edd09f`, on 2026-10-26. Basic buttons, wheel and rear-side click/drag worked **only after the user physically reinserted the receiver**. The same receiver process handled that removal and arrival without exiting. The preceding late Capture/configuration attempt reached forwarding but did not restore buttons. This distinguishes persistent reconnection from repair of the already-initialized device state; long-session and exhaustive recovery remain unverified.
+The project is unreleased. The latest installed version is **0.2.14 / build 16**, tested on 2026-10-27. Its explicit 0→1 USB configuration transition resolved an acquisition stall and restored movement without physical reinsertion. Main buttons remained ineffective until the user reinserted the receiver; the same process then reacquired early and the user confirmed movement and left click. Prior 0.2.13 acceptance covers unchanged rear-side click/drag behavior. Late firmware-state recovery and repeated full sleep/hotplug sequences remain unverified.
 
 The shipped [default policy](../config/default.yaml) uses receiver motion, rear-side Back and front-side Forward. The user's tested active policy is separate: `system_pointer`, `pointer_scale: 0.95`, rear-side click Mission Control, rear-side drag Mission Control/Spaces, middle native passthrough and front-side Forward. Do not describe that active policy as the shipped default.
 
@@ -209,6 +209,41 @@ forwarding without exiting. Basic buttons, wheel and rear-side click/drag were
 accepted after that reinsertion. Thus the persistent process passes this one
 reconnection, but late Capture/configuration alone failed to restore button use.
 Installer staging was removed.
+
+## Acquisition after repeated sleep in 0.2.14
+
+On 2026-10-27 the user reported unplug, sleep, use, sleep and reinsert, after which
+even movement failed. The existing 0.2.13 process had received wake and arrival,
+captured the parent and selected configuration 1, but remained in acquiring.
+The live registry showed our client owning interface 0 and a kernel
+`IOUSBHostHIDDevice` owning interface 1. A kernel log explicitly rejected opening
+interface 1 because that driver already had exclusive access. Parent capture
+and a successful configure call did not suffice in this occurrence.
+
+A one-shot separate-process interface-1 DeviceSeize probe was rejected. Since
+another process held parent capture, this does not establish how a seize request
+from the owning process would behave. No input was read or posted by that probe.
+A proposed stale-interface explanation was not established by this incident.
+
+The fix explicitly unconfigures (value 0) before selecting configuration 1 with
+native interface matching disabled. If the second step fails, retry only value 1;
+once successful, ordinary polls never repeat either step. An interface-open
+failure now logs its number and error code on change. The fixture models an
+owner remaining on a same-value configuration call, which made the old code fail
+and the fix pass; it is not proof of the private framework's exact internal cause.
+The final `make -j4 check` passed, including the production owner-loop fixtures,
+static analysis and packaging/signing tests. The optional native Keychain smoke
+was skipped by the normal gate. Independent code review found no blocking issue.
+
+Installed bytes matched the tested 0.2.14 candidate and retained signing identity,
+Accessibility and active YAML. Live configuration 0→1 succeeded, all three
+interfaces opened and movement recovered without reinsertion. The user confirmed
+main buttons still failed. Following one physical reinsertion, the same process
+reacquired via the early path and the user confirmed movement and left click.
+Final status was forwarding/active with no error and no pending configuration.
+No physical reproduction of the entire multi-sleep sequence was requested. The
+seize probe and installation staging were removed. A process sampling attempt
+was denied for insufficient root privileges and provided no diagnostic evidence.
 
 ## Documentation review
 
