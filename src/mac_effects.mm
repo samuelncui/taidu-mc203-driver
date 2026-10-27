@@ -198,6 +198,7 @@ struct MacEffects::Impl {
     bool display_failed = false;
     CGDirectDisplayID scroll_display = kCGNullDirectDisplay;
     bool application_overrides = false;
+    std::string bundle; // Application under the pointer for the current tick sequence.
     std::string error;
     bool dragging = false, drag_started = false;
     bool repeat_dock_end = false;
@@ -502,7 +503,8 @@ bool MacEffects::execute(const Effect &effect) {
             if (!count) return s.fail("Spaces enumeration returned no Spaces");
             double distance = s.gestures.full_swipe_counts, gain = 1;
             if (s.gestures.motion_source == GestureMotion::system_pointer) {
-                const double width = NSScreen.mainScreen.frame.size.width;
+                // The agent has no NSApplication to refresh NSScreen.
+                const double width = CGDisplayBounds(CGMainDisplayID()).size.width;
                 if (width <= 0) return s.fail("Cannot read the main screen width for system-pointer gestures");
                 // MMF 2.2.5 normalizes both axes by main-screen width + 63.
                 // Apply the configured system-pointer ratio exactly once.
@@ -606,13 +608,21 @@ bool MacEffects::scroll_event(CGEventRef event, double time) {
     const auto h = CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2);
     if (v < INT_MIN || v > INT_MAX || h < INT_MIN || h > INT_MAX)
         return s.fail("Wheel delta is outside the supported system-event range");
-    const auto bundle = s.application_overrides ? application_under_pointer() : std::string{};
+    // MMF 2.2.5 reloads app overrides only when a tick starts a new sequence.
+    // The synchronous AX lookup runs outside the lock the display callback uses.
+    bool continues;
+    {
+        std::lock_guard lock(s.scroll_mutex);
+        continues = s.scrolling.continues(time);
+    }
+    if (!s.application_overrides) s.bundle.clear();
+    else if (!continues) s.bundle = application_under_pointer();
     {
         std::lock_guard lock(s.scroll_mutex);
         if (s.display_failed) return s.fail(s.scroll_error);
         try {
             s.scroll_modifiers = normalized(CGEventGetFlags(event));
-            const auto events = s.scrolling.scroll(int(v), int(h), s.scroll_modifiers, time, bundle);
+            const auto events = s.scrolling.scroll(int(v), int(h), s.scroll_modifiers, time, s.bundle);
             if (!s.send_scroll(events, event)) return s.fail(s.scroll_error);
         } catch (const std::exception &e) { return s.fail(e.what()); }
     }

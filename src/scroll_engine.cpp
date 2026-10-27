@@ -117,7 +117,7 @@ std::vector<ScrollOutput> ScrollEngine::scroll(int vertical, int horizontal,
     // ScrollUtility.m:202-233. Counters start at zero, so a qualifying swipe
     // needs three input ticks. They outlive the display animation.
     const double interval = time - last_input_;
-    if (last_input_ < 0 || interval > .13) {
+    if (!continues(time)) {
         if (last_input_ >= 0 && interval <= .35 && tick_count_ >= 2) ++swipe_count_;
         else swipe_count_ = 0;
         tick_count_ = 0;
