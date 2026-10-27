@@ -109,22 +109,32 @@ saved identity, restore that identity rather than generating certificates
 repeatedly. The local private key must never be uploaded.
 
 Only if the old identity cannot be restored, or you deliberately choose a new
-one, configure the new signing identity with `scripts/setup-signing.py` (use its
-`--help` for the applicable options), rebuild with `make check`, and perform an
-explicit migration from the source checkout:
+one, migrate to a new identity. Signing setup reuses any existing certificate
+named **MC203SE Local Development**, so remove the old one first:
 
-```sh
-sh scripts/session.sh disable
-sh scripts/install.sh --check --allow-signing-change
-sudo sh scripts/install.sh --install --allow-signing-change
-sh scripts/session.sh enable
-"$mc203se" permissions
-```
+1. In the source checkout, delete the saved profile: `rm .local-signing.mk`.
+2. Open **Keychain Access**, select the **login** keychain, search for
+   `MC203SE Local Development`, and delete every matching certificate and its
+   private key.
+3. From the source checkout, create the new identity, rebuild and install:
 
-Remove the old MC203SE Accessibility entry, add the installed app again, and
-enable it once. Verify permission and receiver readiness afterward. This is an
-identity migration, not a normal update step; the installer does not reset
-permissions automatically.
+   ```sh
+   python3 scripts/setup-signing.py
+   make check
+   sh scripts/session.sh disable
+   sh scripts/install.sh --check --allow-signing-change
+   sudo sh scripts/install.sh --install --allow-signing-change
+   sh scripts/session.sh enable
+   "$mc203se" permissions
+   ```
+
+4. In **Accessibility**, remove the old MC203SE entry, add the installed app
+   again, and enable it once. Other users of the session repeat
+   `sh scripts/session.sh enable` and this step in their own login sessions.
+
+Verify permission and receiver readiness afterward. This is an identity
+migration, not a normal update step; the installer does not reset permissions
+automatically.
 
 ## A button has no visible effect or the wrong function
 

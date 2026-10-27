@@ -27,7 +27,7 @@ if [ -d "$prefix" ] && [ -f "$binary" ] && [ ! -L "$binary" ] && [ -x "$binary" 
     binary_mode=$(stat -f %Lp "$binary")
     [ "$((0$prefix_mode & 022))" -eq 0 ] || { echo "Install directory is group/world writable." >&2; exit 1; }
     [ "$((0$binary_mode & 022))" -eq 0 ] || { echo "Receiver binary is group/world writable." >&2; exit 1; }
-    "$binary" --check
+    "$binary" --check || echo "Receiver check failed with exit status $?; service state follows." >&2
 else
     echo "Receiver adapter is not installed."
 fi
