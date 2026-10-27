@@ -268,7 +268,8 @@ is app-dependent; it is not the browser's Command-plus/minus keyboard shortcut.
 ## Application exceptions
 
 Scroll exceptions select the application **under the pointer**, using its exact
-bundle ID. They can override only `smooth`, `horizontal_modifier` and
+bundle ID. As in MMF 2.2.5, the application is chosen when a scroll sequence
+starts (a gap over 0.13 s) and kept for that sequence. They can override only `smooth`, `horizontal_modifier` and
 `zoom_modifier`; scroll speed and reversal remain global. For example:
 
 ```yaml
