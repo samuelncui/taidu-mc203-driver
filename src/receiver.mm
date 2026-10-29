@@ -202,9 +202,7 @@ struct Capture {
     IOUSBHostInterface *interfaces[3] = {};
     InputReader *reader = nil;
     bool unconfigured = false, configured = false;
-    // Set by a late-capture reset and kept across close(): the next arrival
-    // uses plain late capture if it is still bound. Cleared once acquired.
-    bool reset_issued = false;
+    double late_after = 0;
     unsigned stall_failures = 0;
     unsigned waiting_interface = 3;
     NSInteger waiting_error = 0;
@@ -221,7 +219,7 @@ struct Capture {
     void close() {
         close_interfaces();
         if (device) [device destroy];
-        device = nil; unconfigured = configured = false; retry_at = 0;
+        device = nil; unconfigured = configured = false; retry_at = late_after = 0;
     }
     void recover_pipe() {
         if (!reader || !reader.ioError || monotonic_time() < reader.retryAt) return;
@@ -285,22 +283,21 @@ struct Capture {
         if (open_failed && !device) {
             // The early path remains control-write-free. If another driver got
             // there first, capture the target instead of refusing an already-bound device.
+            // Capturing while native drivers are still matching or starting
+            // terminates them mid-start, which panicked IOHIDFamily after wake
+            // and during boot. Wait for a quiet registry and a settle period.
+            const double now = monotonic_time();
+            if (!late_after) { late_after = now + 1; mc203se::log("USB_LATE_CAPTURE_WAIT priorHidMask=%u", registry.hid); }
+            uint32_t busy = 0;
+            if (now < late_after || IOServiceGetBusyState(service, &busy) != KERN_SUCCESS || busy) {
+                retry_at = now + .25; return false;
+            }
             close_interfaces();
             NSError *error = nil;
             device = [[IOUSBHostDevice alloc] initWithIOService:service
                 options:IOUSBHostObjectInitOptionsDeviceCapture queue:dispatch_get_main_queue() error:&error interestHandler:nil];
             mc203se::log("USB_LATE_CAPTURE accepted=%d priorHidMask=%u code=%ld", device != nil, registry.hid, (long)error.code);
             retry_at = monotonic_time() + (device ? 0 : 1);
-            if (device && (registry.hid & 1) && !reset_issued) {
-                // Native HID on interface 0 has probably sent SET_PROTOCOL.
-                // Reset terminates this service and publishes a new device,
-                // giving the early path one chance per arrival to win.
-                reset_issued = true;
-                error = nil;
-                const BOOL reset = [device resetWithError:&error];
-                mc203se::log("LATE_CAPTURE_RESET accepted=%d code=%08x", reset, unsigned(error.code));
-                if (reset) { [device destroy]; device = nil; retry_at = monotonic_time() + 1; }
-            }
             return false;
         }
         if (open_failed) { retry_at = monotonic_time() + 1; return false; }
@@ -312,7 +309,6 @@ struct Capture {
         reader.pipe = pipe;
         reader.buffer = [NSMutableData dataWithLength:8];
         reader.active = YES; reader.awaitingRelease = YES;
-        reset_issued = false;
         mc203se::log("STATE acquired lateCapture=%d", device != nil);
         return true;
     }

@@ -44,8 +44,8 @@ input or application action will succeed.
 
 Release all buttons, move slightly and check status. The service remains running
 across reconnection, sleep and output interruptions, and retries automatically.
-When it finds a receiver already initialized by macOS, it resets it once
-(`LATE_CAPTURE_RESET` in the log) so it can be captured before macOS rebinds it.
+When it finds a receiver already initialized by macOS, it waits until macOS has
+finished starting its drivers (`USB_LATE_CAPTURE_WAIT` in the log) before taking it over.
 If status says `forwarding` but buttons still fail, save the status, then reinsert
 the receiver once and check a real click. Late acquisition of a receiver already
 initialized by macOS did not restore buttons in the recorded trial; physical
