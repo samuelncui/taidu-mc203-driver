@@ -22,8 +22,7 @@ struct State {
     bool native_bound = false, device_available = true, configure_available = true;
     bool pipe_available = true, enqueue_available = true, backend_available = true, backend_failed = false;
     bool output_available = true, service_poll = true, stall_available = true;
-    bool reset_available = false;
-    unsigned interface_throws = 0, device_resets = 0;
+    unsigned interface_throws = 0, busy = 0;
     int missing_interface = -1;
     unsigned generation = 0, interface_opens = 0, interface_destroys = 0;
     unsigned device_opens = 0, device_destroys = 0, configure_calls = 0;
@@ -139,7 +138,6 @@ static __weak FakePipe *last_pipe;
 - (instancetype)initWithIOService:(io_service_t)service options:(IOUSBHostObjectInitOptions)options
     queue:(dispatch_queue_t)queue error:(NSError **)error interestHandler:(IOUSBHostInterestHandler)handler;
 - (BOOL)configureWithValue:(NSUInteger)value matchInterfaces:(BOOL)match error:(NSError **)error;
-- (BOOL)resetWithError:(NSError **)error;
 - (void)destroy;
 @end
 @implementation FakeDevice
@@ -163,11 +161,6 @@ static __weak FakePipe *last_pipe;
     if (!value) return YES;
     ++fixture::state.generation; fixture::state.native_bound = false;
     return YES;
-}
-- (BOOL)resetWithError:(NSError **)error {
-    ++fixture::state.device_resets;
-    if (!fixture::state.reset_available && error) *error = [NSError errorWithDomain:@"test" code:kIOReturnUnsupported userInfo:nil];
-    return fixture::state.reset_available;
 }
 - (void)destroy { ++fixture::state.device_destroys; }
 @end
@@ -297,6 +290,9 @@ extern "C" IOReturn IODeregisterForSystemPower(io_object_t *notifier) {
     assert(*notifier == 901); *notifier = 0; return kIOReturnSuccess;
 }
 extern "C" kern_return_t IOServiceClose(io_connect_t connection) { assert(connection == 902); return KERN_SUCCESS; }
+extern "C" kern_return_t IOServiceGetBusyState(io_service_t service, uint32_t *busy) {
+    assert(service == fixture::receiver); *busy = fixture::state.busy; return KERN_SUCCESS;
+}
 extern "C" int native_mouse_start() { ++fixture::state.starts; return 1; }
 extern "C" int native_mouse_failed() { return fixture::state.backend_failed; }
 extern "C" int native_mouse_ready() { return fixture::state.backend_available; }
@@ -363,7 +359,7 @@ void reader_preserves_capture_and_recovers() {
 void late_capture_and_resource_retry() {
     fixture::reset(); stop_signal = 0;
     Capture capture;
-    fixture::state.native_bound = true;
+    fixture::state.native_bound = true; capture.late_after = 1;
     fixture::state.device_available = false;
     assert(!capture.acquire(fixture::receiver));
     assert(fixture::state.device_opens == 1 && !capture.device);
@@ -394,7 +390,7 @@ void late_capture_and_resource_retry() {
 void pipe_recovery_distinguishes_timeout_stall_and_invalid_handles() {
     fixture::reset(); stop_signal = 0;
     Capture capture;
-    fixture::state.native_bound = true;
+    fixture::state.native_bound = true; capture.late_after = 1;
     assert(!capture.acquire(fixture::receiver));
     assert(capture.acquire(fixture::receiver));
     assert((fixture::state.configuration_values == std::vector<unsigned>{0, 1}));
@@ -442,27 +438,21 @@ void pipe_recovery_distinguishes_timeout_stall_and_invalid_handles() {
     fixture::state.stall_available = true; capture.retry_at = 0;
     assert(capture.acquire(fixture::receiver) && fixture::state.configure_calls == 2);
 }
-void late_capture_reset_is_bounded_to_one_arrival() {
+void late_capture_waits_for_quiet_registry() {
     fixture::reset(); stop_signal = 0;
     Capture capture;
-    fixture::state.native_bound = true; fixture::state.reset_available = true;
-    assert(!capture.acquire(fixture::receiver));
-    assert(fixture::state.device_opens == 1 && fixture::state.device_resets == 1);
-    assert(!capture.device && fixture::state.device_destroys == 1 && fixture::state.configure_calls == 0);
-    // The re-enumerated receiver is bound again: plain late capture, no second reset.
-    capture.retry_at = 0;
-    assert(!capture.acquire(fixture::receiver) && capture.device && fixture::state.device_resets == 1);
-    assert(capture.acquire(fixture::receiver) && fixture::state.device_resets == 1);
-    // A later arrival that is bound again gets its own single reset.
-    capture.close(); fixture::state.native_bound = true; capture.retry_at = 0;
-    assert(!capture.acquire(fixture::receiver) && fixture::state.device_resets == 2 && !capture.device);
-    // An early arrival needs no reset and also ends the reset's arrival window.
-    fixture::state.native_bound = false; capture.retry_at = 0;
-    assert(capture.acquire(fixture::receiver) && !capture.device && !capture.reset_issued);
-    // A rejected reset keeps the captured device and continues late acquisition.
-    capture.close(); fixture::state.native_bound = true; fixture::state.reset_available = false;
-    assert(!capture.acquire(fixture::receiver) && fixture::state.device_resets == 3 && capture.device);
+    fixture::state.native_bound = true; fixture::state.busy = 1;
+    // A failed early open first waits out the settle period.
+    assert(!capture.acquire(fixture::receiver) && capture.late_after > 0 && fixture::state.device_opens == 0);
+    // Native drivers still matching or starting must not be captured.
+    capture.late_after = 1; capture.retry_at = 0;
+    assert(!capture.acquire(fixture::receiver) && fixture::state.device_opens == 0);
+    fixture::state.busy = 0; capture.retry_at = 0;
+    assert(!capture.acquire(fixture::receiver) && fixture::state.device_opens == 1 && capture.device);
     assert(capture.acquire(fixture::receiver));
+    // Each arrival settles again.
+    capture.close(); fixture::state.native_bound = true;
+    assert(!capture.acquire(fixture::receiver) && fixture::state.device_opens == 1);
 }
 void notifications_keep_existing_and_ignore_duplicates() {
     fixture::reset(); stop_signal = 0;
@@ -629,7 +619,7 @@ int main() {
         owner_resets_failed_output_without_destroying_usb();
         owner_reconnects_a_new_receiver_in_the_same_process();
         owner_retains_usb_across_backend_failure_and_sleep();
-        late_capture_reset_is_bounded_to_one_arrival();
+        late_capture_waits_for_quiet_registry();
         owner_acquires_arrival_during_sleep();
         owner_survives_iteration_exception_and_read_error();
     }
