@@ -47,7 +47,10 @@ across reconnection, sleep and output interruptions, and retries automatically.
 When it finds a receiver already initialized by macOS, it waits until macOS has
 finished starting its drivers (`USB_LATE_CAPTURE_WAIT` in the log) before taking it over.
 If status says `forwarding` but buttons still fail, save the status, then reinsert
-the receiver once and check a real click. Late acquisition of a receiver already
+the receiver once and check a real click. This is expected after a restart with
+FileVault: the login screen uses the receiver before the service can start, and
+only reinsertion (not a software USB reset) clears that state. Plugging the
+receiver in after login avoids it. Late acquisition of a receiver already
 initialized by macOS did not restore buttons in the recorded trial; physical
 reinsertion was still needed. If that does not help, report the status and what
 happened before the failure instead of repeatedly unplugging.
