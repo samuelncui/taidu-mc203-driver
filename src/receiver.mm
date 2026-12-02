@@ -25,8 +25,8 @@ static NSNumber *number(io_service_t service, CFStringRef key) {
     id value = CFBridgingRelease(IORegistryEntryCreateCFProperty(service, key, nullptr, 0));
     return [value isKindOfClass:NSNumber.class] ? value : nil;
 }
-static CFMutableDictionaryRef receiver_match() {
-    auto match = IOServiceMatching("IOUSBHostDevice");
+static CFMutableDictionaryRef receiver_match(const char *type = "IOUSBHostDevice") {
+    auto match = IOServiceMatching(type);
     if (match) {
         CFDictionarySetValue(match, CFSTR("idVendor"), (__bridge CFNumberRef)@0xa8a5);
         CFDictionarySetValue(match, CFSTR("idProduct"), (__bridge CFNumberRef)@0x2255);
@@ -83,6 +83,13 @@ static void attached(void *context, io_iterator_t iterator) {
         else state.arrivals.push_back(service);
     }
     if (!IOIteratorIsValid(iterator)) { IOIteratorReset(iterator); state.rescan = true; }
+    CFRunLoopStop(CFRunLoopGetCurrent());
+}
+static void interface_published(void *, io_iterator_t iterator) {
+    // Wake acquisition as each interface appears; polling loses the race to native HID.
+    do {
+        while (auto service = IOIteratorNext(iterator)) IOObjectRelease(service);
+    } while (!IOIteratorIsValid(iterator) && (IOIteratorReset(iterator), true));
     CFRunLoopStop(CFRunLoopGetCurrent());
 }
 static void detached(void *context, io_iterator_t iterator) {
@@ -204,12 +211,13 @@ struct Capture {
     bool unconfigured = false, configured = false;
     double late_after = 0;
     unsigned stall_failures = 0;
-    unsigned waiting_interface = 3;
+    unsigned waiting_interface = 3, native_kept = 0;
     NSInteger waiting_error = 0;
     double retry_at = 0;
     ~Capture() { close(); }
     void close_interfaces() {
         if (reader) { [reader drain]; reader = nil; }
+        native_kept = 0;
         stall_failures = 0;
         for (int i = 2; i >= 0; --i) {
             if (interfaces[i]) [interfaces[i] destroy];
@@ -269,7 +277,7 @@ struct Capture {
         read_registry(service, registry);
         bool open_failed = false;
         for (unsigned i = 0; i < 3; ++i) {
-            if (interfaces[i] || !registry.services[i]) continue;
+            if (interfaces[i] || !registry.services[i] || (native_kept & (1u << i))) continue;
             NSError *error = nil;
             interfaces[i] = [[IOUSBHostInterface alloc] initWithIOService:registry.services[i]
                 options:IOUSBHostObjectInitOptionsNone queue:dispatch_get_main_queue() error:&error interestHandler:nil];
@@ -277,6 +285,9 @@ struct Capture {
                 if (waiting_interface != i || waiting_error != error.code)
                     mc203se::log("INTERFACE_WAIT interface=%u code=%08x captured=%d", i, unsigned(error.code), device != nil);
                 waiting_interface = i; waiting_error = error.code;
+                // Interface 0 carries the mouse reports and the SET_PROTOCOL that
+                // disables buttons. Once it is ours, native HID may keep the others.
+                if (i && interfaces[0]) { native_kept |= 1u << i; continue; }
                 open_failed = true; break;
             }
         }
@@ -286,13 +297,14 @@ struct Capture {
             // Capturing while native drivers are still matching or starting
             // terminates them mid-start, which panicked IOHIDFamily after wake
             // and during boot. Wait for a quiet registry and a settle period.
+            // Interfaces held here keep native HID matching busy; release them.
+            close_interfaces();
             const double now = monotonic_time();
             if (!late_after) { late_after = now + 1; mc203se::log("USB_LATE_CAPTURE_WAIT priorHidMask=%u", registry.hid); }
             uint32_t busy = 0;
             if (now < late_after || IOServiceGetBusyState(service, &busy) != KERN_SUCCESS || busy) {
                 retry_at = now + .25; return false;
             }
-            close_interfaces();
             NSError *error = nil;
             device = [[IOUSBHostDevice alloc] initWithIOService:service
                 options:IOUSBHostObjectInitOptionsDeviceCapture queue:dispatch_get_main_queue() error:&error interestHandler:nil];
@@ -301,7 +313,7 @@ struct Capture {
             return false;
         }
         if (open_failed) { retry_at = monotonic_time() + 1; return false; }
-        for (auto interface : interfaces) if (!interface) return false;
+        for (unsigned i = 0; i < 3; ++i) if (!interfaces[i] && !(native_kept & (1u << i))) return false;
         NSError *error = nil;
         auto pipe = [interfaces[0] copyPipeWithAddress:0x81 error:&error];
         if (!pipe) { retry_at = monotonic_time() + 1; return false; }
@@ -309,7 +321,7 @@ struct Capture {
         reader.pipe = pipe;
         reader.buffer = [NSMutableData dataWithLength:8];
         reader.active = YES; reader.awaitingRelease = YES;
-        mc203se::log("STATE acquired lateCapture=%d", device != nil);
+        mc203se::log("STATE acquired lateCapture=%d nativeKept=%u", device != nil, native_kept);
         return true;
     }
 };
@@ -335,7 +347,7 @@ static int run(double run_for) {
     Notifications notifications;
     Capture capture;
     IONotificationPortRef port = nullptr, power_port = nullptr;
-    io_iterator_t added = IO_OBJECT_NULL, removed = IO_OBJECT_NULL;
+    io_iterator_t added = IO_OBJECT_NULL, removed = IO_OBJECT_NULL, published = IO_OBJECT_NULL;
     io_object_t power_notifier = IO_OBJECT_NULL;
     std::unique_ptr<mc203se::InputService> input_service;
     bool backend_started = false, output_ready = false;
@@ -362,9 +374,11 @@ static int run(double run_for) {
         if (!IONotificationPortGetRunLoopSource(port)) return 5;
         CFRunLoopAddSource(CFRunLoopGetCurrent(), IONotificationPortGetRunLoopSource(port), kCFRunLoopDefaultMode);
         if (IOServiceAddMatchingNotification(port, kIOFirstPublishNotification, receiver_match(), attached, &notifications, &added) ||
-            IOServiceAddMatchingNotification(port, kIOTerminatedNotification, receiver_match(), detached, &notifications, &removed)) return 5;
+            IOServiceAddMatchingNotification(port, kIOTerminatedNotification, receiver_match(), detached, &notifications, &removed) ||
+            IOServiceAddMatchingNotification(port, kIOFirstPublishNotification, receiver_match("IOUSBHostInterface"), interface_published, nullptr, &published)) return 5;
         attached(&notifications, added); // Includes a receiver already connected at startup.
         detached(&notifications, removed);
+        interface_published(nullptr, published);
         notifications.power = IORegisterForSystemPower(&notifications, &power_port, power_changed, &power_notifier);
         if (!notifications.power) mc203se::log("POWER_NOTIFY_UNAVAILABLE");
         if (power_port && IONotificationPortGetRunLoopSource(power_port))
@@ -434,6 +448,7 @@ static int run(double run_for) {
         reset_output(); capture.close();
         if (added) IOObjectRelease(added);
         if (removed) IOObjectRelease(removed);
+        if (published) IOObjectRelease(published);
         if (port) {
             if (auto source = IONotificationPortGetRunLoopSource(port)) CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
             IONotificationPortDestroy(port);
