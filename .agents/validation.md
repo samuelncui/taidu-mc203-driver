@@ -1,6 +1,6 @@
 # Validation and remaining acceptance
 
-The project is unreleased. The latest installed version is **0.2.16 / build 18**. 0.2.15 (build 17) caused two kernel panics on 2026-10-29 when the receiver was inserted during sleep or boot: its late `DeviceCapture` terminated native HID drivers while they were still starting. 0.2.16 delays late capture until the device's IOKit busy state is zero and at least 1 s has passed, and removes the untested USB reset. Insertion during sleep, during boot and after wake must be re-accepted on hardware; earlier 0.2.15 acceptance covers in-place upgrade, buttons and the rear-side gesture.
+The project is unreleased. The latest installed version is **0.2.17 / build 19** on macOS 27.2.1. It requires only interface 0 when native HID has taken the others and wakes on interface publication. 0.2.16 stalled for 10 s on a macOS 27.2.1 hot-plug where native HID held interface 1 while the receiver held interface 0; a second insertion lost all interfaces and needed a replug. Hot-plug, sleep and boot insertion on macOS 27 must be re-accepted on hardware.
 
 The shipped [default policy](../config/default.yaml) uses receiver motion, rear-side Back and front-side Forward. The user's tested active policy is separate: `system_pointer`, `pointer_scale: 0.95`, rear-side click Mission Control, rear-side drag Mission Control/Spaces, middle native passthrough and front-side Forward. Do not describe that active policy as the shipped default.
 

@@ -16,13 +16,13 @@
 
 namespace fixture {
 constexpr io_service_t receiver = 101, alias = 102, other = 103, foreign = 104;
-constexpr io_iterator_t added = 801, removed = 802;
+constexpr io_iterator_t added = 801, removed = 802, published = 803;
 struct Iterator { std::vector<io_object_t> values; size_t next = 0; bool valid = true; };
 struct State {
     bool native_bound = false, device_available = true, configure_available = true;
     bool pipe_available = true, enqueue_available = true, backend_available = true, backend_failed = false;
     bool output_available = true, service_poll = true, stall_available = true;
-    unsigned interface_throws = 0, busy = 0;
+    unsigned interface_throws = 0, busy = 0, native_mask = 0;
     int missing_interface = -1;
     unsigned generation = 0, interface_opens = 0, interface_destroys = 0;
     unsigned device_opens = 0, device_destroys = 0, configure_calls = 0;
@@ -47,6 +47,7 @@ void reset() {
     state = {};
     state.iterators[added].values = {receiver};
     state.iterators[removed] = {};
+    state.iterators[published] = {};
 }
 io_iterator_t iterator(std::vector<io_object_t> values) {
     const auto result = state.next_iterator++;
@@ -118,7 +119,7 @@ static __weak FakePipe *last_pipe;
     ++fixture::state.interface_opens;
     if (fixture::state.interface_throws && fixture::state.interface_throws--)
         @throw [NSException exceptionWithName:@"MC203SETest" reason:nil userInfo:nil];
-    if (fixture::state.native_bound) {
+    if (fixture::state.native_bound || (fixture::state.native_mask & (1u << (service - 201) % 10))) {
         if (error) *error = [NSError errorWithDomain:@"test" code:kIOReturnExclusiveAccess userInfo:nil];
         return nil;
     }
@@ -194,8 +195,10 @@ public:
 #undef IOUSBHostPipe
 
 extern "C" CFMutableDictionaryRef IOServiceMatching(const char *name) {
-    assert(strcmp(name, "IOUSBHostDevice") == 0);
-    return CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    assert(strcmp(name, "IOUSBHostDevice") == 0 || strcmp(name, "IOUSBHostInterface") == 0);
+    auto match = CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(match, CFSTR("test-class"), (__bridge CFStringRef)@(name));
+    return match;
 }
 extern "C" IONotificationPortRef IONotificationPortCreate(mach_port_t port) {
     assert(port == kIOMainPortDefault);
@@ -222,7 +225,12 @@ extern "C" kern_return_t IOServiceAddMatchingNotification(IONotificationPortRef 
     assert(uintptr_t(port) == 1);
     assert(CFEqual(CFDictionaryGetValue(match, CFSTR("idVendor")), (__bridge CFNumberRef)@0xa8a5));
     assert(CFEqual(CFDictionaryGetValue(match, CFSTR("idProduct")), (__bridge CFNumberRef)@0x2255));
+    const bool interface = CFEqual(CFDictionaryGetValue(match, CFSTR("test-class")), CFSTR("IOUSBHostInterface"));
     CFRelease(match);
+    if (interface) {
+        assert(strcmp(type, kIOFirstPublishNotification) == 0 && !context);
+        *iterator = fixture::published; return KERN_SUCCESS;
+    }
     fixture::state.notification_context = context;
     if (strcmp(type, kIOFirstPublishNotification) == 0) {
         fixture::state.arrival = callback; *iterator = fixture::added;
@@ -454,6 +462,24 @@ void late_capture_waits_for_quiet_registry() {
     capture.close(); fixture::state.native_bound = true;
     assert(!capture.acquire(fixture::receiver) && fixture::state.device_opens == 1);
 }
+void interface_zero_is_enough_when_native_hid_keeps_others() {
+    fixture::reset(); stop_signal = 0;
+    Capture capture;
+    // Native HID won interface 1 only: forward from interface 0, never capture.
+    fixture::state.native_mask = 2;
+    assert(capture.acquire(fixture::receiver) && capture.native_kept == 2 && !capture.device);
+    assert(capture.interfaces[0] && !capture.interfaces[1] && capture.interfaces[2] && capture.reader.active);
+    assert(fixture::state.device_opens == 0 && capture.late_after == 0);
+    capture.close_interfaces();
+    assert(capture.native_kept == 0);
+    // Without interface 0, interfaces already held are released before the late wait.
+    fixture::state.native_mask = 0; fixture::state.missing_interface = 0;
+    assert(!capture.acquire(fixture::receiver) && capture.interfaces[1] && capture.interfaces[2]);
+    fixture::state.missing_interface = -1; fixture::state.native_mask = 1; capture.retry_at = 0;
+    const auto destroys = fixture::state.interface_destroys;
+    assert(!capture.acquire(fixture::receiver) && !capture.interfaces[1] && !capture.interfaces[2]);
+    assert(fixture::state.interface_destroys == destroys + 2 && capture.late_after > 0 && !capture.device);
+}
 void notifications_keep_existing_and_ignore_duplicates() {
     fixture::reset(); stop_signal = 0;
     {
@@ -620,6 +646,7 @@ int main() {
         owner_reconnects_a_new_receiver_in_the_same_process();
         owner_retains_usb_across_backend_failure_and_sleep();
         late_capture_waits_for_quiet_registry();
+        interface_zero_is_enough_when_native_hid_keeps_others();
         owner_acquires_arrival_during_sleep();
         owner_survives_iteration_exception_and_read_error();
     }
