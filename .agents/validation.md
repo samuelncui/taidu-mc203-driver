@@ -1,6 +1,6 @@
 # Validation and remaining acceptance
 
-The project is unreleased. The latest installed version is **0.2.17 / build 19** on macOS 27.2.1. It requires only interface 0 when native HID has taken the others and wakes on interface publication. 0.2.16 stalled for 10 s on a macOS 27.2.1 hot-plug where native HID held interface 1 while the receiver held interface 0; a second insertion lost all interfaces and needed a replug. Hot-plug, sleep and boot insertion on macOS 27 must be re-accepted on hardware.
+The project is unreleased. The latest installed version is **0.2.17 / build 19** on macOS 27.2.1. It requires only interface 0 when native HID has taken the others and wakes on interface publication. 0.2.16 stalled for 10 s on a macOS 27.2.1 hot-plug where native HID held interface 1 while the receiver held interface 0; a second insertion lost all interfaces and needed a replug. On 2026-12-02 one hot-plug under 0.2.17 acquired all three interfaces early (`nativeKept=0`) and the user confirmed movement and both main buttons. The interface-0-only path, sleep and boot insertion on macOS 27 remain unaccepted.
 
 The shipped [default policy](../config/default.yaml) uses receiver motion, rear-side Back and front-side Forward. The user's tested active policy is separate: `system_pointer`, `pointer_scale: 0.95`, rear-side click Mission Control, rear-side drag Mission Control/Spaces, middle native passthrough and front-side Forward. Do not describe that active policy as the shipped default.
 
