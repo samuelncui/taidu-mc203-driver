@@ -5,6 +5,7 @@
 #include "target_report.hpp"
 #include "input_policy.hpp"
 #include "input_wire.hpp"
+#include "log.hpp"
 #import <IOKit/IOKitLib.h>
 #import <IOKit/hid/IOHIDManager.h>
 #import <Foundation/Foundation.h>
@@ -132,6 +133,7 @@ struct PointerInput::Impl {
     uint8_t held = 0, cg_held = 0, report_markers = 0, report_native = 0, native = 0, fallback = 0;
     uint32_t flags = 0;
     double sender_check_at = 0, open_at = 0;
+    unsigned unattributed_markers = 0;
     bool failed = false, configured = false, device_removed = false;
     std::string error, diagnostic;
     Impl(EffectSink effect_sink, WheelSink wheel_sink, ModifierSink modifier_sink, Clock time)
@@ -467,6 +469,17 @@ struct PointerInput::Impl {
                  observed.state == PointerSource::State::unique &&
                  (!movement(type) || (CGEventGetFlags(event) & kCGEventFlagMaskNonCoalesced)))
             origin = observed.source == s.button_device ? Origin::target : Origin::other;
+        if (origin != Origin::target && (down(type) || up(type))) {
+            // Only the receiver emits private marker buttons; one without
+            // target identity means source matching no longer recognizes it.
+            const auto number = CGEventGetIntegerValueField(event, kCGMouseEventButtonNumber);
+            if (number >= 5 && number <= 7 && !(s.unattributed_markers++ & (s.unattributed_markers - 1))) {
+                s.diagnostic = "Private marker button without target identity";
+                mc203se::log("MARKER_UNATTRIBUTED count=%u button=%lld sender=%llx expected=%llx pid=%lld evidence=%d",
+                    s.unattributed_markers, number, (unsigned long long)sender, (unsigned long long)s.sender,
+                    CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID), int(observed.state));
+            }
+        }
         try { return s.process(event,{origin,observed},s.clock()); }
         catch (const std::exception &) { s.fail("Cannot process pointer input"); return event; }
     }

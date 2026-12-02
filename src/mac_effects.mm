@@ -183,6 +183,19 @@ struct MacEffects::Impl {
     using CopySpaces = CFArrayRef (*)(int, int);
     MainConnection main_connection = reinterpret_cast<MainConnection>(dlsym(RTLD_DEFAULT, "CGSMainConnectionID"));
     CopySpaces copy_spaces = reinterpret_cast<CopySpaces>(dlsym(RTLD_DEFAULT, "CGSCopySpaces"));
+    // macOS 27 Dock reads dock swipes from an embedded IOHIDEvent, not CGEvent
+    // fields (MMF 2.2.6). The attached event is copied; the caller releases it.
+    using HIDCreate = CFTypeRef (*)(CFAllocatorRef, uint32_t, uint64_t, uint32_t);
+    using HIDSetInteger = void (*)(CFTypeRef, uint32_t, CFIndex);
+    using HIDSetDouble = void (*)(CFTypeRef, uint32_t, double);
+    using HIDAppend = void (*)(CFTypeRef, CFTypeRef, uint32_t);
+    using EventSetHID = void (*)(CGEventRef, CFTypeRef);
+    HIDCreate hid_create = reinterpret_cast<HIDCreate>(dlsym(RTLD_DEFAULT, "IOHIDEventCreate"));
+    HIDSetInteger hid_set_integer = reinterpret_cast<HIDSetInteger>(dlsym(RTLD_DEFAULT, "IOHIDEventSetIntegerValue"));
+    HIDSetDouble hid_set_double = reinterpret_cast<HIDSetDouble>(dlsym(RTLD_DEFAULT, "IOHIDEventSetDoubleValue"));
+    HIDAppend hid_append = reinterpret_cast<HIDAppend>(dlsym(RTLD_DEFAULT, "IOHIDEventAppendEvent"));
+    EventSetHID event_set_hid = reinterpret_cast<EventSetHID>(dlsym(RTLD_DEFAULT, "SLEventSetIOHIDEvent"));
+    bool hid_dock() const { return hid_create && hid_set_integer && hid_set_double && hid_append && event_set_hid; }
     struct Restore { int id; UniChar character, code; uint32_t modifiers; bool enabled; double at; };
     std::vector<Restore> restores;
     ScrollEngine scrolling;
@@ -352,6 +365,7 @@ struct MacEffects::Impl {
     bool dock(double delta, Phase phase) {
         if (phase == Phase::begin) drag_origin = delta;
         if (phase == Phase::change) drag_origin += delta;
+        if (@available(macOS 27.0, *)) return hid_dock_event(phase);
         CGEventRef event = CGEventCreate(nullptr), companion = CGEventCreate(nullptr);
         if (!event || !companion) {
             if (event) CFRelease(event);
@@ -377,6 +391,36 @@ struct MacEffects::Impl {
         }
         CGEventPost(kCGSessionEventTap, event); CGEventPost(kCGSessionEventTap, companion);
         CFRelease(event); CFRelease(companion);
+        if (phase == Phase::cancel) drag_last = 0;
+        return true;
+    }
+    bool hid_dock_event(Phase phase) {
+        enum : uint32_t { dock_swipe = 23, velocity = 9, dock_primary = 3, phase_shift = 24 };
+        if (!hid_dock()) return fail("Required macOS 27 Dock gesture APIs are unavailable");
+        const int p = phase_value(phase);
+        CFTypeRef hid = hid_create(kCFAllocatorDefault, dock_swipe, 0, uint32_t(p) << phase_shift);
+        CGEventRef event = hid ? CGEventCreate(nullptr) : nullptr;
+        if (!event) {
+            if (hid) CFRelease(hid);
+            return fail("Cannot allocate Dock gesture events");
+        }
+        hid_set_integer(hid, dock_swipe << 16 | 1, drag_axis);
+        hid_set_integer(hid, dock_swipe << 16 | 5, dock_primary);
+        // Field 136 marked the legacy delta as device-inverted; this path takes it unflipped.
+        hid_set_double(hid, dock_swipe << 16 | 2, -drag_origin);
+        if (phase == Phase::end || phase == Phase::cancel) {
+            if (CFTypeRef exit = hid_create(kCFAllocatorDefault, velocity, 0, 0)) {
+                hid_set_double(exit, velocity << 16 | 0, drag_last * 100);
+                hid_set_double(exit, velocity << 16 | 1, drag_last * 100);
+                hid_append(hid, exit, 0);
+                CFRelease(exit);
+            }
+        }
+        CGEventSetType(event, CGEventType(30));
+        event_set_hid(event, hid);
+        CFRelease(hid);
+        CGEventPost(kCGSessionEventTap, event);
+        CFRelease(event);
         if (phase == Phase::cancel) drag_last = 0;
         return true;
     }
@@ -474,6 +518,11 @@ std::vector<Capability> MacEffects::capabilities() const {
         if (action == ActionType::mission_control_spaces &&
             (!impl_->main_connection || !impl_->copy_spaces)) {
             available = false; reason = "Required CGS Spaces enumeration APIs are unavailable";
+        }
+        if (@available(macOS 27.0, *)) {
+            if (action == ActionType::mission_control_spaces && !impl_->hid_dock()) {
+                available = false; reason = "Required macOS 27 Dock gesture APIs are unavailable";
+            }
         }
         result.push_back({action, available, reason});
     }

@@ -1,6 +1,6 @@
 # Mac Mouse Fix 2.2.5 provenance
 
-The target is Mac Mouse Fix (MMF) **2.2.5**, build 7631, source revision `c4340078240f19e3ad457de8289179c5a7c096ed`, plus this project's native passthrough, button interchange and directional actions. Do not import later MMF behavior or assume later-version licensing. The project itself is [MIT](../LICENSE); dependency and adapted-source notices remain in [THIRD_PARTY](../THIRD_PARTY.md) and the [MMF notice](../compat/mac-mouse-fix/effects-MIT.txt).
+The target is Mac Mouse Fix (MMF) **2.2.5**, build 7631, source revision `c4340078240f19e3ad457de8289179c5a7c096ed`, plus this project's native passthrough, button interchange and directional actions. Do not import later MMF behavior or assume later-version licensing, except the macOS 27 Dock gesture format described below. The project itself is [MIT](../LICENSE); dependency and adapted-source notices remain in [THIRD_PARTY](../THIRD_PARTY.md) and the [MMF notice](../compat/mac-mouse-fix/effects-MIT.txt).
 
 ## Adapted strategies and deliberate differences
 
@@ -13,5 +13,7 @@ MMF's active `ModifiedDrag.m` path reads processed CG pointer deltas, activates 
 ## License and API boundary
 
 The Spaces count, delayed Dock completion and gesture protocol details were investigated from the same MMF revision. No `TouchSimulator.m` or SensibleSideButtons source is copied here. Upstream `TouchSimulator.m` also carries a GPL-2.0-or-later notice; the repository MIT license does not supersede that separate notice. Keep source attribution tied to the adapted MIT files and preserve the [notice](../compat/mac-mouse-fix/effects-MIT.txt).
+
+macOS 27 ignores the CGEvent fields of a generated Dock swipe. Following the format MMF 2.2.6 adopted for this, on macOS 27 and later each update is one type-30 CGEvent carrying an IOHIDEvent of type DockSwipe (23): phase in the options (`phase << 24`), Motion = axis, Flavor = Dock primary (3), Progress = the origin offset un-flipped, and on End/Cancel a Velocity (9) child with X = Y = exit speed and Z = 0. No type-29 companion is posted. The IOHIDEvent and `SLEventSetIOHIDEvent` are reached through exported symbols with `dlsym`; no MMF source is copied. Older macOS keeps the 2.2.5 field encoding.
 
 Generated gestures and CGS symbolic hotkeys/Spaces enumeration rely on nonpublic Apple details. Missing functions or capabilities report failure, and application behavior needs opt-in physical acceptance. Compilation and intercepted-output tests do not establish Dock behavior on a target macOS. Current evidence and gaps are in [validation](validation.md).

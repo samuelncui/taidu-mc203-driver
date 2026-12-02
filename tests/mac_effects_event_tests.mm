@@ -66,6 +66,10 @@ bool wheel_input(MacEffects &effects, int v, int h, uint32_t modifiers, double t
 }
 struct Posted { CGEventTapLocation tap; CGEventRef event; };
 std::vector<Posted> posted;
+// Events posted per Dock update: macOS 27 posts the HID carrier alone.
+const size_t D = [] { if (@available(macOS 27.0, *)) return size_t(1); return size_t(2); }();
+bool legacy_dock() { return D == 2; }
+CGEventRef dock_at(size_t update) { assert(update * D < posted.size()); return posted[update * D].event; }
 bool permission = true;
 CGEventFlags live_flags = 0;
 unsigned post_calls = 0, accessibility_calls = 0, preflight_calls = 0;
@@ -124,6 +128,41 @@ void keyboard_event(size_t index, CGKeyCode code, CGEventFlags modifiers) {
 }
 
 extern "C" {
+// macOS 27 Dock path: fake IOHIDEvents are dictionaries. Attaching one records
+// its payload in the legacy CGEvent fields, so one set of assertions covers both
+// paths; only the legacy path posts a type-29 companion per update.
+CFTypeRef IOHIDEventCreate(CFAllocatorRef, uint32_t type, uint64_t, uint32_t options) {
+    return (__bridge_retained CFTypeRef)[NSMutableDictionary dictionaryWithDictionary:
+        @{@"type": @(type), @"options": @(options), @"children": [NSMutableArray array]}];
+}
+void IOHIDEventSetIntegerValue(CFTypeRef event, uint32_t field, CFIndex value) {
+    ((__bridge NSMutableDictionary *)event)[@(field)] = @(value);
+}
+void IOHIDEventSetDoubleValue(CFTypeRef event, uint32_t field, double value) {
+    ((__bridge NSMutableDictionary *)event)[@(field)] = @(value);
+}
+void IOHIDEventAppendEvent(CFTypeRef parent, CFTypeRef child, uint32_t options) {
+    assert(options == 0);
+    [((__bridge NSMutableDictionary *)parent)[@"children"] addObject:(__bridge id)child];
+}
+void SLEventSetIOHIDEvent(CGEventRef event, CFTypeRef hid) {
+    NSDictionary *swipe = (__bridge NSDictionary *)hid;
+    assert(CGEventGetType(event) == 30 && [swipe[@"type"] intValue] == 23);
+    assert([swipe[@(23 << 16 | 5)] intValue] == 3); // Dock primary flavor.
+    const int64_t phase = [swipe[@"options"] unsignedIntValue] >> 24;
+    CGEventSetIntegerValueField(event, field(110), 23);
+    CGEventSetIntegerValueField(event, field(132), phase);
+    CGEventSetIntegerValueField(event, field(134), phase);
+    CGEventSetDoubleValueField(event, field(123), [swipe[@(23 << 16 | 1)] intValue]);
+    CGEventSetDoubleValueField(event, field(124), -[swipe[@(23 << 16 | 2)] doubleValue]);
+    NSArray *children = swipe[@"children"];
+    assert(children.count == ((phase == 4 || phase == 8) ? 1u : 0u));
+    for (NSDictionary *velocity in children) {
+        assert([velocity[@"type"] intValue] == 9 && [velocity[@(9 << 16 | 2)] doubleValue] == 0);
+        CGEventSetDoubleValueField(event, field(129), [velocity[@(9 << 16)] doubleValue]);
+        CGEventSetDoubleValueField(event, field(130), [velocity[@(9 << 16 | 1)] doubleValue]);
+    }
+}
 CVReturn CVDisplayLinkCreateWithActiveCGDisplays(CVDisplayLinkRef *out) {
     assert(!display);
     if (fail_display_create) { *out = nullptr; return kCVReturnError; }
@@ -368,21 +407,21 @@ void raw_dock_updates_are_coalesced() {
         assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,1)));
     assert(posted.empty());
     const double time=NSProcessInfo.processInfo.systemUptime;
-    assert(effects.tick(time) && posted.size()==2);
-    assert(integer(posted[0].event,132)==1);
-    assert(std::abs(number(posted[0].event,124)-1.25)<1e-6);
-    assert(effects.tick(time) && posted.size()==2); // No invented animation tail.
+    assert(effects.tick(time) && posted.size()==D);
+    assert(integer(dock_at(0),132)==1);
+    assert(std::abs(number(dock_at(0),124)-1.25)<1e-6);
+    assert(effects.tick(time) && posted.size()==D); // No invented animation tail.
 
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,4)));
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-1)));
     // Release flushes the final position before completion, even within the
     // same received batch. Exit velocity remains the last raw selected delta.
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
-    assert(posted.size()==6 && integer(posted[2].event,132)==2 && integer(posted[4].event,132)==8);
-    assert(std::abs(number(posted[2].event,124)-1.25375)<1e-6);
-    assert(std::abs(number(posted[4].event,129)+.125)<1e-6);
+    assert(posted.size()==3*D && integer(dock_at(1),132)==2 && integer(dock_at(2),132)==8);
+    assert(std::abs(number(dock_at(1),124)-1.25375)<1e-6);
+    assert(std::abs(number(dock_at(2),129)+.125)<1e-6);
     assert(effects.tick(time+1) && effects.idle());
-    assert(posted.size()==8 && number(posted[6].event,129)==0);
+    assert(posted.size()==4*D && number(dock_at(3),129)==0);
     clear_events();
 
     // A complete short gesture in one receive batch still publishes Began
@@ -392,10 +431,10 @@ void raw_dock_updates_are_coalesced() {
         assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,direction*10)));
         assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
     }
-    assert(posted.size()==8);
+    assert(posted.size()==4*D);
     for (size_t i : {size_t(0),size_t(4)}) {
-        assert(integer(posted[i].event,132)==1 && integer(posted[i+2].event,132)==4);
-        assert(std::abs(number(posted[i].event,124)-(i ? -.0125 : .0125))<1e-6);
+        assert(integer(dock_at(i/2),132)==1 && integer(dock_at(i/2+1),132)==4);
+        assert(std::abs(number(dock_at(i/2),124)-(i ? -.0125 : .0125))<1e-6);
     }
     effects.cancel(); clear_events();
 
@@ -420,21 +459,21 @@ void raw_dock_updates_are_coalesced() {
     effects.cancel();
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,20)));
-    assert(effects.tick(time) && posted.size()==2);
+    assert(effects.tick(time) && posted.size()==D);
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,40)));
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,51,0)));
-    assert(posted.size()==4 && integer(posted[2].event,132)==8);
-    assert(effects.tick(time) && posted.size()==4);
+    assert(posted.size()==2*D && integer(dock_at(1),132)==8);
+    assert(effects.tick(time) && posted.size()==2*D);
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,10,0)));
     // An unrelated action retains effect order, flushing earlier Dock movement.
-    assert(effects.execute(action(ActionType::back)) && posted.size()==8);
-    assert(integer(posted[4].event,55)==30 && number(posted[4].event,123)==1);
-    assert(std::abs(number(posted[4].event,124)+.0125)<1e-6);
-    assert(integer(posted[6].event,55)==29 && integer(posted[6].event,110)==16);
+    assert(effects.execute(action(ActionType::back)) && posted.size()==3*D+2);
+    assert(integer(dock_at(2),55)==30 && number(dock_at(2),123)==1);
+    assert(std::abs(number(dock_at(2),124)+.0125)<1e-6);
+    assert(integer(posted[3*D].event,55)==29 && integer(posted[3*D].event,110)==16);
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,10,0)));
     effects.cancel();
-    assert(posted.size()==10 && integer(posted[8].event,132)==8);
-    assert(effects.tick(time+1) && effects.idle() && posted.size()==10);
+    assert(posted.size()==4*D+2 && integer(posted[3*D+2].event,132)==8);
+    assert(effects.tick(time+1) && effects.idle() && posted.size()==4*D+2);
     clear_events();
 
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
@@ -442,11 +481,11 @@ void raw_dock_updates_are_coalesced() {
         assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,1)));
         if ((i+1)%8==0) assert(effects.tick(time+(i+1)*.001));
     }
-    assert(posted.size()==250); // 125 polls, not 1000 event pairs.
-    assert(std::abs(number(posted[248].event,124)-1.25)<1e-6);
+    assert(posted.size()==125*D); // 125 polls, not 1000 updates.
+    assert(std::abs(number(dock_at(124),124)-1.25)<1e-6);
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
-    assert(posted.size()==252 && integer(posted[250].event,132)==4);
-    assert(std::abs(number(posted[250].event,129)-.125)<1e-6);
+    assert(posted.size()==126*D && integer(dock_at(125),132)==4);
+    assert(std::abs(number(dock_at(125),129)-.125)<1e-6);
     effects.cancel(); clear_events();
 }
 
@@ -462,19 +501,22 @@ void continuous_dock() {
         assert(effects.execute(begin) && posted.empty());
         assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change,
                                      horizontal ? 20 : 0, horizontal ? 0 : 20)));
-        assert(effects.tick(NSProcessInfo.processInfo.systemUptime) && posted.size() == 2);
+        assert(effects.tick(NSProcessInfo.processInfo.systemUptime) && posted.size()==D);
         auto event = captured(0, kCGSessionEventTap, 30, 23);
-        captured(1, kCGSessionEventTap, 29);
+        if (legacy_dock()) captured(1, kCGSessionEventTap, 29);
         const int axis = horizontal ? 1 : 2;
         assert(integer(event, 132) == 1 && integer(event, 134) == 1);
-        assert(number(event, 123) == axis && number(event, 165) == axis && number(event, 136) == 1);
-        const double encoded = axis * double(std::numeric_limits<float>::denorm_min());
-        assert(number(event, 119) == encoded && number(event, 139) == encoded);
+        assert(number(event, 123) == axis);
         const double origin = number(event, 124);
         assert(std::abs(origin - (horizontal ? -.025 : .025)) < 1e-9);
-        const float as_float = origin; uint32_t bits = 0;
-        std::memcpy(&bits, &as_float, sizeof(bits));
-        assert(integer(event, 135) == bits);
+        if (legacy_dock()) {
+            assert(number(event, 165) == axis && number(event, 136) == 1);
+            const double encoded = axis * double(std::numeric_limits<float>::denorm_min());
+            assert(number(event, 119) == encoded && number(event, 139) == encoded);
+            const float as_float = origin; uint32_t bits = 0;
+            std::memcpy(&bits, &as_float, sizeof(bits));
+            assert(integer(event, 135) == bits);
+        }
         clear_events();
         assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change,
                                       horizontal ? 10 : 0, horizontal ? 0 : 10)));
@@ -489,7 +531,7 @@ void continuous_dock() {
         assert(!effects.idle());
         clear_events();
         assert(effects.tick(NSProcessInfo.processInfo.systemUptime + .3));
-        assert(posted.size() == 2 && integer(captured(0, kCGSessionEventTap, 30, 23), 132) == 4);
+        assert(posted.size()==D && integer(captured(0, kCGSessionEventTap, 30, 23), 132) == 4);
         assert(effects.idle());
     }
     assert(space_queries == queries_before+2);
@@ -500,7 +542,7 @@ void continuous_dock() {
     assert(effects.execute(action(ActionType::mission_control_spaces, Phase::change, 20, 0)));
     assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
     clear_events(); effects.cancel();
-    assert(posted.size() == 2 && integer(captured(0, kCGSessionEventTap, 30, 23), 132) == 8);
+    assert(posted.size()==D && integer(captured(0, kCGSessionEventTap, 30, 23), 132) == 8);
     assert(effects.idle());
 
     Config sensitive_config;
@@ -524,33 +566,33 @@ void dock_axis_and_completion_edges() {
         assert(effects.execute(action(ActionType::mission_control_spaces,Phase::begin,0,51)));
         assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,20)));
         assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
-        assert(posted.size()==2);
+        assert(posted.size()==D);
     };
     start_vertical();
-    const double initial_velocity=number(posted[0].event,124)*100;
+    const double initial_velocity=number(dock_at(0),124)*100;
     // Perpendicular-only movement must not emit another Changed pair or erase
     // the last selected-axis delta used for completion velocity.
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,10,0)));
     assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
-    assert(posted.size()==2);
+    assert(posted.size()==D);
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
-    assert(integer(posted[2].event,132)==4 && std::abs(number(posted[2].event,129)-initial_velocity)<1e-6);
+    assert(integer(dock_at(1),132)==4 && std::abs(number(dock_at(1),129)-initial_velocity)<1e-6);
     assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1));
 
     start_vertical();
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-20)));
     assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
-    assert(number(posted[2].event,124)==0);
+    assert(number(dock_at(1),124)==0);
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
-    assert(integer(posted[4].event,132)==8 && number(posted[4].event,129)<0);
+    assert(integer(dock_at(2),132)==8 && number(dock_at(2),129)<0);
     assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1));
-    assert(integer(posted[6].event,132)==8 && number(posted[6].event,129)==0);
+    assert(integer(dock_at(3),132)==8 && number(dock_at(3),129)==0);
 
     start_vertical();
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::cancel)));
-    assert(integer(posted[2].event,132)==8 && number(posted[2].event,129)>0);
+    assert(integer(dock_at(1),132)==8 && number(dock_at(1),129)>0);
     assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1));
-    assert(integer(posted[4].event,132)==8 && number(posted[4].event,129)==0);
+    assert(integer(dock_at(2),132)==8 && number(dock_at(2),129)==0);
     assert(effects.idle());
     clear_events();
 }
@@ -571,14 +613,14 @@ void system_pointer_scale() {
             assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,
                                           horizontal ? 1 : 0,horizontal ? 0 : 1)));
         assert(posted.empty() && effects.tick(NSProcessInfo.processInfo.systemUptime));
-        assert(posted.size()==2 && integer(posted[0].event,132)==1);
+        assert(posted.size()==D && integer(dock_at(0),132)==1);
         // Three unique Spaces => factor1.5; both axes use width2000+63,
         // as in pinned MMF. The gain is applied once, after activation.
         const double expected=(horizontal ? -1 : 1)*100*1.5*scale/2063;
-        assert(std::abs(number(posted[0].event,124)-expected)<1e-7);
+        assert(std::abs(number(dock_at(0),124)-expected)<1e-7);
         assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
-        assert(posted.size()==4 && integer(posted[2].event,132)==4);
-        assert(std::abs(number(posted[2].event,129)-expected)<1e-7);
+        assert(posted.size()==2*D && integer(dock_at(1),132)==4);
+        assert(std::abs(number(dock_at(1),129)-expected)<1e-7);
         effects.cancel();
     }
     clear_events();
@@ -607,7 +649,7 @@ void high_rate_output_does_not_query_permissions() {
     assert(posted.empty());
     assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
     const auto duration=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
-    assert(posted.size()==2 && integer(posted[0].event,132)==1 && integer(posted.back().event,55)==29);
+    assert(posted.size()==D && integer(dock_at(0),132)==1 && integer(posted.back().event,55)==(legacy_dock() ? 29 : 30));
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::end)));
     assert(effects.tick(NSProcessInfo.processInfo.systemUptime+1));
     assert(effects.idle());
@@ -630,10 +672,10 @@ void high_rate_output_does_not_query_permissions() {
     assert(effects.execute(action(ActionType::mission_control_spaces,Phase::change,0,-1)));
     assert(effects.tick(NSProcessInfo.processInfo.systemUptime));
     clear_events(); effects.cancel();
-    assert(effects.idle() && posted.size()==2 && integer(posted[0].event,132)==8);
+    assert(effects.idle() && posted.size()==D && integer(dock_at(0),132)==8);
     assert(accessibility_calls==ax_before && preflight_calls==preflight_before);
     permission=true;
-    std::printf("1000 raw Dock updates -> 1 pair: %.3f ms; 0 system permission queries (intercepted posting, not desktop latency)\n",duration);
+    std::printf("1000 raw Dock updates -> 1 update: %.3f ms; 0 system permission queries (intercepted posting, not desktop latency)\n",duration);
 }
 
 void capability_queries_report_permissions() {
