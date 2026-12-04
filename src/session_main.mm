@@ -13,6 +13,7 @@
 #include <fstream>
 #include <memory>
 #include <optional>
+#include <pthread/qos.h>
 #include <signal.h>
 #include <stdexcept>
 #include <sys/stat.h>
@@ -378,6 +379,8 @@ int main(int argc, char **argv) {
                 if (!getuid() || getuid() != geteuid()) throw std::runtime_error("Run the session agent as the logged-in user");
                 umask(0077); ensure_directory();
                 signal(SIGINT, stop); signal(SIGTERM, stop);
+                // The event tap answers on this thread; keep it above ordinary CPU work.
+                pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
                 Session session;
                 while (!stopping) {
                     @autoreleasepool { session.poll(); }
