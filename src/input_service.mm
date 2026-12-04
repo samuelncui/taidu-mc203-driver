@@ -231,6 +231,7 @@ struct InputService::Impl {
                 auto candidate = listener->accept(user);
                 if (candidate.connected() && !peer.connected()) {
                     peer = std::move(candidate); peer_uid = user; last_context = time;
+                    peer.wake_when_readable(options.wake);
                     send_status();
                 }
             }

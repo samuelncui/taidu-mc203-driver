@@ -114,6 +114,7 @@ class Session {
     const uid_t receiver_uid_;
     double (*const clock_)();
     LocalListener listener_;
+    void (*wake_)() = nullptr;
     LocalChannel receiver_;
     MacEffects effects_{default_config()};
     PointerInput pointer_{
@@ -272,6 +273,22 @@ public:
         else error_ = "Cannot inspect saved configuration";
     }
     ~Session() { pointer_.stop(); effects_.cancel(); receiver_.close(); }
+    // The agent loop sleeps between polls; wake is called on the main queue
+    // when the receiver has written.
+    void wake_on_receiver(void (*wake)()) { wake_ = wake; receiver_.wake_when_readable(wake_); }
+    // No recognition or effect is waiting for a tick.
+    bool idle() const { return pointer_.idle() && effects_.idle(); }
+    // Receiver reports authorize button edges already waiting in the tap, so
+    // the agent loop also reads them between ticks.
+    void receive() {
+        if (!receiver_.connected()) return;
+        std::vector<Message> messages;
+        if (!receiver_.receive(messages)) disconnected();
+        else for (const auto &message : messages) {
+            if (!receiver_.connected()) break;
+            handle(message);
+        }
+    }
     void poll() {
         const double time = clock_();
         if (time >= permission_at_) {
@@ -287,16 +304,10 @@ public:
         if (!receiver_.connected() && time >= reconnect_at_) {
             reconnect_at_ = time + 1.0;
             receiver_ = LocalChannel::connect(receiver_path_, receiver_uid_);
+            receiver_.wake_when_readable(wake_);
             last_ready_ = UINT32_MAX;
         }
-        if (receiver_.connected()) {
-            std::vector<Message> messages;
-            if (!receiver_.receive(messages)) disconnected();
-            else for (const auto &message : messages) {
-                if (!receiver_.connected()) break;
-                handle(message);
-            }
-        }
+        receive();
         // CG callbacks and action handlers take their own timestamps. Tick with
         // fresh time after input handling so recognition cannot run backwards.
         const bool input_failed = !pointer_.tick(clock_()) || !effects_.tick(clock_());
@@ -382,10 +393,27 @@ int main(int argc, char **argv) {
                 // The event tap answers on this thread; keep it above ordinary CPU work.
                 pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
                 Session session;
+                session.wake_on_receiver(+[] { CFRunLoopStop(CFRunLoopGetMain()); });
+                // Poll slowly while idle. Tap and HID callbacks run inside the
+                // run loop; leave the slow wait as soon as one starts work.
+                static bool idle;
+                Session *const current = &session;
+                const auto observer = CFRunLoopObserverCreateWithHandler(nullptr, kCFRunLoopBeforeWaiting, true, 0,
+                    ^(CFRunLoopObserverRef, CFRunLoopActivity) { if (idle && !current->idle()) CFRunLoopStop(CFRunLoopGetCurrent()); });
+                CFRunLoopAddObserver(CFRunLoopGetCurrent(), observer, kCFRunLoopDefaultMode);
                 while (!stopping) {
                     @autoreleasepool { session.poll(); }
-                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0 / 120, false);
+                    idle = session.idle();
+                    const double until = now() + (idle ? .1 : 1.0 / 120);
+                    // A stop here is a receiver message, or work starting while idle.
+                    // During work only read the message: ticks keep their rate.
+                    for (double left; !stopping && (left = until - now()) > 0;) {
+                        if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, left, false) != kCFRunLoopRunStopped || idle) break;
+                        @autoreleasepool { session.receive(); }
+                    }
                 }
+                CFRunLoopRemoveObserver(CFRunLoopGetCurrent(), observer, kCFRunLoopDefaultMode);
+                CFRelease(observer);
                 return 0;
             }
             if (argc == 4 && !strcmp(argv[1], "config") &&

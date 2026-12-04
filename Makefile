@@ -98,7 +98,7 @@ build/scroll-engine-tests: tests/scroll_engine_tests.cpp build/scroll_engine.o
 	$(CXX) $(CXXFLAGS) $^ -o $@
 
 build/local-channel-tests: tests/local_channel_tests.cpp build/local_channel.o
-	$(CXX) $(CXXFLAGS) $^ -o $@
+	$(CXX) $(CXXFLAGS) $^ -framework CoreFoundation -o $@
 
 build/input-service-tests: tests/input_service_tests.mm build/input_service.o $(INPUT_OBJECTS)
 	$(CXX) $(CXXFLAGS) -fobjc-arc $^ -framework Foundation -framework SystemConfiguration -o $@

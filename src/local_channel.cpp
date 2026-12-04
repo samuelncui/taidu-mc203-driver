@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "local_channel.hpp"
+#include <dispatch/dispatch.h>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -37,6 +38,7 @@ LocalChannel &LocalChannel::operator=(LocalChannel &&other) noexcept {
     if (this == &other) return *this;
     close();
     fd_ = std::exchange(other.fd_, -1);
+    wake_ = std::exchange(other.wake_, nullptr);
     output_ = std::move(other.output_);
     written_ = std::exchange(other.written_, 0);
     queued_ = std::exchange(other.queued_, 0);
@@ -44,8 +46,23 @@ LocalChannel &LocalChannel::operator=(LocalChannel &&other) noexcept {
     return *this;
 }
 LocalChannel::~LocalChannel() { close(); }
+void LocalChannel::wake_when_readable(void (*wake)()) {
+    if (fd_ < 0 || wake_ || !wake) return;
+    const int fd = fd_;
+    const auto source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, uintptr_t(fd), 0, dispatch_get_main_queue());
+    if (!source) return;
+    dispatch_source_set_event_handler(source, ^{ wake(); });
+    // Closing earlier could let a reused descriptor number lose its own registration.
+    dispatch_source_set_cancel_handler(source, ^{ ::close(fd); });
+    dispatch_resume(source);
+    wake_ = source;
+}
 void LocalChannel::close() {
-    if (fd_ >= 0) ::close(fd_);
+    if (wake_) {
+        const auto source = static_cast<dispatch_source_t>(wake_);
+        dispatch_source_cancel(source); dispatch_release(source);
+        wake_ = nullptr;
+    } else if (fd_ >= 0) ::close(fd_);
     fd_ = -1;
     input_.clear(); output_.clear(); written_ = queued_ = 0;
 }
