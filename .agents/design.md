@@ -22,6 +22,8 @@ Only interface 0 endpoint `0x81` is read. An eight-byte frame contains a 16-bit 
 
 [Report conversion](../src/report.hpp) splits large signed movement into signed-byte fragments while preserving total displacement. [Backend](../src/virtual_mouse_backend.cpp) reserves room for a whole frame before sending any part, bounds unresolved daemon requests and reserves cleanup capacity. Its acknowledgments are transport responses, not proof of application delivery. The receiver remains running across unplug, sleep and backend loss. Sleep pauses only output; a receiver published during sleep or wake is still acquired early. An exception in one loop iteration resets output and keeps USB ownership. Backend recovery replaces output state without releasing valid USB handles; stale input is discarded and never replayed. Output teardown attempts a zero-button report and virtual-mouse termination, but failed transport or abrupt power loss cannot guarantee release.
 
+The launchd `Interactive` process type only removes throttling: job threads still start at priority 31, level with ordinary CPU work. The receiver and session main threads request the user-interactive class, which the system caps at 37 for launchd jobs; the output-transport threads are created later from the receiver's main thread and inherit it. `Nice` does not move these threads. The Karabiner daemon's socket thread stays at 31 and belongs to that project.
+
 ## Recognition and source isolation
 
 Each mode has one recognition ordering owner:

@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <pthread/qos.h>
 #include <signal.h>
 #include <unistd.h>
 
@@ -341,6 +342,11 @@ static int check() {
 }
 static int run(double run_for) {
     if (getuid() != 0 || geteuid() != 0) { mc203se::log("ROOT_REQUIRED"); return 3; }
+    // Default-QoS threads of a launchd job run at priority 31, level with
+    // ordinary CPU work, and stalled forwarding for tens of milliseconds under
+    // load. The system caps a daemon's user-interactive class at 37. Output
+    // transport threads are created from this thread later and inherit it.
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     signal(SIGINT, signal_stop); signal(SIGTERM, signal_stop); signal(SIGPIPE, SIG_IGN);
     const auto started = Clock::now();
     auto expired = [&] { return run_for > 0 && std::chrono::duration<double>(Clock::now() - started).count() >= run_for; };

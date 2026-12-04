@@ -12,6 +12,8 @@ Physical acceptance on this MC203SE in 2.4 GHz mode covers ordinary five-button 
 
 Responsiveness checks covered removal of synchronous tap-state polling from the input thread; a later read-only sample did not show that stack, and a short physical check felt normal. The source-attribution regression reproduces the former native CG-first/HID-late cache failure with 40 inert clicks and passes after the fix. Neither an inert regression nor the sample measures USB-to-application latency or proves every intermittent stall is gone. Extended use remains unverified.
 
+On 2026-12-03 a 7.6 h forwarding interval under 0.2.19 (3.66 million reports) logged `maxEnqueueUs=36574` and `pendingHighWater=35` while every input-path thread of the receiver and session ran at priority 31. 0.2.20 raises the main threads' class. A throwaway `Interactive` launchd job confirmed priority 37 for such a main thread and for threads it creates afterwards, and no change from `Nice -10`. 0.2.20 is built and passes `make -j4 check` but is not installed; its effect on stalls under load is unmeasured. When idle, each of the two processes still polls at 120 Hz (about 1% of a core and 680 context switches per second each, sampled 2026-12-04).
+
 `make benchmark` covers production service, local IPC and native report splitting into a fake sink. It excludes USB, the official daemon, CG processing and application delivery. Read-only probes in `tools/` can inspect bounded virtual-HID/button and gesture evidence; `live-action-probe` is opt-in and posts real output. Keep personal captures and raw input logs private. Diagnostic results should name the build, command, mode, input source and observable boundary.
 
 ## Virtual-device recovery in 0.2.9
