@@ -14,6 +14,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <mach/mach.h>
+#include <pthread.h>
 #include <pthread/qos.h>
 #include <signal.h>
 #include <unistd.h>
@@ -37,6 +39,24 @@ static CFMutableDictionaryRef receiver_match(const char *type = "IOUSBHostDevice
 static BOOL is_receiver(io_service_t service) {
     return [number(service, CFSTR("idVendor")) isEqual:@0xa8a5] &&
         [number(service, CFSTR("idProduct")) isEqual:@0x2255];
+}
+
+// The output transport's threads are plain std::thread: default class,
+// priority 31, with no hook to change that from inside them. This process only
+// forwards input, so move every other thread to 31 + 6, the level the main
+// thread gets. Dispatch worker threads keep their own class.
+static void raise_threads() {
+    thread_act_array_t threads = nullptr;
+    mach_msg_type_number_t count = 0;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) return;
+    const thread_act_t self = pthread_mach_thread_np(pthread_self());
+    for (mach_msg_type_number_t i = 0; i < count; ++i) {
+        thread_precedence_policy_data_t policy{6};
+        if (threads[i] != self)
+            thread_policy_set(threads[i], THREAD_PRECEDENCE_POLICY, thread_policy_t(&policy), THREAD_PRECEDENCE_POLICY_COUNT);
+        mach_port_deallocate(mach_task_self(), threads[i]);
+    }
+    vm_deallocate(mach_task_self(), vm_address_t(threads), count * sizeof(*threads));
 }
 
 struct Registry {
@@ -344,8 +364,7 @@ static int run(double run_for) {
     if (getuid() != 0 || geteuid() != 0) { mc203se::log("ROOT_REQUIRED"); return 3; }
     // Default-QoS threads of a launchd job run at priority 31, level with
     // ordinary CPU work, and stalled forwarding for tens of milliseconds under
-    // load. The system caps a daemon's user-interactive class at 37. Output
-    // transport threads are created from this thread later and inherit it.
+    // load. The system caps a daemon's user-interactive class at 37.
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     signal(SIGINT, signal_stop); signal(SIGTERM, signal_stop); signal(SIGPIPE, SIG_IGN);
     const auto started = Clock::now();
@@ -419,12 +438,14 @@ static int run(double run_for) {
                     if (!notifications.sleeping) {
                         if (!backend_started && monotonic_time() >= reconnect_at) {
                             backend_started = native_mouse_start();
-                            if (!backend_started) reconnect_at = monotonic_time() + 1;
+                            if (backend_started) raise_threads();
+                            else reconnect_at = monotonic_time() + 1;
                         }
                         const bool ready = backend_started && native_mouse_ready();
                         if (ready && !input_service) {
                             input_service = std::make_unique<mc203se::InputService>(
-                                +[](const uint8_t *p, size_t n) { return native_mouse_report(p, n) != 0; });
+                                +[](const uint8_t *p, size_t n) { return native_mouse_report(p, n) != 0; },
+                                mc203se::InputService::Options{.wake = +[] { CFRunLoopStop(CFRunLoopGetMain()); }});
                             const uint8_t released[8] = {};
                             if (!native_mouse_report(released, sizeof(released))) reset_output();
                         }
@@ -439,7 +460,12 @@ static int run(double run_for) {
                     state(notifications.sleeping ? "sleeping" : !notifications.matched ? "waiting-for-receiver" :
                         !capture.reader ? "acquiring" : !output_ready ? "waiting-for-backend" :
                         capture.reader.awaitingRelease ? "acquired" : "forwarding");
-                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0 / 120, false);
+                    // USB reads, device and power notifications and session
+                    // messages arrive through the run loop. Settled states only
+                    // need this loop for slow housekeeping.
+                    const bool settled = !strcmp(last_state, "forwarding") ||
+                        !strcmp(last_state, "waiting-for-receiver") || !strcmp(last_state, "sleeping");
+                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, settled ? .1 : 1.0 / 120, false);
                 } @catch (NSException *exception) {
                     mc203se::log("USB_EXCEPTION name=%s", exception.name.UTF8String);
                     reset_output();

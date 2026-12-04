@@ -16,6 +16,7 @@ public:
         std::string socket_path;
         uid_t (*authority)() = nullptr;
         double (*clock)() = nullptr;
+        void (*wake)() = nullptr; // Called on the main queue when the session has written.
     };
     explicit InputService(Sink sink);
     InputService(Sink sink, Options options);

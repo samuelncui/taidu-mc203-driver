@@ -2,6 +2,7 @@
 #include "../src/local_channel.hpp"
 #include "../src/input_wire.hpp"
 
+#include <CoreFoundation/CoreFoundation.h>
 #include <array>
 #include <cassert>
 #include <cerrno>
@@ -250,6 +251,32 @@ int main() {
         assert(chmod(directory.path.c_str(), 0777) == 0);
         expect_listener_failure(path);
         assert(chmod(directory.path.c_str(), 0700) == 0);
+    }
+    {
+        // A watched channel wakes the main run loop only for unread data, and
+        // its descriptor closes from the main queue after close().
+        Pair pair;
+        static int wakes;
+        pair.receiver.wake_when_readable(+[] { ++wakes; CFRunLoopStop(CFRunLoopGetMain()); });
+        assert(CFRunLoopRunInMode(kCFRunLoopDefaultMode, .05, false) == kCFRunLoopRunTimedOut && wakes == 0);
+        pair.write(frame(7, "x"));
+        assert(CFRunLoopRunInMode(kCFRunLoopDefaultMode, 2, false) == kCFRunLoopRunStopped && wakes > 0);
+        std::vector<Message> messages;
+        assert(pair.receiver.receive(messages) && messages.size() == 1 && messages[0].type == 7);
+        // One wake may already be queued from before the read; then it is quiet.
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, .05, false);
+        wakes = 0;
+        assert(CFRunLoopRunInMode(kCFRunLoopDefaultMode, .05, false) == kCFRunLoopRunTimedOut && wakes == 0);
+        LocalChannel moved = std::move(pair.receiver);
+        pair.write(frame(8, ""));
+        assert(CFRunLoopRunInMode(kCFRunLoopDefaultMode, 2, false) == kCFRunLoopRunStopped && wakes > 0);
+        moved.close();
+        assert(!moved.connected());
+        char byte;
+        assert(fcntl(pair.writer, F_SETFL, O_NONBLOCK) == 0);
+        assert(read(pair.writer, &byte, 1) < 0 && errno == EAGAIN);
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, .05, false);
+        assert(read(pair.writer, &byte, 1) == 0);
     }
     {
         using namespace mc203se::input;

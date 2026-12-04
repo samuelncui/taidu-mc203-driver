@@ -28,11 +28,16 @@ public:
     bool send(uint32_t type, std::string_view payload);
     bool flush();
     bool receive(std::vector<Message> &messages);
+    // Calls wake on the main queue while the peer has unread data, so the
+    // owner's loop need not poll quickly. The descriptor then closes on the
+    // main queue shortly after close(), not inside it.
+    void wake_when_readable(void (*wake)());
     void close();
     bool peer(uid_t expected) const;
     static LocalChannel connect(const std::string &path, uid_t owner);
 private:
     int fd_ = -1;
+    void *wake_ = nullptr; // dispatch_source_t; this header is also compiled under ARC.
     std::deque<std::string> output_;
     size_t written_ = 0, queued_ = 0;
     std::string input_;

@@ -170,7 +170,8 @@ namespace mc203se {
 class FakeInputService {
     InputService::Sink sink_;
 public:
-    explicit FakeInputService(InputService::Sink sink) : sink_(sink) {}
+    using Options = InputService::Options;
+    explicit FakeInputService(InputService::Sink sink, Options = {}) : sink_(sink) {}
     bool report(const uint8_t *bytes, size_t length) { return sink_(bytes, length); }
     bool poll() { return fixture::state.service_poll; }
     void receiver_state(const char *state) { fixture::state.states.emplace_back(state); }
