@@ -529,15 +529,33 @@ void owner_reconnects_a_new_receiver_in_the_same_process() {
     for (auto timer : {reconnect, finish}) { CFRunLoopTimerInvalidate(timer); CFRelease(timer); }
     assert(fixture::state.interface_destroys == 6 && fixture::state.ports_destroyed == 2);
 }
+void owner_closes_output_while_no_receiver_is_connected() {
+    fixture::reset(); stop_signal = 0;
+    auto removal = after(.04, ^{
+        assert(fixture::state.starts == 1 && last_pipe.completion);
+        fixture::state.iterators[fixture::removed] = {{fixture::receiver}};
+        fixture::state.removal(fixture::state.notification_context, fixture::removed);
+    });
+    auto finish = after(1.2, ^{
+        // Past the reconnect delay, the virtual mouse is still not restarted.
+        assert(fixture::state.closes == 1 && fixture::state.starts == 1);
+        stop_signal = SIGTERM;
+        CFRunLoopStop(CFRunLoopGetCurrent());
+    });
+    assert(run(3) == 0);
+    for (auto timer : {removal, finish}) { CFRunLoopTimerInvalidate(timer); CFRelease(timer); }
+    assert(!strcmp(last_state, "waiting-for-receiver"));
+}
 void owner_acquires_arrival_during_sleep() {
     fixture::reset(); stop_signal = 0;
     fixture::state.iterators[fixture::added].values.clear();
     auto sleep = after(.04, ^{
-        assert(fixture::state.starts == 1 && fixture::state.interface_opens == 0);
+        // No receiver: the virtual mouse is not started.
+        assert(fixture::state.starts == 0 && fixture::state.interface_opens == 0);
         fixture::state.power(fixture::state.power_context, 0, kIOMessageSystemWillSleep, reinterpret_cast<void *>(1));
     });
     auto arrival = after(.09, ^{
-        assert(fixture::state.closes == 1);
+        assert(fixture::state.closes == 0);
         fixture::state.iterators[fixture::added] = {{fixture::receiver}};
         fixture::state.arrival(fixture::state.notification_context, fixture::added);
     });
@@ -545,12 +563,12 @@ void owner_acquires_arrival_during_sleep() {
         // Interfaces are opened by the early path before the system powers on.
         assert(static_cast<Notifications *>(fixture::state.power_context)->sleeping);
         assert(fixture::state.interface_opens == 3 && fixture::state.device_opens == 0 && last_pipe.completion);
-        assert(fixture::state.starts == 1);
+        assert(fixture::state.starts == 0);
         fixture::state.power(fixture::state.power_context, 0, kIOMessageSystemWillPowerOn, nullptr);
         assert(!static_cast<Notifications *>(fixture::state.power_context)->sleeping);
     });
     auto finish = after(1.3, ^{
-        assert(fixture::state.starts == 2 && fixture::state.interface_opens == 3 && fixture::state.interface_destroys == 0);
+        assert(fixture::state.starts == 1 && fixture::state.interface_opens == 3 && fixture::state.interface_destroys == 0);
         stop_signal = SIGTERM;
     });
     assert(run(2) == 0);
@@ -630,6 +648,7 @@ int main() {
         late_capture_waits_for_quiet_registry();
         interface_zero_is_enough_when_native_hid_keeps_others();
         owner_acquires_arrival_during_sleep();
+        owner_closes_output_while_no_receiver_is_connected();
         owner_survives_iteration_exception_and_read_error();
     }
     puts("receiver startup tests passed (production owner/reader/capture; inert USB, registry, power and output)");

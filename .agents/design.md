@@ -19,7 +19,9 @@ Only interface 0 endpoint `0x81` is read. An eight-byte frame contains a 16-bit 
 
 The launchd `Interactive` process type only removes throttling: job threads still start at priority 31, level with ordinary CPU work. The receiver's main thread requests the user-interactive class, which the system caps at 37 for launchd jobs. The output transport's two library threads are plain `std::thread`s that neither inherit that class nor expose a hook, so after each transport start the receiver sets a precedence of +6 on every other thread of its process; dispatch worker threads keep their own class. `Nice` does not move these threads. The Karabiner daemon's socket thread stays at 31 and belongs to that project.
 
-The receiver does not poll quickly at rest. USB reads and device and power notifications arrive through the run loop. The loop runs its housekeeping at 10 Hz in `forwarding`, `waiting-for-receiver` and `sleeping`, and at 120 Hz in transitional states.
+The virtual mouse exists only while a receiver is connected and the system is awake: the output transport starts when a receiver is selected and closes on unplug and sleep, so without a receiver the process keeps neither the transport's threads nor a connection to the Karabiner daemon. USB acquisition never waits for output. Starting output took about 1.1 s in the 0.2.21 log; reports from a newly inserted receiver are discarded until then.
+
+The receiver does not poll quickly at rest. USB reads and device and power notifications arrive through the run loop. The loop runs its housekeeping once per second without a receiver, at 10 Hz in `forwarding` and `sleeping`, and at 120 Hz in transitional states.
 
 ## Gestures and scrolling
 
