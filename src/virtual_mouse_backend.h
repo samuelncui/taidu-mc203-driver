@@ -15,8 +15,8 @@ int native_mouse_start(void);
 int native_mouse_failed(void);
 int native_mouse_ready(void);
 
-// Exact eight-byte internal layout, native buttons 1..5 plus helper markers
-// 6..8, signed16 XY, signed8 wheel/pan. Physical reports are validated upstream.
+// Exact eight-byte receiver layout: buttons 1..5, signed16 XY, signed8
+// wheel/pan. Physical reports are validated upstream.
 // Splits each axis into the minimum number of balanced [-127,127] reports.
 // Startup held-button suppression belongs to the physical receiver boundary.
 // 1 means submitted, NOT OS delivery. 0 is a permanent session

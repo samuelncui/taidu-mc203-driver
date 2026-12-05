@@ -12,11 +12,6 @@ binary_new="$prefix/mc203se-receiver.new"
 binary_old="$prefix/mc203se-receiver.previous"
 state_file="$prefix/install-state"
 state_tmp="$prefix/install-state.new"
-agent_app="$prefix/MC203SE.app"
-agent_new="$prefix/MC203SE.new.app"
-agent_old="$prefix/MC203SE.previous.app"
-agent_binary="$agent_app/Contents/MacOS/mc203se"
-agent_source="$project_dir/build/MC203SE.app"
 daemon_app='/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app'
 daemon="$daemon_app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon"
 daemon_socket='/Library/Application Support/org.pqrs/tmp/rootonly/karabiner_virtual_hid_device_service.sock'
@@ -28,10 +23,8 @@ adapter_source="$project_dir/scripts/launchd/org.mc203se.adapter.plist"
 daemon_source="$project_dir/scripts/launchd/org.mc203se.karabiner-daemon.plist"
 
 mode=${1:---check}
-signing_change=${2:-}
-case "$mode" in --check|--install) ;; *) echo "Usage: $0 [--check|--install] [--allow-signing-change]" >&2; exit 2;; esac
-[ "$#" -le 2 ] || { echo "Usage: $0 [--check|--install] [--allow-signing-change]" >&2; exit 2; }
-case "$signing_change" in ''|--allow-signing-change) ;; *) echo "Unexpected option: $signing_change" >&2; exit 2;; esac
+case "$mode" in --check|--install) ;; *) echo "Usage: $0 [--check|--install]" >&2; exit 2;; esac
+[ "$#" -le 1 ] || { echo "Usage: $0 [--check|--install]" >&2; exit 2; }
 
 fail() {
     echo "$*" >&2
@@ -90,8 +83,8 @@ read_state() {
     root_file "$state_file"
     state_lines=$(wc -l < "$state_file" | tr -d ' ')
     state_format=$(sed -n '1p' "$state_file")
-    [ "$state_format:$state_lines" = format=2:3 ] || fail "Unsupported or invalid install receipt: $state_file"
-    [ "$(sed -n '3p' "$state_file")" = agent_bundle_owned=yes ] || fail "Invalid agent ownership in $state_file"
+    [ "$state_format:$state_lines" = format=3:2 ] ||
+        fail "Unsupported or invalid install receipt: $state_file. Remove an earlier version with its own uninstall.sh first."
     state_daemon_owned=$(sed -n '2p' "$state_file")
     case "$state_daemon_owned" in daemon_job_owned=yes|daemon_job_owned=no) ;; *) fail "Invalid daemon ownership in $state_file";; esac
     return 0
@@ -101,74 +94,10 @@ write_state() {
     [ ! -L "$state_tmp" ] || fail "Refusing symlink receipt temp: $state_tmp"
     [ ! -e "$state_tmp" ] || fail "Receipt temp already exists: $state_tmp"
     umask 077
-    printf 'format=2\ndaemon_job_owned=%s\nagent_bundle_owned=yes\n' "$daemon_owned" > "$state_tmp"
+    printf 'format=3\ndaemon_job_owned=%s\n' "$daemon_owned" > "$state_tmp"
     chown root:wheel "$state_tmp"
     chmod 0644 "$state_tmp"
     mv -f "$state_tmp" "$state_file"
-}
-agent_bundle_paths() {
-    bundle=$1 bundle_owner=$2
-    for directory in "$bundle" "$bundle/Contents" "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature"; do
-        path_exists "$directory" || continue
-        [ ! -L "$directory" ] && [ -d "$directory" ] || fail "Not a plain bundle directory: $directory"
-        if [ "$bundle_owner" = root ]; then root_directory "$directory"; fi
-    done
-    for file in "$bundle/Contents/Info.plist" "$bundle/Contents/MacOS/mc203se" "$bundle/Contents/_CodeSignature/CodeResources"; do
-        path_exists "$file" || continue
-        [ ! -L "$file" ] && [ -f "$file" ] || fail "Not a plain bundle file: $file"
-        if [ "$bundle_owner" = root ]; then root_file "$file"; fi
-    done
-    find "$bundle" -print | while IFS= read -r entry; do
-        case "$entry" in
-            "$bundle"|"$bundle/Contents"|"$bundle/Contents/MacOS"|"$bundle/Contents/_CodeSignature"|\
-            "$bundle/Contents/Info.plist"|"$bundle/Contents/MacOS/mc203se"|"$bundle/Contents/_CodeSignature/CodeResources") ;;
-            *) fail "Unexpected bundle entry; preserving it: $entry" ;;
-        esac
-    done || fail "Bundle structure validation failed: $bundle"
-}
-agent_bundle_check() {
-    bundle=$1 bundle_owner=$2
-    agent_bundle_paths "$bundle" "$bundle_owner"
-    for directory in "$bundle" "$bundle/Contents" "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature"; do
-        [ -d "$directory" ] || fail "Missing bundle directory: $directory"
-    done
-    for file in "$bundle/Contents/Info.plist" "$bundle/Contents/MacOS/mc203se" "$bundle/Contents/_CodeSignature/CodeResources"; do
-        [ -f "$file" ] || fail "Missing bundle file: $file"
-    done
-    [ -x "$bundle/Contents/MacOS/mc203se" ] || fail "Agent executable is not executable: $bundle"
-    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" = org.mc203se.input ] ||
-        fail "Unexpected session bundle identifier: $bundle"
-    [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$bundle/Contents/Info.plist")" = mc203se ] ||
-        fail "Unexpected session bundle executable: $bundle"
-    codesign --verify --deep --strict -R='identifier "org.mc203se.input"' "$bundle" || fail "Session bundle signature verification failed: $bundle"
-}
-agent_bundle_remove() {
-    remove_bundle=$1
-    # The ownership receipt also covers an interrupted staging copy. Validate
-    # every existing entry, then remove only known files and empty directories.
-    agent_bundle_paths "$remove_bundle" root
-    rm -f "$remove_bundle/Contents/MacOS/mc203se" "$remove_bundle/Contents/Info.plist" "$remove_bundle/Contents/_CodeSignature/CodeResources"
-    for remove_directory in "$remove_bundle/Contents/MacOS" "$remove_bundle/Contents/_CodeSignature" "$remove_bundle/Contents" "$remove_bundle"; do
-        if path_exists "$remove_directory"; then rmdir "$remove_directory"; fi
-    done
-}
-agent_process_running() {
-    process_list=$(ps -axo command=) || fail "Cannot inspect running session processes"
-    printf '%s\n' "$process_list" | awk -v executable="$agent_binary" '
-      { sub(/^[[:space:]]*/, ""); if ($0 == executable || index($0, executable " ") == 1) found=1 }
-      END { exit !found }'
-}
-agent_must_be_stopped() {
-    agent_process_running && fail "MC203SE session agent is running; run sh scripts/session.sh disable as its user before updating or uninstalling."
-    console_user=$(stat -f %u /dev/console) || fail "Cannot identify the console user"
-    case "$console_user" in ''|*[!0-9]*) fail "Invalid console user";; esac
-    user_processes=$(ps -axo uid=) || fail "Cannot inspect active user sessions"
-    session_uids=$(printf '%s\n%s\n' "$console_user" "$user_processes" | awk '$1 ~ /^[0-9]+$/ && $1 > 0 && !seen[$1]++ { print $1 }')
-    for session_uid in $session_uids; do
-        if launchctl print "gui/$session_uid/org.mc203se.input" >/dev/null 2>&1; then
-            fail "MC203SE user job is loaded for UID $session_uid; run sh scripts/session.sh disable as that user first."
-        fi
-    done
 }
 
 daemon_ready() {
@@ -187,7 +116,6 @@ wait_for_daemon_ready() {
 # Validate every destination before install changes any machine state.
 [ -f "$project_dir/build/mc203se-receiver" ] && [ ! -L "$project_dir/build/mc203se-receiver" ] ||
     fail "Build the receiver with make check first."
-agent_bundle_check "$agent_source" source
 [ -x "$daemon" ] || fail "Install the official Karabiner VirtualHIDDevice 8.6.0 package first."
 codesign --verify --deep --strict -R='anchor apple generic and certificate leaf[subject.OU] = "G43BCU2T37" and identifier "org.pqrs.Karabiner-VirtualHIDDevice-Daemon"' "$daemon_app"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$daemon_app/Contents/Info.plist")" = 8.6.0 ] ||
@@ -213,22 +141,7 @@ if path_exists "$state_file"; then
     read_state
     state_present=yes
 fi
-installed_app=$agent_app
 if [ "$state_present" = yes ]; then
-    [ "$(stat -f %u "$state_file")" = 0 ] || fail "Install receipt is not root-owned."
-    # An interrupted swap can leave only the previous app; installation restores
-    # it first. A previous app next to the installed one is a stale backup.
-    if ! path_exists "$agent_app" && path_exists "$agent_old"; then
-        installed_app=$agent_old
-        echo "An interrupted update left $agent_old; installation restores it first."
-    elif path_exists "$agent_old"; then
-        agent_bundle_paths "$agent_old" root
-    fi
-    if path_exists "$installed_app"; then
-        agent_bundle_check "$installed_app" root
-    else
-        fail "Install receipt exists but the installed app is missing; restore the original installation baseline before updating."
-    fi
     for path in "$binary" "$binary_old"; do
         if path_exists "$path"; then root_file "$path"; fi
     done
@@ -242,17 +155,11 @@ if [ "$state_present" = yes ]; then
         loaded_job_program_matches org.mc203se.adapter "$binary" || fail "Loaded receiver job has an unexpected executable."
     fi
 else
-    for path in "$binary" "$binary_new" "$binary_old" "$adapter_job" "$state_file" "$state_tmp" "$agent_app" "$agent_new" "$agent_old"; do
+    for path in "$binary" "$binary_new" "$binary_old" "$adapter_job" "$state_tmp"; do
         path_exists "$path" && fail "Unowned destination already exists: $path"
     done
     job_loaded org.mc203se.adapter && fail "Unowned receiver launchd job already exists."
 fi
-signing_previous=-
-if [ "$state_present" = yes ]; then signing_previous=$installed_app; fi
-signing_snapshot=$(sh "$project_dir/scripts/signing-policy.sh" "$agent_source" "$signing_previous" "$signing_change") ||
-    fail "Signing policy preflight failed; installed files and services were left untouched."
-[ ! -e "$agent_new" ] && [ ! -L "$agent_new" ] || fail "Session bundle update temp already exists: $agent_new"
-agent_must_be_stopped
 [ ! -e "$binary_new" ] && [ ! -L "$binary_new" ] || fail "Receiver update temp already exists: $binary_new"
 [ ! -e "$state_tmp" ] && [ ! -L "$state_tmp" ] || fail "Receipt temp already exists: $state_tmp"
 
@@ -304,12 +211,7 @@ echo "Preflight passed. No USB device has been opened."
 [ "$(id -u)" = 0 ] || fail "Installation requires sudo; --check does not install anything."
 
 if [ ! -d "$prefix" ]; then install -d -o root -g wheel -m 0755 "$prefix"; fi
-# Recover an interrupted swap, then drop stale backups from an earlier install.
-if ! path_exists "$agent_app" && path_exists "$agent_old"; then
-    mv "$agent_old" "$agent_app"
-    signing_previous=$agent_app
-fi
-if path_exists "$agent_old"; then agent_bundle_remove "$agent_old"; fi
+# Recover an interrupted swap, then drop a stale backup from an earlier install.
 if ! path_exists "$binary" && path_exists "$binary_old"; then mv "$binary_old" "$binary"; fi
 rm -f "$binary_old"
 new_receipt=no
@@ -321,13 +223,9 @@ cleanup_install() {
     install_result=$?
     trap - 0 HUP INT TERM
     if [ "$committed" != yes ]; then
-        # Roll back to the previous app and receiver, or remove a fresh install.
+        # Roll back to the previous receiver, or remove a fresh install.
         if [ "$published" = yes ]; then
             if [ "$state_present" = yes ]; then
-                if path_exists "$agent_old"; then
-                    if path_exists "$agent_app"; then agent_bundle_remove "$agent_app"; fi
-                    mv "$agent_old" "$agent_app" || fail "Cannot restore previous session bundle: $agent_old"
-                fi
                 # The backup is a hard link, still identical if the swap did not happen.
                 if [ "$binary_old" -ef "$binary" ]; then
                     rm -f "$binary_old"
@@ -335,7 +233,6 @@ cleanup_install() {
                     mv -f "$binary_old" "$binary" || fail "Cannot restore previous receiver: $binary_old"
                 fi
             else
-                if path_exists "$agent_app"; then agent_bundle_remove "$agent_app"; fi
                 rm -f "$binary" "$adapter_job"
             fi
         fi
@@ -350,7 +247,6 @@ cleanup_install() {
                 echo "Could not restart the previous receiver; run: sudo launchctl bootstrap system $adapter_job" >&2
         fi
     fi
-    if path_exists "$agent_new"; then agent_bundle_remove "$agent_new"; fi
     rm -f "$binary_new" "$state_tmp"
     exit "$install_result"
 }
@@ -358,18 +254,6 @@ trap cleanup_install 0
 trap 'exit 1' HUP INT TERM
 if [ "$state_present" = no ]; then new_receipt=yes; fi
 
-install -d -o root -g wheel -m 0755 "$agent_new" "$agent_new/Contents" "$agent_new/Contents/MacOS" "$agent_new/Contents/_CodeSignature"
-install -o root -g wheel -m 0755 "$agent_source/Contents/MacOS/mc203se" "$agent_new/Contents/MacOS/mc203se"
-install -o root -g wheel -m 0644 "$agent_source/Contents/Info.plist" "$agent_new/Contents/Info.plist"
-install -o root -g wheel -m 0644 "$agent_source/Contents/_CodeSignature/CodeResources" "$agent_new/Contents/_CodeSignature/CodeResources"
-agent_bundle_check "$agent_new" root
-if [ "$signing_previous" = - ] && path_exists "$agent_app"; then
-    fail "An installed app appeared during staging; its identity was not part of preflight and it was preserved."
-fi
-staged_signing_snapshot=$(sh "$project_dir/scripts/signing-policy.sh" "$agent_new" "$signing_previous" "$signing_change") ||
-    fail "Staged signing policy check failed; the installed app was preserved."
-[ "$staged_signing_snapshot" = "$signing_snapshot" ] ||
-    fail "Candidate or installed signing identity/artifact changed during staging; the installed app was preserved."
 install -o root -g wheel -m 0755 "$project_dir/build/mc203se-receiver" "$binary_new"
 
 # Start the shared daemon before publication; it does not use the new files.
@@ -385,26 +269,18 @@ if [ "$daemon_is_running" != yes ] && ! job_loaded org.mc203se.karabiner-daemon 
 fi
 wait_for_daemon_ready || fail "Karabiner daemon process and service socket did not become ready; installed files were left unchanged."
 
-# Stop only our verified receiver job, immediately before replacing its files,
-# and recheck the user-session stop barrier before replacing its bundle.
+# Stop only our verified receiver job, immediately before replacing its file.
 stop_job org.mc203se.adapter 20 || fail "Receiver stop failed; its executable and install receipt were left untouched."
 receiver_stopped=yes
-agent_must_be_stopped
-# Cleanup restores both previous artifacts, or removes a fresh install, until
-# the new receiver has started.
+# Cleanup restores the previous receiver, or removes a fresh install, until the
+# new receiver has started.
 write_state "$daemon_owned"
 published=yes
-if path_exists "$agent_app"; then mv "$agent_app" "$agent_old"; fi
-mv "$agent_new" "$agent_app"
 if path_exists "$binary"; then ln -f "$binary" "$binary_old"; fi
 mv -f "$binary_new" "$binary"
 install -o root -g wheel -m 0644 "$adapter_source" "$adapter_job"
 launchctl bootstrap system "$adapter_job"
 committed=yes
-if path_exists "$agent_old"; then agent_bundle_remove "$agent_old"; fi
 rm -f "$binary_old"
 echo "Installed. Keep the mouse in 2.4 GHz mode; the service automatically attempts to acquire existing and newly connected receivers. Check with sh scripts/status.sh."
 echo "Release all buttons and confirm a real click and scroll. If forwarding is reported but buttons fail, retain the status instead of repeatedly reinserting the receiver."
-
-echo "Session bundle installed. As your logged-in user, run: sh scripts/session.sh enable"
-echo "Request Accessibility only when ready: \"$agent_binary\" permissions"

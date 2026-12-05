@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Compile the production owner loop with inert USB objects, registry/power APIs,
-// backend and InputService. No test opens USB, registers an OS notification,
-// creates the production IPC service, or posts input to the desktop.
+// Compile the production owner loop with inert USB objects, registry/power APIs
+// and backend. No test opens USB, registers an OS notification or posts input
+// to the desktop.
 #import <Foundation/Foundation.h>
 #import <IOUSBHost/IOUSBHost.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
-#include "../src/input_service.hpp"
 #include <cassert>
 #include <array>
 #include <cstring>
@@ -21,7 +20,7 @@ struct Iterator { std::vector<io_object_t> values; size_t next = 0; bool valid =
 struct State {
     bool native_bound = false, device_available = true, configure_available = true;
     bool pipe_available = true, enqueue_available = true, backend_available = true, backend_failed = false;
-    bool output_available = true, service_poll = true, stall_available = true;
+    bool output_available = true, stall_available = true;
     unsigned interface_throws = 0, busy = 0, native_mask = 0;
     int missing_interface = -1;
     unsigned generation = 0, interface_opens = 0, interface_destroys = 0;
@@ -29,14 +28,13 @@ struct State {
     unsigned current_configuration = 1;
     std::vector<unsigned> configuration_values;
     bool configuration_one_available = true;
-    unsigned starts = 0, closes = 0, service_stops = 0, power_acks = 0, resets = 0;
+    unsigned starts = 0, closes = 0, power_acks = 0, resets = 0;
     unsigned ports_created = 0, ports_destroyed = 0;
     io_iterator_t next_iterator = 1000;
     std::map<io_iterator_t, Iterator> iterators;
     std::map<io_object_t, unsigned> releases;
     std::vector<io_service_t> interfaces_opened;
     std::vector<std::array<uint8_t, 8>> reports;
-    std::vector<std::string> states;
     IOServiceMatchingCallback arrival = nullptr, removal = nullptr;
     IOServiceInterestCallback power = nullptr;
     void *notification_context = nullptr, *power_context = nullptr;
@@ -166,23 +164,9 @@ static __weak FakePipe *last_pipe;
 - (void)destroy { ++fixture::state.device_destroys; }
 @end
 
-namespace mc203se {
-class FakeInputService {
-    InputService::Sink sink_;
-public:
-    using Options = InputService::Options;
-    explicit FakeInputService(InputService::Sink sink, Options = {}) : sink_(sink) {}
-    bool report(const uint8_t *bytes, size_t length) { return sink_(bytes, length); }
-    bool poll() { return fixture::state.service_poll; }
-    void receiver_state(const char *state) { fixture::state.states.emplace_back(state); }
-    void stop() { ++fixture::state.service_stops; }
-};
-}
-
 #define IOUSBHostPipe FakePipe
 #define IOUSBHostInterface FakeInterface
 #define IOUSBHostDevice FakeDevice
-#define InputService FakeInputService
 #define getuid fixture::root_for_owner_loop
 #define geteuid fixture::root_for_owner_loop
 #define main receiver_program_main
@@ -190,7 +174,6 @@ public:
 #undef main
 #undef geteuid
 #undef getuid
-#undef InputService
 #undef IOUSBHostDevice
 #undef IOUSBHostInterface
 #undef IOUSBHostPipe
@@ -316,8 +299,6 @@ void reader_preserves_capture_and_recovers() {
     assert(fixture::state.device_opens == 0 && fixture::state.configure_calls == 0);
     auto reader = capture.reader;
     auto pipe = reader.pipe;
-    mc203se::FakeInputService service(fixture::sink);
-    reader.inputService = &service;
     assert([reader arm]);
     // USB continues while output is unavailable. The held input is never replayed.
     [pipe complete:kIOReturnSuccess length:8 buttons:1];
@@ -574,7 +555,7 @@ void owner_acquires_arrival_during_sleep() {
     });
     assert(run(2) == 0);
     for (auto timer : {sleep, arrival, wake, finish}) { CFRunLoopTimerInvalidate(timer); CFRelease(timer); }
-    assert(fixture::state.states.back() == "acquired");
+    assert(!strcmp(last_state, "acquired"));
 }
 void owner_survives_iteration_exception_and_read_error() {
     fixture::reset(); stop_signal = 0;
@@ -632,7 +613,7 @@ void owner_retains_usb_across_backend_failure_and_sleep() {
     }
     assert(fixture::state.starts == 3 && fixture::state.power_acks == 1);
     assert(fixture::state.interface_destroys == 3 && fixture::state.ports_destroyed == 2);
-    assert(!fixture::state.states.empty() && fixture::state.states.back() == "acquired");
+    assert(!strcmp(last_state, "acquired"));
 }
 } // namespace
 
@@ -651,5 +632,5 @@ int main() {
         owner_acquires_arrival_during_sleep();
         owner_survives_iteration_exception_and_read_error();
     }
-    puts("receiver startup tests passed (production owner/reader/capture; inert USB, registry, power, output and helper)");
+    puts("receiver startup tests passed (production owner/reader/capture; inert USB, registry, power and output)");
 }

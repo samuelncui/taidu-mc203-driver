@@ -5,7 +5,6 @@
 #include <IOKit/pwr_mgt/IOPMLib.h>
 #include "log.hpp"
 #include "virtual_mouse_backend.h"
-#include "input_service.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -139,7 +138,6 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
 @interface InputReader : NSObject
 @property IOUSBHostPipe *pipe;
 @property NSMutableData *buffer;
-@property mc203se::InputService *inputService;
 @property BOOL active;
 @property BOOL outputReady;
 @property BOOL outputFailed;
@@ -192,7 +190,7 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
                 reader.awaitingRelease = YES;
                 ++reader.discarded;
             } else {
-                if (reader.inputService->report(bytes, length)) {
+                if (native_mouse_report(bytes, length)) {
                     ++reader.forwarded;
                     if (reader.awaitingRelease) mc203se::log("STATE forwarding");
                     reader.awaitingRelease = NO;
@@ -223,8 +221,8 @@ static void power_changed(void *context, io_service_t, natural_t type, void *arg
 }
 @end
 
-// USB ownership outlives backend and user-helper connections. Only unplug or
-// actual interface invalidation requires discarding these handles.
+// USB ownership outlives the output backend. Only unplug or actual interface
+// invalidation requires discarding these handles.
 struct Capture {
     IOUSBHostDevice *device = nil;
     IOUSBHostInterface *interfaces[3] = {};
@@ -360,6 +358,7 @@ static int check() {
     mc203se::log("CHECK receiverCount=%u usbOpened=0 backendOpened=0 startupAction=acquire-existing-or-new", count);
     return 0;
 }
+static const char *last_state = "";
 static int run(double run_for) {
     if (getuid() != 0 || geteuid() != 0) { mc203se::log("ROOT_REQUIRED"); return 3; }
     // Default-QoS threads of a launchd job run at priority 31, level with
@@ -374,20 +373,18 @@ static int run(double run_for) {
     IONotificationPortRef port = nullptr, power_port = nullptr;
     io_iterator_t added = IO_OBJECT_NULL, removed = IO_OBJECT_NULL, published = IO_OBJECT_NULL;
     io_object_t power_notifier = IO_OBJECT_NULL;
-    std::unique_ptr<mc203se::InputService> input_service;
-    bool backend_started = false, output_ready = false;
+    // baseline_sent: this backend has accepted the all-released report that
+    // precedes forwarding.
+    bool backend_started = false, baseline_sent = false, output_ready = false;
     double reconnect_at = 0;
-    const char *last_state = "";
+    last_state = "";
     auto state = [&](const char *value) {
         if (strcmp(last_state, value)) { mc203se::log("STATE %s", value); last_state = value; }
-        if (input_service) input_service->receiver_state(value);
     };
     auto reset_output = [&] {
-        if (capture.reader) { capture.reader.outputReady = NO; capture.reader.awaitingRelease = YES; capture.reader.inputService = nullptr; }
-        if (input_service) input_service->stop();
-        input_service.reset();
+        if (capture.reader) { capture.reader.outputReady = NO; capture.reader.awaitingRelease = YES; }
         native_mouse_close();
-        backend_started = output_ready = false;
+        backend_started = baseline_sent = output_ready = false;
         reconnect_at = monotonic_time() + 1;
     };
     int result = 0;
@@ -429,7 +426,7 @@ static int run(double run_for) {
                     // Only output is paused for sleep. A receiver published
                     // during sleep or wake must still be acquired early.
                     if (notifications.sleeping) {
-                        if (backend_started || input_service) reset_output();
+                        if (backend_started) reset_output();
                     } else if (capture.reader && capture.reader.outputFailed) {
                         capture.reader.outputFailed = NO; reset_output();
                     } else if (backend_started && native_mouse_failed()) reset_output();
@@ -442,27 +439,23 @@ static int run(double run_for) {
                             else reconnect_at = monotonic_time() + 1;
                         }
                         const bool ready = backend_started && native_mouse_ready();
-                        if (ready && !input_service) {
-                            input_service = std::make_unique<mc203se::InputService>(
-                                +[](const uint8_t *p, size_t n) { return native_mouse_report(p, n) != 0; },
-                                mc203se::InputService::Options{.wake = +[] { CFRunLoopStop(CFRunLoopGetMain()); }});
+                        if (ready && !baseline_sent) {
                             const uint8_t released[8] = {};
-                            if (!native_mouse_report(released, sizeof(released))) reset_output();
+                            if (native_mouse_report(released, sizeof(released))) baseline_sent = true;
+                            else reset_output();
                         }
-                        output_ready = ready && input_service != nullptr;
-                        if (input_service && !input_service->poll()) reset_output();
+                        output_ready = ready && baseline_sent;
                     }
                     if (capture.reader) {
-                        capture.reader.inputService = input_service.get();
                         capture.reader.outputReady = output_ready;
                         [capture.reader arm];
                     }
                     state(notifications.sleeping ? "sleeping" : !notifications.matched ? "waiting-for-receiver" :
                         !capture.reader ? "acquiring" : !output_ready ? "waiting-for-backend" :
                         capture.reader.awaitingRelease ? "acquired" : "forwarding");
-                    // USB reads, device and power notifications and session
-                    // messages arrive through the run loop. Settled states only
-                    // need this loop for slow housekeeping.
+                    // USB reads and device and power notifications arrive
+                    // through the run loop. Settled states only need this
+                    // loop for slow housekeeping.
                     const bool settled = !strcmp(last_state, "forwarding") ||
                         !strcmp(last_state, "waiting-for-receiver") || !strcmp(last_state, "sleeping");
                     CFRunLoopRunInMode(kCFRunLoopDefaultMode, settled ? .1 : 1.0 / 120, false);

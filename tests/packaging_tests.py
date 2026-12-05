@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Packaging contracts and real shell helpers with fake launchd/process commands."""
 
-import json
 import os
 import plistlib
 import re
@@ -18,7 +17,6 @@ INSTALL_PATH = ROOT / "scripts/install.sh"
 UNINSTALL_PATH = ROOT / "scripts/uninstall.sh"
 STATUS_PATH = ROOT / "scripts/status.sh"
 SERVICE_PATH = ROOT / "scripts/service.sh"
-SESSION_PATH = ROOT / "scripts/session.sh"
 INSTALL = INSTALL_PATH.read_text()
 UNINSTALL = UNINSTALL_PATH.read_text()
 STATUS = STATUS_PATH.read_text()
@@ -77,68 +75,6 @@ class PackagingContracts(unittest.TestCase):
                 check=False,
             )
 
-    def test_bundle_signing_retries_and_tracks_signing_configuration(self):
-        # Use the real bundle recipe with a fixture executable and a failing
-        # signing authority. No project binaries are built or signed here.
-        with tempfile.TemporaryDirectory(prefix="mc203se-sign-retry-") as temporary:
-            directory = Path(temporary)
-            shutil.copyfile(ROOT / "Makefile", directory / "Makefile")
-            (directory / "build").mkdir()
-            (directory / "scripts/app").mkdir(parents=True)
-            shutil.copyfile(ROOT / "scripts/sign-app.sh", directory / "scripts/sign-app.sh")
-            binary = directory / "build/mc203se"
-            binary.write_text("unsigned fixture\n")
-            plist = directory / "scripts/app/Info.plist"
-            shutil.copyfile(ROOT / "scripts/app/Info.plist", plist)
-            for path in (binary, plist):
-                os.utime(path, (1, 1))
-            fake_bin = directory / "bin"
-            fake_bin.mkdir()
-            signer = fake_bin / "codesign"
-            signer.write_text('''#!/usr/bin/env python3
-import json, os, sys
-if "--force" in sys.argv:
-    with open(os.environ["SIGN_TRACE"], "a") as stream:
-        stream.write(json.dumps({"target": os.environ["MACOSX_DEPLOYMENT_TARGET"], "arguments": sys.argv[1:]}) + "\\n")
-    sys.exit(int(os.environ["SIGN_RESULT"]))
-sys.exit(0)
-''')
-            signer.chmod(0o755)
-            trace = directory / "sign-trace"
-            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}",
-                   "SIGN_TRACE": str(trace), "MACOSX_DEPLOYMENT_TARGET": "99.0"}
-            env.pop("MAKEFLAGS", None)
-            env.pop("MFLAGS", None)
-            target = "build/MC203SE.app/Contents/MacOS/mc203se"
-            command = ["make", "-o", "build/mc203se", target]
-            run = lambda result, *settings: subprocess.run(command + list(settings), cwd=directory,
-                env={**env, "SIGN_RESULT": str(result)}, capture_output=True, text=True)
-            failed = run(1)
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertFalse((directory / target).exists(), failed.stdout + failed.stderr)
-            retried = run(0)
-            self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
-            self.assertTrue((directory / target).exists())
-            calls = lambda: [json.loads(line) for line in trace.read_text().splitlines()]
-            self.assertEqual([call["target"] for call in calls()], ["13.0", "13.0"])
-            self.assertEqual(run(0).returncode, 0)
-            self.assertEqual(len(calls()), 3)  # Explicitly re-sign even without a compile.
-            certificate = "A" * 40
-            configured = run(0, "SIGNING_IDENTITY=" + certificate, "SIGNING_KEYCHAIN=/tmp/test keychain")
-            self.assertEqual(configured.returncode, 0, configured.stdout + configured.stderr)
-            arguments = calls()[-1]["arguments"]
-            self.assertEqual(arguments[arguments.index("--sign") + 1], certificate)
-            self.assertEqual(arguments[arguments.index("--keychain") + 1], "/tmp/test keychain")
-            self.assertEqual(arguments[arguments.index("--requirements") + 1],
-                '=designated => identifier "org.mc203se.input" and certificate leaf = H"' + certificate + '"')
-            rejected = run(1, "SIGNING_IDENTITY=" + certificate)
-            self.assertNotEqual(rejected.returncode, 0)
-            self.assertFalse((directory / target).exists())
-            self.assertEqual(calls()[-1]["arguments"][2], certificate)  # No ad-hoc fallback.
-            before = len(calls())
-            self.assertNotEqual(run(0, "SIGNING_IDENTITY=not-a-certificate").returncode, 0)
-            self.assertEqual(len(calls()), before)  # Reject before invoking signing authority.
-
     def test_actual_path_helpers_accept_private_readable_receipt_and_reject_unsafe_paths(self):
         helpers = extract_functions(INSTALL_PATH, ["fail", "path_exists", "root_directory", "root_file"])
         with tempfile.TemporaryDirectory() as temporary:
@@ -146,7 +82,7 @@ sys.exit(0)
             plain_dir = base / "safe-dir"
             plain_dir.mkdir()
             receipt = base / "install-state"
-            receipt.write_text("format=2\ndaemon_job_owned=no\nagent_bundle_owned=yes\n")
+            receipt.write_text("format=3\ndaemon_job_owned=no\n")
             receipt.chmod(0o644)
 
             self.assertEqual(self.run_shell(f"{helpers}\nroot_directory \"$TARGET\"", plain_dir).returncode, 0)
@@ -172,14 +108,14 @@ sys.exit(0)
 
     def test_install_and_uninstall_accept_only_current_receipts(self):
         install_reader = extract_functions(INSTALL_PATH, ["read_state"]) + '\nread_state'
-        uninstall_reader = UNINSTALL[UNINSTALL.index("state_lines="):UNINSTALL.index('for bundle in "$agent_app"')]
+        uninstall_reader = UNINSTALL[UNINSTALL.index("state_lines="):UNINSTALL.index('for path in "$binary" "$binary_new" "$binary_old" "$state_tmp"; do')]
         helpers = extract_functions(INSTALL_PATH, ["fail", "path_exists", "root_file"])
         with tempfile.TemporaryDirectory() as temporary:
             receipt = Path(temporary) / "install-state"
             for reader in (install_reader, uninstall_reader):
                 for ownership in ("yes", "no"):
                     with self.subTest(reader=reader, ownership=ownership):
-                        receipt.write_text(f"format=2\ndaemon_job_owned={ownership}\nagent_bundle_owned=yes\n")
+                        receipt.write_text(f"format=3\ndaemon_job_owned={ownership}\n")
                         result = self.run_shell(
                             f'{helpers}\nstate_file="$TARGET"\n{reader}\nprintf "%s" "$state_daemon_owned"',
                             receipt, mock_mode="644",
@@ -187,11 +123,10 @@ sys.exit(0)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(result.stdout, f"daemon_job_owned={ownership}")
                 for invalid in (
-                    "format=1\ndaemon_job_owned=yes\n",
-                    "format=2\ndaemon_job_owned=maybe\nagent_bundle_owned=yes\n",
-                    "format=2\ndaemon_job_owned=no\nagent_bundle_owned=no\n",
-                    "format=2\ndaemon_job_owned=no\n",
-                    "format=2\ndaemon_job_owned=no\nagent_bundle_owned=yes\nextra=value\n",
+                    "format=2\ndaemon_job_owned=yes\nagent_bundle_owned=yes\n",
+                    "format=3\ndaemon_job_owned=maybe\n",
+                    "format=3\n",
+                    "format=3\ndaemon_job_owned=no\nextra=value\n",
                 ):
                     with self.subTest(reader=reader, invalid=invalid):
                         receipt.write_text(invalid)
@@ -199,61 +134,6 @@ sys.exit(0)
                             f'{helpers}\nstate_file="$TARGET"\n{reader}', receipt, mock_mode="644",
                         )
                         self.assertNotEqual(result.returncode, 0)
-
-    def test_bundle_preflight_and_removal_enforce_exact_manifest_and_signature(self):
-        functions = extract_functions(INSTALL_PATH, ["fail", "path_exists", "root_directory", "root_file", "agent_bundle_paths", "agent_bundle_check", "agent_bundle_remove"])
-        with tempfile.TemporaryDirectory() as temporary:
-            app = Path(temporary) / "MC203SE.app"
-            (app / "Contents/MacOS").mkdir(parents=True)
-            (app / "Contents/_CodeSignature").mkdir()
-            executable = app / "Contents/MacOS/mc203se"
-            executable.write_text("#!/bin/sh\nexit 0\n")
-            executable.chmod(0o755)
-            with (app / "Contents/Info.plist").open("wb") as stream:
-                plistlib.dump({"CFBundleIdentifier": "org.mc203se.input", "CFBundleExecutable": "mc203se"}, stream)
-            (app / "Contents/_CodeSignature/CodeResources").write_text("fixture")
-            commands = {"codesign": '#!/bin/sh\n[ "$MOCK_SIGNATURE" = valid ]\n'}
-            body = f'{functions}\nagent_bundle_check "$TARGET" root'
-            self.assertEqual(self.run_shell(body, app, fake_commands=commands, extra_env={"MOCK_SIGNATURE": "valid"}).returncode, 0)
-            self.assertNotEqual(self.run_shell(body, app, fake_commands=commands, extra_env={"MOCK_SIGNATURE": "invalid"}).returncode, 0)
-            self.assertNotEqual(self.run_shell(body, app, fake_commands=commands, mock_uid="501", extra_env={"MOCK_SIGNATURE": "valid"}).returncode, 0)
-            extra = app / "unowned-data"
-            extra.write_text("preserve")
-            remove = f'{functions}\nagent_bundle_remove "$TARGET"'
-            self.assertNotEqual(self.run_shell(remove, app, fake_commands=commands, extra_env={"MOCK_SIGNATURE": "valid"}).returncode, 0)
-            self.assertTrue(extra.exists() and executable.exists())
-            extra.unlink()
-            original = executable.read_text()
-            executable.unlink()
-            executable.symlink_to(app / "Contents/Info.plist")
-            self.assertNotEqual(self.run_shell(body, app, fake_commands=commands, extra_env={"MOCK_SIGNATURE": "valid"}).returncode, 0)
-            executable.unlink()
-            executable.write_text(original)
-            executable.chmod(0o755)
-            result = self.run_shell(remove, app, fake_commands=commands, extra_env={"MOCK_SIGNATURE": "valid"})
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertFalse(app.exists())
-            # An owned interrupted staging copy is removable without executing
-            # or trusting a partial signature; unknown entries remain forbidden.
-            (app / "Contents/MacOS").mkdir(parents=True)
-            executable.write_text(original)
-            executable.chmod(0o755)
-            result = self.run_shell(remove, app, fake_commands=commands)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertFalse(app.exists())
-
-    def test_running_or_loaded_session_blocks_root_bundle_changes(self):
-        functions = extract_functions(INSTALL_PATH, ["fail", "agent_process_running", "agent_must_be_stopped"])
-        commands = {
-            "ps": '#!/bin/sh\nprintf "%s\\n" "$MOCK_PROCESSES"\n',
-            "launchctl": '#!/bin/sh\n[ "$MOCK_LOADED" = yes ]\n',
-        }
-        body = f'{functions}\nagent_binary=/installed/MC203SE.app/Contents/MacOS/mc203se\nagent_must_be_stopped'
-        for processes, loaded, expected in (("/installed/MC203SE.app/Contents/MacOS/mc203se --agent", "no", False),
-                                            ("other process", "yes", False), ("other process", "no", True)):
-            result = self.run_shell(body, "/", mock_uid="501", fake_commands=commands,
-                                    extra_env={"MOCK_PROCESSES": processes, "MOCK_LOADED": loaded})
-            self.assertEqual(result.returncode == 0, expected, result.stderr)
 
     def installer_fixture(self, directory):
         """Run the real installer against temporary files and fake OS authorities."""
@@ -274,35 +154,26 @@ sys.exit(0)
         service_socket = socket.socket(socket.AF_UNIX)
         service_socket.bind(str(daemon_socket))
         self.addCleanup(service_socket.close)
-        users = directory / "Users"
-        users.mkdir()
         for path in (INSTALL_PATH, UNINSTALL_PATH):
             source = path.read_text().replace("PATH=/usr/bin:/bin:/usr/sbin:/sbin", 'PATH="$TEST_PATH"')
             source = source.replace("/Library/Application Support/MC203SE", str(prefix))
             source = source.replace("/Library/LaunchDaemons", str(jobs))
             source = source.replace("/Library/Application Support/org.pqrs/Karabiner-DriverKit-VirtualHIDDevice/Applications/Karabiner-VirtualHIDDevice-Daemon.app", str(daemon_app))
             source = source.replace("/Library/Application Support/org.pqrs/tmp/rootonly/karabiner_virtual_hid_device_service.sock", str(daemon_socket))
-            source = source.replace("/Users/*", f"{users}/*")
             (scripts / path.name).write_text(source)
-        for name in ("service.sh", "signing-policy.sh"):
-            shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+        shutil.copyfile(SERVICE_PATH, scripts / "service.sh")
         for name, executable, arguments in (("org.mc203se.adapter", prefix / "mc203se-receiver", ["--run"]),
                                              ("org.mc203se.karabiner-daemon", daemon, [])):
             with (scripts / "launchd" / f"{name}.plist").open("wb") as stream:
                 plistlib.dump({"Label": name, "ProgramArguments": [str(executable), *arguments]}, stream)
-        app = project / "build/MC203SE.app"
-        (app / "Contents/MacOS").mkdir(parents=True)
-        (app / "Contents/_CodeSignature").mkdir()
-        (app / "Contents/MacOS/mc203se").write_text("candidate app\n")
-        (app / "Contents/MacOS/mc203se").chmod(0o755)
-        shutil.copyfile(ROOT / "scripts/app/Info.plist", app / "Contents/Info.plist")
-        (app / "Contents/_CodeSignature/CodeResources").write_text("fixture signature\n")
-        (project / "build/mc203se-receiver").write_text("candidate receiver\n")
+        candidate = project / "build/mc203se-receiver"
+        candidate.parent.mkdir()
+        candidate.write_text("candidate receiver\n")
         fake_bin = directory / "bin"
         fake_bin.mkdir()
         commands = {
             "id": '#!/bin/sh\necho 0\n',
-            "stat": f'#!/bin/sh\ncase "$2:$3" in %u:{users}/*) echo 501;; %u:*) echo 0;; %Lp:*) echo 755;; *) exit 2;; esac\n',
+            "stat": '#!/bin/sh\ncase "$2" in %u) echo 0;; %Lp) echo 755;; *) exit 2;; esac\n',
             "chown": '#!/bin/sh\nexit 0\n',
             "systemextensionsctl": '#!/bin/sh\necho "* * G43BCU2T37 org.pqrs.Karabiner-DriverKit-VirtualHIDDevice (1.8.0/1.8.0) [activated enabled]"\n',
             # The daemon runs when MOCK_DAEMON names it or a loaded daemon job
@@ -329,16 +200,7 @@ case "$1" in
 esac
 ''',
             "sleep": '#!/bin/sh\nexit 0\n',
-            "sudo": '#!/bin/sh\n[ "$1" = -u ] || exit 2\nshift 2\nexec "$@"\n',
-            "codesign": '''#!/usr/bin/python3
-import hashlib, sys
-from pathlib import Path
-if "-d" in sys.argv:
-    if "-r-" in sys.argv:
-        print('designated => identifier "org.mc203se.input" and certificate leaf = H"' + 'a' * 40 + '"')
-    else:
-        print("CDHash=" + hashlib.sha1((Path(sys.argv[-1]) / "Contents/MacOS/mc203se").read_bytes()).hexdigest())
-''',
+            "codesign": '#!/bin/sh\nexit 0\n',
             "install": '''#!/usr/bin/python3
 import os, subprocess, sys
 args = sys.argv[1:]
@@ -367,86 +229,62 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
         (state / "trace").write_text("")
         env = {**os.environ, "TEST_PATH": f"{fake_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
                "MOCK_DAEMON": str(daemon), "MOCK_STATE": str(state)}
-        return scripts / "install.sh", prefix, app, state, env
+        return scripts / "install.sh", prefix, candidate, state, env
 
     def test_fresh_install_staging_failure_is_retryable_without_an_install_receipt(self):
-        for failure, status in (({"MOCK_FAIL_COPY": "MC203SE.new.app/Contents/Info.plist"}, 73),
-                                ({"MOCK_FAIL_COPY": "mc203se-receiver.new"}, 73),
-                                ({"MOCK_FAIL_PUBLISH": "MC203SE.new.app"}, 74),
+        for failure, status in (({"MOCK_FAIL_COPY": "mc203se-receiver.new"}, 73),
                                 ({"MOCK_FAIL_PUBLISH": "mc203se-receiver.new"}, 74)):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
-                script, prefix, app, state, env = self.installer_fixture(Path(temporary))
+                script, prefix, candidate, state, env = self.installer_fixture(Path(temporary))
                 run = lambda **changes: subprocess.run(["/bin/sh", str(script), "--install"],
                     env={**env, **changes}, capture_output=True, text=True, timeout=15)
                 failed = run(**failure)
                 self.assertEqual(failed.returncode, status, failed.stdout + failed.stderr)
                 self.assertFalse((prefix / "install-state").exists())
-                self.assertFalse((prefix / "MC203SE.app").exists())
                 self.assertFalse((prefix / "mc203se-receiver").exists())
-                self.assertFalse((prefix / "MC203SE.new.app").exists())
                 self.assertFalse((prefix / "mc203se-receiver.new").exists())
                 self.assertEqual((state / "trace").read_text(), "")
                 retry = run()
                 self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
-                self.assertFalse((prefix / "MC203SE.previous.app").exists())
-                self.assertEqual((prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes(),
-                                 (app / "Contents/MacOS/mc203se").read_bytes())
-
-    def test_update_publish_failure_preserves_previous_app_and_allows_retry(self):
-        for publication in ("MC203SE.new.app", "mc203se-receiver.new"):
-            with self.subTest(publication=publication), tempfile.TemporaryDirectory() as temporary:
-                script, prefix, app, state, env = self.installer_fixture(Path(temporary))
-                run = lambda **changes: subprocess.run(["/bin/sh", str(script), "--install"],
-                    env={**env, **changes}, capture_output=True, text=True, timeout=15)
-                installed = run()
-                self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
-                self.assertFalse((prefix / "MC203SE.previous.app").exists())
-                previous = (prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes()
-                previous_receiver = (prefix / "mc203se-receiver").read_bytes()
-                previous_receipt = (prefix / "install-state").read_bytes()
-                (state / "trace").write_text("")
-                (app / "Contents/MacOS/mc203se").write_text("updated candidate app\n")
-                (app.parent / "mc203se-receiver").write_text("updated candidate receiver\n")
-                failed = run(MOCK_FAIL_PUBLISH=publication)
-                self.assertEqual(failed.returncode, 74, failed.stdout + failed.stderr)
-                self.assertEqual((prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes(), previous)
-                self.assertEqual((prefix / "mc203se-receiver").read_bytes(), previous_receiver)
-                self.assertEqual((prefix / "install-state").read_bytes(), previous_receipt)
-                # The previous receiver is restarted instead of staying unloaded.
-                self.assertEqual((state / "trace").read_text(),
-                                 "bootout org.mc203se.adapter\nbootstrap org.mc203se.adapter\n")
-                self.assertTrue((state / "jobs/org.mc203se.adapter").exists())
+                self.assertEqual((prefix / "mc203se-receiver").read_bytes(), candidate.read_bytes())
                 self.assert_no_install_leftovers(prefix)
-                retry = run()
-                self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
-                self.assertFalse((prefix / "MC203SE.previous.app").exists())
-                self.assertEqual((prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes(),
-                                 (app / "Contents/MacOS/mc203se").read_bytes())
-                self.assertEqual((prefix / "mc203se-receiver").read_bytes(),
-                                 (app.parent / "mc203se-receiver").read_bytes())
+
+    def test_update_publish_failure_preserves_previous_receiver_and_allows_retry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run, prefix, candidate, state, previous = self.installed_update(Path(temporary))
+            failed = run(MOCK_FAIL_PUBLISH="mc203se-receiver.new")
+            self.assertEqual(failed.returncode, 74, failed.stdout + failed.stderr)
+            for name, contents in previous.items():
+                self.assertEqual((prefix / name).read_bytes(), contents, name)
+            # The previous receiver is restarted instead of staying unloaded.
+            self.assertEqual((state / "trace").read_text(),
+                             "bootout org.mc203se.adapter\nbootstrap org.mc203se.adapter\n")
+            self.assertTrue((state / "jobs/org.mc203se.adapter").exists())
+            self.assert_no_install_leftovers(prefix)
+            retry = run()
+            self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+            self.assertEqual((prefix / "mc203se-receiver").read_bytes(), candidate.read_bytes())
+            self.assert_no_install_leftovers(prefix)
 
     def assert_no_install_leftovers(self, prefix):
-        for name in ("MC203SE.new.app", "MC203SE.previous.app", "mc203se-receiver.new",
-                     "mc203se-receiver.previous", "install-state.new"):
+        for name in ("mc203se-receiver.new", "mc203se-receiver.previous", "install-state.new"):
             self.assertFalse((prefix / name).exists(), name)
 
     def installed_update(self, directory):
         """Install once, then prepare a different candidate for an update."""
-        script, prefix, app, state, env = self.installer_fixture(directory)
+        script, prefix, candidate, state, env = self.installer_fixture(directory)
         run = lambda **changes: subprocess.run(["/bin/sh", str(script), *changes.pop("args", ["--install"])],
             env={**env, **changes}, capture_output=True, text=True, timeout=15)
         installed = run()
         self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
-        previous = {name: (prefix / name).read_bytes() for name in
-                    ("MC203SE.app/Contents/MacOS/mc203se", "mc203se-receiver", "install-state")}
+        previous = {name: (prefix / name).read_bytes() for name in ("mc203se-receiver", "install-state")}
         (state / "trace").write_text("")
-        (app / "Contents/MacOS/mc203se").write_text("updated candidate app\n")
-        (app.parent / "mc203se-receiver").write_text("updated candidate receiver\n")
-        return run, prefix, app, state, previous
+        candidate.write_text("updated candidate receiver\n")
+        return run, prefix, candidate, state, previous
 
-    def test_failure_after_publication_restores_both_artifacts_and_previous_receiver(self):
+    def test_failure_after_publication_restores_and_restarts_previous_receiver(self):
         with tempfile.TemporaryDirectory() as temporary:
-            run, prefix, app, state, previous = self.installed_update(Path(temporary))
+            run, prefix, candidate, state, previous = self.installed_update(Path(temporary))
             (state / "fail-org.mc203se.adapter").write_text("")
             failed = run()
             self.assertEqual(failed.returncode, 5, failed.stdout + failed.stderr)
@@ -458,12 +296,12 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
             self.assert_no_install_leftovers(prefix)
             retry = run()
             self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
-            self.assertEqual((prefix / "mc203se-receiver").read_bytes(), (app.parent / "mc203se-receiver").read_bytes())
+            self.assertEqual((prefix / "mc203se-receiver").read_bytes(), candidate.read_bytes())
             self.assert_no_install_leftovers(prefix)
 
     def test_daemon_readiness_failure_leaves_installed_receiver_running(self):
         with tempfile.TemporaryDirectory() as temporary:
-            run, prefix, app, state, previous = self.installed_update(Path(temporary))
+            run, prefix, candidate, state, previous = self.installed_update(Path(temporary))
             failed = run(MOCK_DAEMON="/not-running", MOCK_DAEMON_STALLS="yes")
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn("did not become ready", failed.stderr)
@@ -471,8 +309,7 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
             # ownership is recorded so uninstall can remove it.
             self.assertEqual((state / "trace").read_text(), "bootstrap org.mc203se.karabiner-daemon\n")
             self.assertTrue((state / "jobs/org.mc203se.adapter").exists())
-            for name in ("MC203SE.app/Contents/MacOS/mc203se", "mc203se-receiver"):
-                self.assertEqual((prefix / name).read_bytes(), previous[name], name)
+            self.assertEqual((prefix / "mc203se-receiver").read_bytes(), previous["mc203se-receiver"])
             self.assertIn("daemon_job_owned=yes", (prefix / "install-state").read_text())
             self.assert_no_install_leftovers(prefix)
 
@@ -480,7 +317,7 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
         external = "org.pqrs.service.daemon.Karabiner-VirtualHIDDevice-Daemon"
         for external_loaded in (False, True):
             with self.subTest(external_loaded=external_loaded), tempfile.TemporaryDirectory() as temporary:
-                script, prefix, app, state, env = self.installer_fixture(Path(temporary))
+                script, prefix, candidate, state, env = self.installer_fixture(Path(temporary))
                 if external_loaded:
                     (state / "jobs" / external).write_text(env["MOCK_DAEMON"])
                 run = lambda **changes: subprocess.run(["/bin/sh", str(script), "--install"],
@@ -499,163 +336,34 @@ sys.exit(subprocess.call(["/bin/mv", *sys.argv[1:]]))
 
     def test_interrupted_swap_is_recovered_by_the_next_install(self):
         with tempfile.TemporaryDirectory() as temporary:
-            run, prefix, app, state, previous = self.installed_update(Path(temporary))
-            (prefix / "MC203SE.app").rename(prefix / "MC203SE.previous.app")
+            run, prefix, candidate, state, previous = self.installed_update(Path(temporary))
             (prefix / "mc203se-receiver").rename(prefix / "mc203se-receiver.previous")
             checked = run(args=["--check"])
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
-            self.assertIn("interrupted update", checked.stdout)
-            self.assertFalse((prefix / "MC203SE.app").exists())  # --check changes nothing.
+            self.assertFalse((prefix / "mc203se-receiver").exists())  # --check changes nothing.
             installed = run()
             self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
-            self.assertEqual((prefix / "MC203SE.app/Contents/MacOS/mc203se").read_bytes(),
-                             (app / "Contents/MacOS/mc203se").read_bytes())
+            self.assertEqual((prefix / "mc203se-receiver").read_bytes(), candidate.read_bytes())
             self.assert_no_install_leftovers(prefix)
-            # Backups next to a complete installation are stale and removed.
-            shutil.copytree(prefix / "MC203SE.app", prefix / "MC203SE.previous.app")
+            # A backup next to a complete installation is stale and removed.
             shutil.copyfile(prefix / "mc203se-receiver", prefix / "mc203se-receiver.previous")
             self.assertEqual(run().returncode, 0)
             self.assert_no_install_leftovers(prefix)
 
-    def test_uninstall_removes_backups_stale_socket_and_logged_out_session_plists(self):
+    def test_uninstall_removes_receiver_backup_and_install_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            run, prefix, app, state, previous = self.installed_update(directory)
-            shutil.copytree(prefix / "MC203SE.app", prefix / "MC203SE.previous.app")
+            run, prefix, candidate, state, previous = self.installed_update(directory)
             shutil.copyfile(prefix / "mc203se-receiver", prefix / "mc203se-receiver.previous")
-            stale = socket.socket(socket.AF_UNIX)
-            stale.bind(str(prefix / "control.sock"))
-            stale.close()
-            agents = {}
-            for user, label in (("alice", "org.mc203se.input"), ("bob", "org.example.other")):
-                agents[user] = directory / "Users" / user / "Library/LaunchAgents/org.mc203se.input.plist"
-                agents[user].parent.mkdir(parents=True)
-                with agents[user].open("wb") as stream:
-                    plistlib.dump({"Label": label}, stream)
             uninstall = prefix.parent / "project/scripts/uninstall.sh"
             env = {**os.environ, "TEST_PATH": f"{directory / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin",
                    "MOCK_DAEMON": str(directory / "daemon.app/Contents/MacOS/Karabiner-VirtualHIDDevice-Daemon"),
                    "MOCK_STATE": str(state)}
             result = subprocess.run(["/bin/sh", str(uninstall)], env=env, capture_output=True, text=True, timeout=15)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((state / "trace").read_text(), "bootout org.mc203se.adapter\n")
             self.assertFalse(prefix.exists())
-            self.assertFalse(agents["alice"].exists())
-            self.assertTrue(agents["bob"].exists())
-
-    def session_fixture(self, directory):
-        """Execute the complete script in a temp home with fake OS authorities.
-
-        File operations are real; only id/stat/launchctl/ps/codesign/sleep are
-        replaced. No real GUI domain, root installation or TCC is changed.
-        """
-        scripts = directory / "project/scripts"
-        (scripts / "launchd").mkdir(parents=True)
-        shutil.copyfile(SERVICE_PATH, scripts / "service.sh")
-        home = directory / "home"
-        home.mkdir()
-        prefix = directory / "installed"
-        app = prefix / "MC203SE.app"
-        (app / "Contents/MacOS").mkdir(parents=True)
-        (app / "Contents/_CodeSignature").mkdir()
-        executable = app / "Contents/MacOS/mc203se"
-        executable.write_text("#!/bin/sh\nexit 0\n")
-        executable.chmod(0o755)
-        (app / "Contents/_CodeSignature/CodeResources").write_text("fixture")
-        with (app / "Contents/Info.plist").open("wb") as stream:
-            plistlib.dump({"CFBundleIdentifier": "org.mc203se.input", "CFBundleExecutable": "mc203se"}, stream)
-        source = SESSION_PATH.read_text().replace("PATH=/usr/bin:/bin:/usr/sbin:/sbin", 'PATH="$TEST_PATH"')
-        source = source.replace("/Library/Application Support/MC203SE", str(prefix))
-        (scripts / "session.sh").write_text(source)
-        template = (ROOT / "scripts/launchd/org.mc203se.input.plist").read_text().replace("/Library/Application Support/MC203SE", str(prefix))
-        (scripts / "launchd/org.mc203se.input.plist").write_text(template)
-        fake_bin = directory / "bin"
-        fake_bin.mkdir()
-        commands = {
-            "id": '#!/bin/sh\nprintf "501\\n"\n',
-            "stat": '#!/bin/sh\ncase "$2" in %u) case "$3" in "$HOME"|"$HOME/"*) echo 501;; *) echo 0;; esac;; %Lp) echo 755;; *) exit 2;; esac\n',
-            "codesign": '#!/bin/sh\n[ "${MOCK_SIGNATURE:-valid}" = valid ]\n',
-            "sleep": '#!/bin/sh\nexit 0\n',
-            "ps": '#!/bin/sh\ncase "$*" in *pid=,state=*) cat "$MOCK_STATE/pids";; *) cat "$MOCK_STATE/processes";; esac\n',
-            "launchctl": '''#!/bin/sh
-printf '%s %s\\n' "$1" "$2" >> "$MOCK_STATE/trace"
-case "$1" in
- print) [ -f "$MOCK_STATE/job" ] || exit 1; cat "$MOCK_STATE/job" ;;
- bootstrap) [ "$2" = gui/501 ] || exit 2
-   printf 'program = %s\\npid = 4242\\n' "$MOCK_BINARY" > "$MOCK_STATE/job"
-   printf '501 %s --agent\\n' "$MOCK_BINARY" > "$MOCK_STATE/processes"
-   printf '4242 S\\n777 S\\n' > "$MOCK_STATE/pids" ;;
- bootout) [ "$2" = gui/501/org.mc203se.input ] || exit 2
-   [ "${MOCK_STALL:-no}" != yes ] || exit 0
-   rm -f "$MOCK_STATE/job"
-   printf '501 unrelated\\n' > "$MOCK_STATE/processes"
-   printf '777 S\\n' > "$MOCK_STATE/pids" ;;
- *) exit 2 ;;
-esac
-''',
-        }
-        for name, content in commands.items():
-            path = fake_bin / name
-            path.write_text(content)
-            path.chmod(0o755)
-        state = directory / "state"
-        state.mkdir()
-        (state / "pids").write_text("777 S\n")
-        (state / "processes").write_text("501 unrelated\n")
-        (state / "trace").write_text("")
-        env = os.environ.copy()
-        env.update(HOME=str(home), TEST_PATH=f"{fake_bin}:/usr/bin:/bin:/usr/sbin:/sbin",
-                   MOCK_STATE=str(state), MOCK_BINARY=str(executable))
-        return scripts / "session.sh", home, state, env
-
-    def test_session_enable_disable_real_file_lifecycle_and_preserved_configuration(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            script, home, state, env = self.session_fixture(Path(temporary))
-            config = home / "Library/Application Support/MC203SE/config.yaml"
-            config.parent.mkdir(parents=True)
-            config.write_text("version: 1\n")
-            run = lambda action, **changes: subprocess.run(["/bin/sh", str(script), action], env={**env, **changes}, capture_output=True, text=True)
-            enabled = run("enable")
-            self.assertEqual(enabled.returncode, 0, enabled.stderr)
-            plist = home / "Library/LaunchAgents/org.mc203se.input.plist"
-            with plist.open("rb") as stream:
-                self.assertEqual(plistlib.load(stream)["ProgramArguments"], [env["MOCK_BINARY"], "--agent"])
-            self.assertEqual(run("enable").returncode, 0)
-            self.assertEqual((state / "trace").read_text().count("bootstrap "), 1)
-            stalled = run("disable", MOCK_STALL="yes")
-            self.assertNotEqual(stalled.returncode, 0)
-            self.assertTrue(plist.exists() and config.exists())
-            disabled = run("disable")
-            self.assertEqual(disabled.returncode, 0, disabled.stderr)
-            self.assertFalse(plist.exists())
-            self.assertEqual(config.read_text(), "version: 1\n")
-            trace = (state / "trace").read_text()
-            self.assertIn("bootout gui/501/org.mc203se.input", trace)
-            self.assertNotIn("bootstrap system", trace)
-
-    def test_session_rejects_foreign_plist_and_bad_signature_before_bootstrap(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            script, home, state, env = self.session_fixture(Path(temporary))
-            run = lambda action, **changes: subprocess.run(["/bin/sh", str(script), action], env={**env, **changes}, capture_output=True, text=True)
-            bad_signature = run("enable", MOCK_SIGNATURE="invalid")
-            self.assertNotEqual(bad_signature.returncode, 0)
-            self.assertNotIn("bootstrap", (state / "trace").read_text())
-            plist = home / "Library/LaunchAgents/org.mc203se.input.plist"
-            plist.parent.mkdir(parents=True)
-            with plist.open("wb") as stream:
-                plistlib.dump({"Label": "org.mc203se.input", "ProgramArguments": ["/unexpected/program", "--agent"]}, stream)
-            result = run("disable")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertTrue(plist.exists())
-            self.assertNotIn("bootout", (state / "trace").read_text())
-
-    def test_session_job_is_user_only_and_invokes_installed_bundle(self):
-        job = read_plist("org.mc203se.input.plist")
-        self.assertEqual(job["Label"], "org.mc203se.input")
-        self.assertEqual(job["ProgramArguments"], ["/Library/Application Support/MC203SE/MC203SE.app/Contents/MacOS/mc203se", "--agent"])
-        self.assertEqual(job["LimitLoadToSessionType"], "Aqua")
-        self.assertNotIn("UserName", job)
-        self.assertNotIn("Program", job)
-        self.assertNotIn("EnvironmentVariables", job)
+            self.assertEqual(list((directory / "jobs").iterdir()), [])
 
     def test_update_waits_for_job_and_previous_pid_to_exit(self):
         functions = '. "$SERVICE_HELPER"'
@@ -782,7 +490,7 @@ esac
                 ),
             }
             # Preserve the real caller's error gates and ownership condition.
-            stop_block = UNINSTALL[UNINSTALL.index("stop_job org.mc203se.adapter 20"):].split("\nagent_must_be_stopped\n", 1)[0]
+            stop_block = UNINSTALL[UNINSTALL.index("stop_job org.mc203se.adapter 20"):].split('\nrm -f "$adapter_job"', 1)[0]
             body = (
                 'set -eu\n. "$SERVICE_HELPER"\n'
                 'fail() { echo "$*" >&2; exit 1; }\n'
@@ -842,7 +550,6 @@ esac
         install_stop = INSTALL.index("stop_job org.mc203se.adapter 20")
         self.assertLess(INSTALL.index("wait_for_daemon_ready ||"), install_stop)
         self.assertLess(install_stop, INSTALL.index('write_state "$daemon_owned"', install_stop))
-        self.assertLess(install_stop, INSTALL.index('mv "$agent_app" "$agent_old"', install_stop))
         self.assertLess(install_stop, INSTALL.index('mv -f "$binary_new" "$binary"', install_stop))
         self.assertLess(UNINSTALL.index("stop_job org.mc203se.adapter 20"),
                         UNINSTALL.index("stop_job org.mc203se.karabiner-daemon 20"))
@@ -861,11 +568,10 @@ esac
         self.assertNotIn("StandardErrorPath", job)
         self.assertEqual(job["ProcessType"], "Interactive")
 
-    def test_service_jobs_restart_after_any_exit(self):
-        # Both binaries exit 0 on SIGTERM; an out-of-band kill must not leave
-        # the service down until the next boot or login. bootout still stops it.
-        for name in ("org.mc203se.adapter.plist", "org.mc203se.input.plist"):
-            self.assertIs(read_plist(name)["KeepAlive"], True, name)
+    def test_receiver_job_restarts_after_any_exit(self):
+        # The receiver exits 0 on SIGTERM; an out-of-band kill must not leave
+        # the service down until the next boot. bootout still stops it.
+        self.assertIs(read_plist("org.mc203se.adapter.plist")["KeepAlive"], True)
 
     def test_daemon_job_invokes_only_official_daemon_without_arguments(self):
         job = read_plist("org.mc203se.karabiner-daemon.plist")

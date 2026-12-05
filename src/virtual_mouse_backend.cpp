@@ -53,7 +53,7 @@ struct State {
   uint64_t reports = 0, packets = 0, split_reports = 0;
   uint64_t daemon_responses = 0, max_enqueue_ns = 0;
   unsigned max_fragments = 0;
-  mc203se::InputGate gate{255};
+  mc203se::InputGate gate;
 
   void fail_locked(const char *reason) {
     if (!failed) mc203se::log("BACKEND failed=%s", reason);
@@ -172,7 +172,7 @@ public:
       }
       const auto packet = split.packet(index);
       PointingReport report;
-      for (unsigned bit = 0; bit < 8; ++bit)
+      for (unsigned bit = 0; bit < 5; ++bit)
         if (packet.buttons & (1U << bit)) report.buttons.insert(uint8_t(bit + 1));
       report.x = uint8_t(packet.x);
       report.y = uint8_t(packet.y);
