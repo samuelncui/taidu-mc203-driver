@@ -423,16 +423,19 @@ static int run(double run_for) {
                     if (!notifications.matched && !notifications.arrivals.empty()) {
                         notifications.matched = notifications.arrivals.front(); notifications.arrivals.pop_front();
                     }
-                    // Only output is paused for sleep. A receiver published
-                    // during sleep or wake must still be acquired early.
-                    if (notifications.sleeping) {
+                    // The virtual mouse exists only while a receiver is
+                    // connected and the system is awake. USB acquisition never
+                    // waits for it: a receiver published during sleep or wake
+                    // must still be acquired early.
+                    const bool output_wanted = notifications.matched && !notifications.sleeping;
+                    if (!output_wanted) {
                         if (backend_started) reset_output();
                     } else if (capture.reader && capture.reader.outputFailed) {
                         capture.reader.outputFailed = NO; reset_output();
                     } else if (backend_started && native_mouse_failed()) reset_output();
                     capture.recover_pipe();
                     if (notifications.matched) capture.acquire(notifications.matched);
-                    if (!notifications.sleeping) {
+                    if (output_wanted) {
                         if (!backend_started && monotonic_time() >= reconnect_at) {
                             backend_started = native_mouse_start();
                             if (backend_started) raise_threads();
@@ -455,10 +458,11 @@ static int run(double run_for) {
                         capture.reader.awaitingRelease ? "acquired" : "forwarding");
                     // USB reads and device and power notifications arrive
                     // through the run loop. Settled states only need this
-                    // loop for slow housekeeping.
-                    const bool settled = !strcmp(last_state, "forwarding") ||
-                        !strcmp(last_state, "waiting-for-receiver") || !strcmp(last_state, "sleeping");
-                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, settled ? .1 : 1.0 / 120, false);
+                    // loop for slow housekeeping, and without a receiver
+                    // there is nothing to check until a notification.
+                    const bool settled = !strcmp(last_state, "forwarding") || !strcmp(last_state, "sleeping");
+                    CFRunLoopRunInMode(kCFRunLoopDefaultMode,
+                        !notifications.matched ? 1 : settled ? .1 : 1.0 / 120, false);
                 } @catch (NSException *exception) {
                     mc203se::log("USB_EXCEPTION name=%s", exception.name.UTF8String);
                     reset_output();

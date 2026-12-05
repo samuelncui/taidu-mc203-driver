@@ -58,8 +58,9 @@ and the side buttons in a browser. The DPI switch is hardware-only.
 The adapter provides none of these. They come from a separately installed mouse
 utility, which must accept the Karabiner virtual mouse; see
 [buttons, gestures and scrolling](getting-started.md#buttons-gestures-and-scrolling).
-The virtual mouse exists only while the output service is connected, so the
-utility has to reattach after sleep and after the receiver is reinserted.
+The virtual mouse exists only while the receiver is connected and the Mac is
+awake, so the utility has to reattach after sleep and after the receiver is
+reinserted.
 
 ## Report a problem
 
