@@ -1,55 +1,18 @@
 # Validation and remaining acceptance
 
-The project is unreleased. The latest installed version is **0.2.21 / build 23** on macOS 27.2.1. On 2026-12-02 the user confirmed that the rear-side drag switches Spaces again with the macOS 27 Dock gesture format (0.2.17 moved the pointer but not the desktop). It requires only interface 0 when native HID has taken the others and wakes on interface publication. 0.2.16 stalled for 10 s on a macOS 27.2.1 hot-plug where native HID held interface 1 while the receiver held interface 0; a second insertion lost all interfaces and needed a replug. On 2026-12-02 one hot-plug under 0.2.17 acquired all three interfaces early (`nativeKept=0`) and the user confirmed movement and both main buttons. The interface-0-only path, sleep and boot insertion on macOS 27 remain unaccepted.
+The project is unreleased. Through 0.2.21 the adapter also ran a per-user session helper for gestures, button remapping and smooth scrolling. On 2026-12-04, under 0.2.21 with a forwarding-only policy, the user confirmed that Mac Mouse Fix 2.2.6 with [one extra device match](design.md#gestures-and-scrolling) handles the side-button gestures, and the helper was removed on 2026-12-05. The forwarding-only build has not been installed yet. Older records below mention Accessibility, signing identity, YAML policy and gesture checks; those belong to the removed helper and stay only where they describe the receiver. Builds are no longer numbered; new records cite the source revision.
 
-The shipped [default policy](../config/default.yaml) uses receiver motion, rear-side Back and front-side Forward. The user's tested active policy is separate: `system_pointer`, `pointer_scale: 0.95`, rear-side click Mission Control, rear-side drag Mission Control/Spaces, middle native passthrough and front-side Forward. Do not describe that active policy as the shipped default.
+The latest physical acceptance of the receiver path is 0.2.21 / build 23 on macOS 27.2.1. It requires only interface 0 when native HID has taken the others and wakes on interface publication. 0.2.16 stalled for 10 s on a macOS 27.2.1 hot-plug where native HID held interface 1 while the receiver held interface 0; a second insertion lost all interfaces and needed a replug. On 2026-12-02 one hot-plug under 0.2.17 acquired all three interfaces early (`nativeKept=0`) and the user confirmed movement and both main buttons. The interface-0-only path, sleep and boot insertion on macOS 27 remain unaccepted.
 
 ## Repeatable evidence
 
-`make -j4 check` builds with warnings as errors and runs the maintained C++/Objective-C++ and Python suites, Clang analysis, shell syntax and plist checks. It does not open the receiver, install services, request permission or post input. The gate covered report splitting and transport bounds; configuration combinations and balanced native mappings; source attribution, raw/CG ordering and pending-edge cleanup; authenticated IPC, prepare/commit and recovery; MMF-derived scroll/effect output; and inert installer/signature rollback fixtures. The regressions for CG-first native history and installation publication failed before their respective fixes. The default gate skips the optional native Keychain signing smoke described in [development](development.md).
+`make -j4 check` builds with warnings as errors and runs the maintained C++/Objective-C++ and Python suites, Clang analysis, shell syntax and plist checks. It does not open the receiver, install services or post input. The gate covers report splitting and transport bounds, the production owner loop with inert USB, registry, power and output, and inert installer rollback fixtures.
 
-Physical acceptance on this MC203SE in 2.4 GHz mode covers ordinary five-button input, hold/drag, double-click, wheel, one native front/middle swap, representative enhanced scrolling and modifier behavior, representative desktop/navigation/media actions, and system-pointer continuous gestures in both axes. Rear-side gesture and click acceptance was repeated on 0.2.13 after physical reinsertion. Earlier action observations are reused where their implementation has not changed; they do not mean every trigger/action pair was physically tested. Event dispatch alone is not application behavior.
-
-Responsiveness checks covered removal of synchronous tap-state polling from the input thread; a later read-only sample did not show that stack, and a short physical check felt normal. The source-attribution regression reproduces the former native CG-first/HID-late cache failure with 40 inert clicks and passes after the fix. Neither an inert regression nor the sample measures USB-to-application latency or proves every intermittent stall is gone. Extended use remains unverified.
+Physical acceptance on this MC203SE in 2.4 GHz mode covers ordinary five-button input, hold/drag, double-click and wheel. Extended use remains unverified.
 
 On 2026-12-03 a 7.6 h forwarding interval under 0.2.19 (3.66 million reports) logged `maxEnqueueUs=36574` and `pendingHighWater=35` while every input-path thread of the receiver and session ran at priority 31. A second interval on 2026-12-04 (8.8 h, 2.63 million reports) logged `maxEnqueueUs=61661` and `pendingHighWater=26`. 0.2.20, installed 2026-12-04, raised only the two main threads to 37 (`ps -M`); the transport's library threads stayed at 31. A throwaway `Interactive` launchd job had appeared to show inheritance, but only because the creating thread was joining the new one; the same kind of job confirmed that a precedence of +6 moves an unjoined `std::thread` from 31 to 37, leaves dispatch worker threads unchanged, and that `Nice -10` changes nothing. When idle under 0.2.20, each of the two processes polled at 120 Hz (about 1% of a core and 680 context switches per second each, sampled 2026-12-04). 0.2.21, installed 2026-12-04, raises the library threads and slows both idle loops: `ps -M` showed the receiver's main thread, both transport threads and the session's main thread at 37, and the quietest 2 s window had 78 (receiver) and 63 (session) context switches per second at 0.0% CPU. Dispatch worker threads that hand USB completions and socket events to the main queue still alternate between 31 and 37. Status reported `forwarding` with active enhancements after reinsertion; gestures under 0.2.21 and its effect on stalls under load are not yet accepted.
 
-`make benchmark` covers production service, local IPC and native report splitting into a fake sink. It excludes USB, the official daemon, CG processing and application delivery. Read-only probes in `tools/` can inspect bounded virtual-HID/button and gesture evidence; `live-action-probe` is opt-in and posts real output. Keep personal captures and raw input logs private. Diagnostic results should name the build, command, mode, input source and observable boundary.
-
-## Virtual-device recovery in 0.2.9
-
-On 2026-10-23, the 0.2.8 session remained running with Accessibility granted and
-receiver forwarding, but reported `Virtual pointing button device was removed`.
-A backend restart had recreated the virtual mouse; the session retained a
-permanent action-failure latch while reproposing its saved configuration.
-Restarting only the user helper restored active enhancements with the same
-configuration and permission, without reinserting the receiver.
-
-The 0.2.9 / build 11 fix treats selected-device/service loss as a lifecycle
-boundary, cancels before withdrawing readiness, and reselects through the same
-uniqueness checks. Foreign removal no longer discards in-flight target evidence.
-Three regressions failed before their fixes: the session stayed unready after
-replacement, foreign unplug lost an exact marker identity, and a successful
-null iterator was passed to iterator APIs. Final `make -j4 check` passed on
-2026-10-23, including pointer/session regressions, all maintained suites, static
-analysis, packaging and signing fixtures. The optional native Keychain smoke
-remains skipped by the default gate. Candidate signing identity continuity with
-the installed app was separately verified.
-
-The pointer tests use real recognition with inert registry/HID/CG boundaries;
-the session tests use real polling/IPC and fake OS output. They cover receiver
-reconnection, immediate replacement, cancellation, eight registry-result cases,
-foreign input and stale evidence. They do not establish real USB-to-application
-latency or exhaustive physical sleep/wake recovery.
-
-The tested 0.2.9 artifact was installed on 2026-10-23 and its installed code
-hash and certificate-pinned identity matched the candidate. The existing
-Accessibility grant and active configuration were retained. After one receiver
-reinsertion, status reported forwarding, active enhancements and no error; the
-user confirmed basic input, rear-side Mission Control click and continuous
-gestures in both axes with stop/hold behavior. Live device-removal fault injection
-was not performed; automatic recovery is verified at the inert test boundary.
-The temporary installer copy was removed after verification.
+On 2026-12-05, after about 15 h in `waiting-for-receiver` under 0.2.21 (receiver unplugged), two 10 s samples showed the receiver at 0.3–0.4% of a core with about 68 context switches per second, the session helper at 0.4% with about 60, and the Karabiner daemon at 0.2%.
 
 ## Receiver interruption and reacquisition in 0.2.10
 
@@ -126,38 +89,6 @@ and continuous dragging all worked. Final status remained forwarding with active
 enhancements, unchanged configuration and no error. This validates one real
 reconnection and the resulting application behavior; repeated hotplug and
 sleep/wake reliability remain unverified.
-
-## Explicit retry after a failed configuration update
-
-The whole-repository review of `573f836` reproduced an input/action failure while
-a new configuration was pending: failure withdrew readiness, but apply rejected
-every replacement before clearing that failure. The fix allows explicit retry
-only for a failed update (or the already-supported initial configuration wait).
-It validates first and reuses control-channel disconnect/reconnect to discard the
-receiver's obsolete handshake. It does not restart USB capture or automatically
-resume effects; normal release/idle and commit gates remain required.
-
-The new Session/IPC regression failed on the previous implementation. It covers
-input failure before prepare and action failure while awaiting effect idle, retry
-of the same proposal or the old policy, rejection of a healthy concurrent update,
-invalid retry preserving the failed proposal, and saving only after activation.
-Session and receiver-service tests pass with inert OS output. The final full
-`make -j4 check` passed on 2026-10-23, including static analysis and installation/
-signing fixtures; the optional native Keychain smoke was skipped. The expected
-failing regression's private fixture was removed. The separate anonymous-marker
-release review finding is excluded by the user's explicit
-decision and is unchanged.
-
-The fix from `5a223ef` was packaged and installed as **0.2.12 / build 14** on
-2026-10-23. Only version metadata changed after the full gate; packaging rebuilt,
-plist validation and certificate continuity checks passed. Installed bytes matched
-the candidate, and the saved policy and Accessibility grant were preserved. After
-one fresh insertion, runtime showed all three interfaces held, no native HID
-binding, forwarding, active enhancements and no error. Button, movement, drag
-and wheel observations were present. The private installer staging and publication
-backups were removed. No live action failure was injected; P2 recovery remains
-verified by the automated Session/IPC regression. The prior 0.2.11 physical action
-acceptance is reused for unchanged input/effect behavior.
 
 ## Persistent receiver and automatic recovery in 0.2.13
 
@@ -247,28 +178,10 @@ No physical reproduction of the entire multi-sleep sequence was requested. The
 seize probe and installation staging were removed. A process sampling attempt
 was denied for insufficient root privileges and provided no diagnostic evidence.
 
-## Documentation review
-
-On 2026-10-23, separate new, empty-context agents reviewed the complete user and
-developer reading paths. The user review covered both READMEs, all `docs/`
-guides, every shipped YAML example and shared entrypoints/notices. The developer
-review covered CONTRIBUTING, all `.agents/` documents, legal/provenance notices
-and the reusable review skill, with implementation spot checks. Its signing
-wording finding was corrected: identity continuity and publication hash checks
-are different checks. The integrated review status was then updated here.
-
-Documentation-only verification checked 116 local links/fragments, validated
-14 complete YAML examples through the existing offline CLI, and syntax-checked
-27 shell snippets without executing them. The shared `audience-doc-review` skill
-passed structural validation and an isolated end-to-end trial with two fresh
-reviewers. Documentation delivery is complete; the trial and these checks do
-not replace runtime acceptance. That documentation-only update did not rerun
-the full build gate or modify the installed services, permissions or active configuration.
-
 ## Work before release
 
-1. **Stability and lifecycle:** observe extended use, sleep/wake, login with an already-connected receiver and display changes. Check basic input, effects, recovery/replug needs, stuck buttons and permission continuity. One same-process physical reconnection passed. Late Capture/configuration alone did not restore buttons; recovery without physical reinsertion remains unresolved.
-2. **Orthogonal input acceptance:** on a selected button, check click multiplicity, hold/drag, one keyboard modifier, an ordered mouse chord, independently configured directions and cancellation. Verify intended output and absence of duplicate action, then restore the active policy. Check button and wheel isolation with another pointing device; held-interval global movement is the documented `system_pointer` exception.
+1. **Forwarding-only build:** install it, then accept clicks, hold/drag, wheel and the Mac Mouse Fix gestures, watch for a gesture that falls back to a plain button 4/5 click, and compare `maxEnqueueUs` and `pendingHighWater` under load with the records above.
+2. **Stability and lifecycle:** observe extended use, sleep/wake and login with an already-connected receiver. Check basic input, recovery/replug needs and stuck buttons. One same-process physical reconnection passed. Late Capture/configuration alone did not restore buttons; recovery without physical reinsertion remains unresolved.
 3. **Release gate:** run remote CI and check the macOS/hardware targets proposed for release. Local checks do not certify remote CI, notarization or untested targets.
 
 DPI-key remapping, wired adaptation and firmware repair are optional research, not current release requirements. The supported profile is 2.4 GHz; Bluetooth is outside it. See [device profile](device-profile.md) for the limits of the protocol and DPI evidence.

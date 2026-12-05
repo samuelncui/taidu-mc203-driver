@@ -16,13 +16,3 @@ licenses before distributing binaries.
 The separately installed official Karabiner package provides its signed daemon
 and DriverKit extension. This repository does not redistribute or modify that
 package and is not affiliated with its maintainers.
-
-The runtime's MIT-derived action and scrolling strategies have their notice in
-[`effects-MIT.txt`](compat/mac-mouse-fix/effects-MIT.txt) and detailed
-[provenance](.agents/mmf-provenance.md). The separately marked
-GPL `TouchSimulator.m` implementation is not included.
-
-`deps/libyaml` contains an unmodified parser subset of libyaml 0.2.5, under MIT.
-Its [license](deps/libyaml/LICENSE) and [source archive checksum](deps/libyaml/README.md)
-are retained. It is compiled into the config loader; no system YAML installation
-is required.

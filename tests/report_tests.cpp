@@ -76,19 +76,6 @@ int main() {
   gate.convert(input.data(), input.size(), split);
   check(split.packet(0).x == 64 && split.packet(1).x == 64 && split.packet(0).y == -64,
         "balanced 128 motion regression");
-  mc203se::InputGate output_gate{255};
-  input = frame(224, 0, 0);
-  check(output_gate.convert(input.data(), 8, split) == mc203se::FrameResult::send,
-        "conversion accepts initial marker holds");
-  verify(split, 224, 0, 0, 0, 0, 1);
-  for (unsigned buttons = 32; buttons <= 255; ++buttons) {
-    input = frame(buttons, 128, -128, 1, -1);
-    check(output_gate.convert(input.data(), 8, split) == mc203se::FrameResult::send, "internal marker masks accepted");
-    verify(split, buttons, 128, -128, 1, -1, 2);
-  }
-  input = frame(256, 0, 0);
-  check(output_gate.convert(input.data(), 8, split) == mc203se::FrameResult::invalid,
-        "internal output still rejects high-byte reserved bits");
   for (unsigned mask : {32U, 256U, 0x8000U}) {
     mc203se::InputGate invalid;
     input = frame(mask, 0, 0);

@@ -1,5 +1,4 @@
 /build/
-.local-signing.mk
 .DS_Store
 *.pcap
 *.pcapng

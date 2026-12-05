@@ -102,13 +102,14 @@ int main() {
     auto state = connected();
     Session session(state, wire.sender());
     session.initialize(); wire.respond(0); ready(state);
-    check(report(session, frame(0)), "marker transport accepts zero input"); wire.respond(1);
-    check(report(session, frame(255, 128)), "internal native and marker buttons submit");
+    check(report(session, frame(0)), "button test accepts zero input"); wire.respond(1);
+    check(report(session, frame(31, 128)), "all five buttons submit");
     uint32_t buttons = 0;
     std::memcpy(&buttons, wire.sent[2].bytes.data() + 3, 4);
-    check(buttons == 255, "official pointing report preserves native and marker bits");
+    check(buttons == 31, "official pointing report preserves the five buttons");
     std::memcpy(&buttons, wire.sent[3].bytes.data() + 3, 4);
-    check(buttons == 255, "split motion fragments retain all markers");
+    check(buttons == 31, "split motion fragments retain all buttons");
+    check(!report(session, frame(32)) && state->failed, "a sixth button fails the session");
     session.close(std::chrono::milliseconds(0));
   }
   {
