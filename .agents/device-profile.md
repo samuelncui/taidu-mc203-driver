@@ -16,6 +16,22 @@ Endpoint `0x81` on interface 0 emits eight bytes: little-endian button mask at 0
 
 The receiver requires interface 0, opens the other two when native HID has not taken them, and reads only mouse endpoint `0x81`. Whether native HID's requests to interface 1 affect buttons is untested; on macOS 27.2.1 (2026-12-02) a hot-plug where native HID took only interface 1 previously stalled acquisition, because native matching stayed busy while interface 0 was held. It waits for button release at a new output interval and discards malformed or unsupported-bit frames without ending the service. VID/PID matching is not cryptographic device authentication; the descriptor's 16-bit declaration alone does not justify assigning functions to additional physical bits.
 
+## Host comparison: Windows does not trigger the fault
+
+Three USBPcap traces of the **wired** mouse (`A8A4:2255`, product string `MC203SE`) show working buttons on Windows: 2,122 eight-byte reports carry `0x01`, `0x02`, `0x04` and `0x08` in byte 0 as press/release pairs. The only HID class requests in those traces are three `SET_IDLE` calls. Windows never sends `SET_PROTOCOL`, and the vendor channels (32-byte `0x0A`, 61-byte `0xAB`, 63-byte `0xF0`) carry no traffic at all. The receiver (`A8A5:2255`) was not captured on Windows, so the receiver comparison is still missing. Together with the controlled trigger above, this places the fault in how the device's firmware handles `SET_PROTOCOL(1)` rather than in the cable or the buttons.
+
+## Firmware platform and update paths
+
+- VID `A8A4`/`A8A5` is a design-house ID, not a silicon vendor ID; Linux calls it `YJXCHIP`, and the same IDs cover several white-label brands. The likely MCU is a Frequen FR2012C (Cortex-M3, 256/512 KB on-die flash, SWD on PC6/PC7) with an Instant S203 sensor. This is inferred from public material and needs a board inspection to confirm.
+- The vendor channel is the platform's configuration protocol: report `0xF0`, 63 bytes, frames starting `F0 CMD`, with commands to read the configuration area, write configuration and write macros. It addresses a fixed configuration region; it has no flash read command.
+- The platform's web driver implements an HID OTA: report id 0 or 11, commands 1 = base address, 2 = firmware version, 3 = erase a 4 KB sector, 5 = write 54-byte chunks, then reboot. It is write-only. It is the only way to flash this device without SWD, and it needs an image for this exact model.
+- No public MC203SE firmware image was found. The desktop client (1.3.1) is a Tauri configuration tool with no update path, and the platform's firmware directory cannot be listed anonymously.
+- Consequence: reading this device's own flash needs the case opened and SWD. Whether the die has read protection, and whether SWD is exposed on pads, is unknown.
+
+## Candidate patch
+
+Interface 0 declares a boot mouse (`09 04 00 00 02 03 01 02 00`, subclass 1, protocol 2), which is what makes macOS issue `SET_PROTOCOL(1)`. Changing subclass and protocol to `00 00` removes that declaration; whether macOS then stops sending the request is unverified. The alternative is to repair the firmware's `SET_PROTOCOL` handling. Both changes are small, but either needs readable flash first.
+
 ## DPI investigation boundary
 
 The inspected MC203SE 1.3.1 vendor profile exposes five configurable keys. Its mapping write template fixes the sixth action slot to `21 55 00 00` (DPI Loop +), and its UI has no DPI-key remapping control. A state notification reports a DPI index, not verified press/release edges. The vendor installer was extracted as data; no vendor executable was run, and no installer, serial or capture is included here.
