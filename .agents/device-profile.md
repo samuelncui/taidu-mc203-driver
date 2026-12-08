@@ -28,6 +28,10 @@ Three USBPcap traces of the **wired** mouse (`A8A4:2255`, product string `MC203S
 - No public MC203SE firmware image was found. The desktop client (1.3.1) is a Tauri configuration tool with no update path, and the platform's firmware directory cannot be listed anonymously.
 - Consequence: reading this device's own flash needs the case opened and SWD. Whether the die has read protection, and whether SWD is exposed on pads, is unknown.
 
+## Sibling image sample
+
+One public firmware image from the same platform was analysed (`AJAZZ T520`, sensor P3395, image built 2025-08-30, labelled V2.2.5). The whole USB descriptor block is stored verbatim in flash at `0x2155f`: configuration, the three interfaces, the HID descriptors, the endpoints and the string descriptors (`YJX-CHIP`, serial `URL-260309V225`). Interface 0 reads `09 04 00 00 01 03 01 02 00`, so this newer platform build still declares a boot mouse. Images also carry model, sensor and web-driver strings, so an image from another model cannot be substituted. The image header and its checksum location are still unidentified.
+
 ## Candidate patch
 
 Interface 0 declares a boot mouse (`09 04 00 00 02 03 01 02 00`, subclass 1, protocol 2), which is what makes macOS issue `SET_PROTOCOL(1)`. Changing subclass and protocol to `00 00` removes that declaration; whether macOS then stops sending the request is unverified. The alternative is to repair the firmware's `SET_PROTOCOL` handling. Both changes are small, but either needs readable flash first.
