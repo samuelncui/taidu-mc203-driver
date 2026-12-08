@@ -28,6 +28,10 @@ Three USBPcap traces of the **wired** mouse (`A8A4:2255`, product string `MC203S
 - No public MC203SE firmware image was found. The desktop client (1.3.1) is a Tauri configuration tool with no update path, and the platform's firmware directory cannot be listed anonymously.
 - Consequence: reading this device's own flash needs the case opened and SWD. Whether the die has read protection, and whether SWD is exposed on pads, is unknown.
 
+## Vendor channel probe on the wired device
+
+On 2026-12-08 the wired mouse (`A8A4:2255`) was probed through its vendor collections while macOS had it bound. One frame on the 61-byte `0xAB` collection (`cmd 1`) was accepted by the driver and produced no input report. On the 63-byte `0xF0` collection the documented platform commands were sent (handshake `0x52`, battery/status `0x30`, memory read `0x08` and `0x0E` at `0x0ba5`, plus reads at `0x0000` and `0x2000`) with the checksum over the frame tail and with the legacy checksum, and with both mouse and combo device codes; no input report arrived for any of them within 1.2-3 s. Either this firmware does not answer the configuration protocol on the wired link, or macOS did not put the interrupt OUT reports on the wire. The receiver, which is the platform SDK's default target, cannot be probed while the adapter holds its interfaces. The 63-byte channel addresses a 16-bit configuration window, so even a working channel would not expose code flash.
+
 ## Sibling image sample
 
 One public firmware image from the same platform was analysed (`AJAZZ T520`, sensor P3395, image built 2025-08-30, labelled V2.2.5). The whole USB descriptor block is stored verbatim in flash at `0x2155f`: configuration, the three interfaces, the HID descriptors, the endpoints and the string descriptors (`YJX-CHIP`, serial `URL-260309V225`). Interface 0 reads `09 04 00 00 01 03 01 02 00`, so this newer platform build still declares a boot mouse. Images also carry model, sensor and web-driver strings, so an image from another model cannot be substituted. The image header and its checksum location are still unidentified.
