@@ -18,7 +18,7 @@ On 2026-12-07 under revision `2b2f597` (M3 Pro, load average about 5), a throwaw
 
 On 2026-12-16 the same observer measured about 125 Hz instead: 60 s through an HID Remapper board (which declares 1 ms polling to the Mac and polls the receiver every 1 ms) and 30 s of fast movement with the receiver connected directly under revision `2b2f597`. Both paths had report gaps clustered at 7–8 ms and 10 ms, so the board added no visible irregularity; the receiver itself was reporting more slowly than on 2026-12-07. After the user charged the mouse, a further 30 s direct measurement still showed about 128 Hz with the same gap clusters, so battery state is an unlikely cause. The cause (mouse report-rate setting or an earlier vendor-channel write) is not established. Raw captures were deleted.
 
-Also on 2026-12-16 the user chose the HID Remapper board over this adapter and the adapter was removed with its own uninstaller: both launchd jobs, the binary and the receipt are gone. The official Karabiner driver and the patched Mac Mouse Fix remain installed; the latter also matches the board, which reports a USB mouse.
+Also on 2026-12-16 the user chose the HID Remapper board over this adapter and the adapter was removed with its own uninstaller: both launchd jobs, the binary and the receipt are gone. The same day the official Karabiner driver package was removed with its own uninstall scripts (extension deactivation completes at the next restart), and the patched Mac Mouse Fix was replaced by the official notarized 2.2.6, the latest free release, with its configuration preserved; the board reports a USB mouse, which the official matching accepts.
 
 ## Receiver interruption and reacquisition in 0.2.10
 
