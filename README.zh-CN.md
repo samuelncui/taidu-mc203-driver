@@ -2,6 +2,12 @@
 
 [English](README.md)
 
+> **状态：已存档。** 作者现在改用硬件转发器：在接收器和 Mac 之间接一块刷了
+> [HID Remapper](https://github.com/jfedor2/hid-remapper) 的 Waveshare RP2350-USB-A 板子。
+> HID Remapper 枚举接收器时不发 `SET_PROTOCOL`（接收器收到这个请求后就不再报告按键），
+> 所以五个按键用 macOS 自带的 HID 驱动就能正常工作，Mac Mouse Fix 也会把板子当成普通 USB 鼠标识别。
+> 本仓库保留下来，记录软件方案和 [`.agents/`](.agents/README.md) 里的设备证据。
+
 让 **MC203SE 的 2.4G USB 接收器**在 macOS 上正常使用。这是独立的实验性项目：
 程序自己读取接收器，通过带官方签名的 Karabiner VirtualHIDDevice 驱动转发移动、滚轮和五个按键，
 不刷固件，也不修改鼠标中保存的按键设置。
