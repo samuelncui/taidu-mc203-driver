@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-> **Status: archived.** The author now uses a hardware forwarder instead: a
+> **Status: archived.** A hardware forwarder is an alternative: a
 > Waveshare RP2350-USB-A board running
 > [HID Remapper](https://github.com/jfedor2/hid-remapper), plugged in between
 > the receiver and the Mac. HID Remapper enumerates the receiver without

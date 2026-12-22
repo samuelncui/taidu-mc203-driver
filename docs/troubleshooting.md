@@ -37,8 +37,8 @@ the receiver once and check a real click. This is expected after a restart with
 FileVault: the login screen uses the receiver before the service can start, and
 only reinsertion (not a software USB reset) clears that state. Plugging the
 receiver in after login avoids it. Late acquisition of a receiver already
-initialized by macOS did not restore buttons in the recorded trial; physical
-reinsertion was still needed. If that does not help, report the status and what
+initialized by macOS does not restore buttons; physical reinsertion is needed.
+If that does not help, report the status and what
 happened before the failure instead of repeatedly unplugging.
 
 If forwarding never starts, retain the service's reported reason rather than

@@ -28,7 +28,7 @@ and `build/mc203se-receiver`. Verify byte identity and invoke
 `scripts/install.sh` there. Remove the staging directory after verification; no
 Documents or TCC permission change is needed for this installation path.
 
-Pure tests and observed device behavior are different evidence levels. Use [validation](validation.md) for the current state. [`button-probe`](../tools/button_probe.cpp) is a read-only observer of the virtual mouse's button transitions. Do not run two receiver owners. Keep raw input logs, serial numbers and personal captures out of issues and commits.
+Pure tests and observed device behavior are different evidence levels. Use [validation](validation.md) for the checks, verified scope and limitations. [`button-probe`](../tools/button_probe.cpp) is a read-only observer of the virtual mouse's button transitions. Do not run two receiver owners. Keep raw input logs, serial numbers and personal captures out of issues and commits.
 
 ## Documentation changes
 
@@ -37,9 +37,8 @@ User guides live in `docs/`; design, conventions and validation evidence live in
 stay in their standard locations. Keep one explanation per fact and align the
 English and Chinese setup guides.
 
-For a full documentation review, use the reusable `audience-doc-review` workflow:
-two new empty-context reviewers read the complete user and developer sets
-respectively, independently of the writers. Integrate their findings and verify
-links, commands and claims against the source. Record coverage and remaining
-gaps in [validation](validation.md), without treating documentation review as
-physical device acceptance.
+For a full documentation review, have two reviewers who did not write the text
+read the complete user and developer sets respectively. Verify links, commands
+and claims against the source. Update [validation](validation.md) when the
+verified scope or limitations change; documentation review is not physical
+device acceptance.

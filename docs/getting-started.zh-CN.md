@@ -8,7 +8,7 @@
   蓝牙正常不代表接收器正常；目前不适配有线 USB。
 - macOS 和 Xcode Command Line Tools；缺少时运行 `xcode-select --install`。
   本地构建不需要完整 Xcode 或付费 Apple Developer 账号。
-  构建目标为 macOS 13+，实机验证目前限于 Apple 芯片、macOS 26 和 27，其他组合尚未验证。
+  构建目标为 macOS 13+，实机验证覆盖 Apple 芯片上的 macOS 26 和 27，其他组合尚未验证。
 - 管理员安装权限，以及驱动扩展的授权。
 
 目前没有设置界面或已发布的二进制安装包，需要从源码安装。保留源码目录，以便升级和卸载。

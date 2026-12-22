@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-> **状态：已存档。** 作者现在改用硬件转发器：在接收器和 Mac 之间接一块刷了
+> **状态：已存档。** 可以改用硬件转发器：在接收器和 Mac 之间接一块刷了
 > [HID Remapper](https://github.com/jfedor2/hid-remapper) 的 Waveshare RP2350-USB-A 板子。
 > HID Remapper 枚举接收器时不发 `SET_PROTOCOL`（接收器收到这个请求后就不再报告按键），
 > 所以五个按键用 macOS 自带的 HID 驱动就能正常工作，Mac Mouse Fix 也会把板子当成普通 USB 鼠标识别。

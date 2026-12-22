@@ -8,8 +8,8 @@
   Bluetooth connection does not confirm receiver input. Wired USB is unsupported.
 - macOS and Xcode Command Line Tools (`xcode-select --install` if missing).
   Full Xcode and a paid Apple Developer account are unnecessary for a local build.
-  Builds target macOS 13+, but physical checks so far used Apple silicon on
-  macOS 26 and 27; other combinations are unverified.
+  Builds target macOS 13+; hardware verification covers Apple silicon on
+  macOS 26 and 27, and other combinations are unverified.
 - Administrator access for installation and approval for the driver.
 
 There is no settings GUI or released binary installer. Keep the source checkout
